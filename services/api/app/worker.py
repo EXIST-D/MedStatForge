@@ -1,14 +1,85 @@
-"""Worker entry point. The next iteration consumes Redis jobs and invokes the medical skill adapter."""
+"""Redis consumer for isolated medical-analysis skill runs."""
 
 from __future__ import annotations
 
-import time
+import json
+import os
+from pathlib import Path
+
+from sqlalchemy import select
+
+from app.database import DatasetRecord, PlanRecord, RunRecord, SessionLocal, utc_now
+from app.queueing import QUEUE_KEY, client
+from app.skill_adapter import artifacts, execute, inspect, recommend
+
+
+storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
+
+
+def _mark(run_id: str, *, status: str, message: str, output_path: Path | None = None, finished: bool = False) -> None:
+    with SessionLocal.begin() as session:
+        run = session.get(RunRecord, run_id)
+        if run is None:
+            return
+        run.status = status
+        run.message = message[-4000:]
+        if output_path:
+            run.output_path = str(output_path)
+            run.artifacts_json = json.dumps(artifacts(output_path), ensure_ascii=False)
+        if finished:
+            run.finished_at = utc_now()
+
+
+def process_run(run_id: str) -> None:
+    with SessionLocal.begin() as session:
+        run = session.get(RunRecord, run_id)
+        if run is None or run.status != "queued":
+            return
+        plan = session.get(PlanRecord, run.plan_id)
+        if plan is None:
+            run.status, run.message, run.finished_at = "failed", "关联分析方案不存在", utc_now()
+            return
+        run.status, run.message, run.started_at = "running", "医学统计 skill 正在执行", utc_now()
+        run_type, project_id, question, dataset_id = run.job_type, plan.project_id, plan.research_question, plan.dataset_id
+        config = json.loads(plan.config_json)
+        dataset = session.get(DatasetRecord, dataset_id) if dataset_id else None
+
+    output_dir = storage_root / "projects" / project_id / "runs" / run_id
+    try:
+        if run_type == "recommend":
+            if dataset is None:
+                raise RuntimeError("推荐任务缺少持久化数据集")
+            inventory = inspect(Path(dataset.storage_path), output_dir)
+            recommendation = recommend(Path(inventory["profile"]), output_dir, question)
+            with SessionLocal.begin() as session:
+                plan = session.get(PlanRecord, run.plan_id)
+                if plan is None:
+                    raise RuntimeError("推荐完成后分析方案已不存在")
+                stored = json.loads(plan.config_json)
+                stored.update({"skill_plan_path": recommendation["plan_path"], "skill_config": recommendation["skill_config"], "inspect_profile_path": inventory["profile"]})
+                plan.config_json = json.dumps(stored, ensure_ascii=False)
+            _mark(run_id, status="completed", message="已完成只读数据盘点与统计建议，等待研究者编辑并确认方案", output_path=output_dir, finished=True)
+            return
+        if run_type == "execute":
+            plan_path = Path(str(config.get("skill_plan_path", "")))
+            if not plan_path.is_file():
+                raise RuntimeError("尚无已确认的 skill 分析方案；请先完成数据盘点、建议和表单审阅")
+            output = execute(plan_path)
+            _mark(run_id, status="completed", message=output or "医学统计执行完成", output_path=plan_path.parent, finished=True)
+            return
+        raise RuntimeError(f"未知任务类型：{run_type}")
+    except Exception as exc:
+        _mark(run_id, status="failed", message=f"{type(exc).__name__}: {exc}", output_path=output_dir if output_dir.exists() else None, finished=True)
 
 
 def main() -> None:
+    queue = client()
     while True:
-        # Keep the process boundary explicit: API requests never run statistical code.
-        time.sleep(60)
+        item = queue.blpop(QUEUE_KEY, timeout=5)
+        if item is None:
+            continue
+        _, run_id = item
+        process_run(run_id)
 
 
 if __name__ == "__main__":

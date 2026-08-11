@@ -94,6 +94,7 @@ class RunRecord(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     plan_id: Mapped[str] = mapped_column(ForeignKey("analysis_plans.id", ondelete="CASCADE"), index=True)
+    job_type: Mapped[str] = mapped_column(String(24), nullable=False, default="execute")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     message: Mapped[str] = mapped_column(Text, nullable=False)
     output_path: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -19,6 +19,8 @@ from app.database import (
 )
 from app.document_parser import extract, section_chunks
 from app.profiles import csv_profile, method_profile
+from app.queueing import enqueue
+from app.skill_adapter import confirm as confirm_skill
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
@@ -49,6 +51,15 @@ class PlanInput(BaseModel):
 class CsvDatasetInput(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     content: str = Field(min_length=2, max_length=5_000_000)
+
+
+class PlanUpdateInput(BaseModel):
+    research_question: str | None = Field(default=None, min_length=5, max_length=5_000)
+    config: dict[str, object]
+
+
+class ConfirmInput(BaseModel):
+    confirmed_by: str = Field(default="local-researcher", min_length=1, max_length=120)
 
 
 def _id() -> str:
@@ -267,12 +278,56 @@ def list_plans(project_id: str) -> dict[str, list[dict[str, object]]]:
         return {"plans": [{"id": row.id, "research_question": row.research_question, "dataset_id": row.dataset_id, "status": row.status, "config": json.loads(row.config_json)} for row in rows]}
 
 
-@app.post("/api/plans/{plan_id}/confirm")
-def confirm_plan(plan_id: str) -> dict[str, object]:
+@app.put("/api/plans/{plan_id}")
+def update_plan(plan_id: str, payload: PlanUpdateInput) -> dict[str, object]:
+    """Save edits made in the form-based plan reviewer before explicit confirmation."""
     with SessionLocal.begin() as session:
         plan = session.get(PlanRecord, plan_id)
         if plan is None:
             raise HTTPException(status_code=404, detail="分析方案不存在")
+        if plan.status == "confirmed":
+            raise HTTPException(status_code=409, detail="已确认方案不可直接编辑；请创建新方案")
+        if payload.research_question:
+            plan.research_question = payload.research_question.strip()
+        plan.config_json = json.dumps(payload.config, ensure_ascii=False)
+        return {"id": plan.id, "status": plan.status, "research_question": plan.research_question, "config": payload.config}
+
+
+def _queue_run(session, plan: PlanRecord, job_type: str) -> RunRecord:
+    run = RunRecord(id=_id(), plan_id=plan.id, job_type=job_type, status="queued", message="等待 Redis Worker 执行")
+    session.add(run)
+    return run
+
+
+@app.post("/api/plans/{plan_id}/recommend", status_code=status.HTTP_202_ACCEPTED)
+def recommend_plan(plan_id: str) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        plan = session.get(PlanRecord, plan_id)
+        if plan is None:
+            raise HTTPException(status_code=404, detail="分析方案不存在")
+        if not plan.dataset_id:
+            raise HTTPException(status_code=422, detail="生成统计建议前必须选择数据集")
+        run = _queue_run(session, plan, "recommend")
+    delivered = enqueue(run.id)
+    return {"id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status,
+            "message": run.message if delivered else "任务已持久化，Redis 暂不可用，等待重投"}
+
+
+@app.post("/api/plans/{plan_id}/confirm")
+def confirm_plan(plan_id: str, payload: ConfirmInput = ConfirmInput()) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        plan = session.get(PlanRecord, plan_id)
+        if plan is None:
+            raise HTTPException(status_code=404, detail="分析方案不存在")
+        config = json.loads(plan.config_json)
+        plan_path = Path(str(config.get("skill_plan_path", "")))
+        if plan_path.is_file():
+            try:
+                confirmed = confirm_skill(plan_path, payload.confirmed_by)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=f"统计 skill 拒绝确认：{exc}") from exc
+            config["skill_config"] = confirmed["skill_config"]
+            plan.config_json = json.dumps(config, ensure_ascii=False)
         plan.status = "confirmed"
         plan.confirmed_at = utc_now()
         return {"id": plan.id, "project_id": plan.project_id, "research_question": plan.research_question, "dataset_id": plan.dataset_id, "status": plan.status}
@@ -286,9 +341,10 @@ def create_run(plan_id: str) -> dict[str, object]:
             raise HTTPException(status_code=404, detail="分析方案不存在")
         if plan.status != "confirmed":
             raise HTTPException(status_code=409, detail="只有已确认的方案才可执行")
-        run = RunRecord(id=_id(), plan_id=plan.id, status="queued", message="等待 Redis Worker 执行")
-        session.add(run)
-    return {"id": run.id, "plan_id": run.plan_id, "status": run.status, "message": run.message}
+        run = _queue_run(session, plan, "execute")
+    delivered = enqueue(run.id)
+    return {"id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status,
+            "message": run.message if delivered else "任务已持久化，Redis 暂不可用，等待重投"}
 
 
 @app.get("/api/runs/{run_id}")
@@ -297,6 +353,6 @@ def get_run(run_id: str) -> dict[str, object]:
         run = session.get(RunRecord, run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="运行记录不存在")
-        return {"id": run.id, "plan_id": run.plan_id, "status": run.status, "message": run.message, "output_path": run.output_path,
+        return {"id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status, "message": run.message, "output_path": run.output_path,
                 "artifacts": json.loads(run.artifacts_json), "created_at": run.created_at.isoformat(),
                 "started_at": run.started_at.isoformat() if run.started_at else None, "finished_at": run.finished_at.isoformat() if run.finished_at else None}
