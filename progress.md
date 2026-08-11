@@ -17,3 +17,4 @@
 - 新建 venv 的 PyPI 安装同样超时，下一步复用现有 SuperMew 虚拟环境进行只读测试验证。
 - 已完成 RED→GREEN：`services/api/tests/test_api.py` 覆盖项目创建、私有文本资源、检索、方案确认与受控运行创建；Docker 容器内与 WSL 测试解释器均通过。
 - Docker Compose 已启动 API、Worker、PostgreSQL 和 Redis；`http://127.0.0.1:8000/health` 返回健康状态。
+- 新增隐私安全 CSV 盘点端点：仅输出行列数、变量名与缺失汇总，不返回患者级数据；3 条 API 工作流测试均通过，并已在 Docker 重建后验证健康检查。
