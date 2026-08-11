@@ -21,6 +21,7 @@ from app.document_parser import extract, section_chunks
 from app.profiles import csv_profile, method_profile
 from app.queueing import enqueue
 from app.skill_adapter import confirm as confirm_skill
+from app.milvus_store import hybrid_search, index_chunks
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
@@ -108,6 +109,16 @@ def _chunks_for_resource(session, resource_id: str) -> list[ChunkRecord]:
     return list(session.scalars(select(ChunkRecord).where(ChunkRecord.resource_id == resource_id).order_by(ChunkRecord.ordinal)))
 
 
+def _index_resource_chunks(session, resource_id: str) -> None:
+    session.flush()
+    chunks = _chunks_for_resource(session, resource_id)
+    try:
+        index_chunks([{"id": item.id, "resource_id": item.resource_id, "project_id": item.project_id, "section": item.section, "text": item.text} for item in chunks])
+    except Exception:
+        # Search is still safely available through PostgreSQL lexical fallback.
+        pass
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"service": "medstatforge-api", "status": "ok"}
@@ -135,6 +146,7 @@ def add_text_resource(project_id: str, payload: TextResourceInput) -> dict[str, 
         _project_or_404(session, project_id)
         resource = _create_resource(session, project_id=project_id, name=payload.name.strip(), resource_type=payload.resource_type,
                                     content=payload.content.strip(), raw=raw, mime_type="text/plain", storage_path=None)
+        _index_resource_chunks(session, resource.id)
     return _resource_dict(resource)
 
 
@@ -164,6 +176,7 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
         for ordinal, item in enumerate(section_chunks(content), start=1):
             session.add(ChunkRecord(id=_id(), resource_id=resource.id, project_id=project_id, ordinal=ordinal,
                                     section=item["section"], text=item["text"], page_start=None))
+        _index_resource_chunks(session, resource.id)
     result = _resource_dict(resource)
     result["chunk_count"] = len(section_chunks(content))
     return result
@@ -185,7 +198,7 @@ def list_chunks(resource_id: str) -> dict[str, list[dict[str, object]]]:
 
 
 @app.get("/api/projects/{project_id}/knowledge/search")
-def search_knowledge(project_id: str, q: str = "") -> dict[str, list[dict[str, object]]]:
+def search_knowledge(project_id: str, q: str = "") -> dict[str, object]:
     terms = [term.lower() for term in q.split() if term.strip()]
     if not terms:
         raise HTTPException(status_code=422, detail="检索词不能为空")
@@ -193,16 +206,29 @@ def search_knowledge(project_id: str, q: str = "") -> dict[str, list[dict[str, o
         _project_or_404(session, project_id)
         chunks = session.scalars(select(ChunkRecord).where(ChunkRecord.project_id == project_id)).all()
         resources = {row.id: row for row in session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()}
+        source_chunks = [{"id": item.id, "resource_id": item.resource_id, "project_id": item.project_id, "section": item.section, "text": item.text, "page_start": item.page_start} for item in chunks]
+        retrieval_mode = "hybrid"
+        try:
+            ranked_chunks = hybrid_search(project_id, q, source_chunks)
+        except Exception:
+            retrieval_mode = "lexical_fallback"
+            ranked_chunks = []
         results = []
-        for chunk in chunks:
-            score = sum(term in chunk.text.lower() for term in terms) / len(terms)
-            if score:
-                resource = resources[chunk.resource_id]
-                results.append({"resource_id": resource.id, "resource_name": resource.name, "resource_type": resource.resource_type,
-                                "chunk_id": chunk.id, "score": score, "excerpt": chunk.text[:500],
-                                "citation": {"section": chunk.section, "page": chunk.page_start}})
+        for chunk in ranked_chunks:
+            resource = resources[str(chunk["resource_id"])]
+            results.append({"resource_id": resource.id, "resource_name": resource.name, "resource_type": resource.resource_type,
+                            "chunk_id": chunk["id"], "score": chunk["score"], "excerpt": str(chunk["text"])[:500],
+                            "citation": {"section": chunk["section"], "page": chunk["page_start"]}})
+        if retrieval_mode == "lexical_fallback":
+            for chunk in chunks:
+                score = sum(term in chunk.text.lower() for term in terms) / len(terms)
+                if score:
+                    resource = resources[chunk.resource_id]
+                    results.append({"resource_id": resource.id, "resource_name": resource.name, "resource_type": resource.resource_type,
+                                    "chunk_id": chunk.id, "score": score, "excerpt": chunk.text[:500],
+                                    "citation": {"section": chunk.section, "page": chunk.page_start}})
         results.sort(key=lambda item: (item["score"], item["resource_name"]), reverse=True)
-        return {"results": results}
+        return {"retrieval_mode": retrieval_mode, "results": results}
 
 
 @app.post("/api/resources/{resource_id}/method-profile")
