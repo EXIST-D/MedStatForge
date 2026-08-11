@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+import yaml
+
 from fastapi import FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -98,6 +100,19 @@ def _resource_dict(resource: ResourceRecord) -> dict[str, object]:
 
 def _chunk_dict(chunk: ChunkRecord) -> dict[str, object]:
     return {"id": chunk.id, "resource_id": chunk.resource_id, "ordinal": chunk.ordinal, "section": chunk.section, "text": chunk.text, "page_start": chunk.page_start}
+
+
+def _write_reviewed_skill_config(config: dict[str, object]) -> None:
+    """Only write reviewed plans below private storage, never arbitrary host paths."""
+    raw_path, skill_config = config.get("skill_plan_path"), config.get("skill_config")
+    if not raw_path or not isinstance(skill_config, dict):
+        return
+    target = Path(str(raw_path)).resolve()
+    root = storage_root.resolve()
+    if root not in target.parents:
+        raise HTTPException(status_code=422, detail="分析方案路径必须位于当前私有项目存储中")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(yaml.safe_dump(skill_config, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
 def _create_resource(session, *, project_id: str, name: str, resource_type: str, content: str, raw: bytes, mime_type: str | None, storage_path: str | None) -> ResourceRecord:
@@ -341,6 +356,7 @@ def update_plan(plan_id: str, payload: PlanUpdateInput) -> dict[str, object]:
             raise HTTPException(status_code=409, detail="已确认方案不可直接编辑；请创建新方案")
         if payload.research_question:
             plan.research_question = payload.research_question.strip()
+        _write_reviewed_skill_config(payload.config)
         plan.config_json = json.dumps(payload.config, ensure_ascii=False)
         return {"id": plan.id, "status": plan.status, "research_question": plan.research_question, "config": payload.config}
 
