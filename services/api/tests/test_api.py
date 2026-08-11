@@ -115,3 +115,21 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(chunks.json()["chunks"][1]["section"].lower(), "methods")
         self.assertEqual(first_profile.status_code, 200)
         self.assertEqual(second_profile.json()["methods"], first_profile.json()["methods"])
+
+    def test_dataset_recommendation_is_a_queued_worker_job(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "Worker 项目"}).json()
+        dataset = self.client.post(
+            f"/api/projects/{project['id']}/datasets/csv",
+            json={"name": "cohort.csv", "content": "id,age,outcome\\n1,32,0\\n2,45,1\\n"},
+        ).json()
+        plan = self.client.post(
+            f"/api/projects/{project['id']}/plans",
+            json={"research_question": "年龄与结局是否相关？", "dataset_id": dataset["id"]},
+        ).json()
+
+        queued = self.client.post(f"/api/plans/{plan['id']}/recommend")
+        run = self.client.get(f"/api/runs/{queued.json()['id']}")
+
+        self.assertEqual(queued.status_code, 202)
+        self.assertEqual(queued.json()["job_type"], "recommend")
+        self.assertEqual(run.json()["status"], "queued")
