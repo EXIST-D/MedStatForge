@@ -39,3 +39,7 @@
 | RED 检查点误纳入新建但未完整安装的 `.venv` | 立即停止追踪但保留本地文件，并补充 `.gitignore`；不重写 Git 历史以保留 TDD 检查点 |
 | 运行中 API 镜像尚未包含新增的文档解析依赖 | `docker compose exec api` 缺少 `pypdf`；实现完成后强制重建 API/Worker 镜像再验证，避免把旧容器当成验证结果 |
 | 全栈 `docker compose build api` 在外部依赖下载阶段持续无输出并超出 2 分钟 | 未重复盲等；已停止卡住的构建，确认 Milvus 依赖服务可独立启动。需要待 Docker/PyPI/Node 镜像网络恢复后执行最终重建与 E2E 验收。 |
+| 真实 PDF 上传时 project_data named volume 对非 root API 用户不可写 | 添加一次性 `storage-init` 服务在卷挂载后设置固定应用 UID；API/Worker 保持非 root。 |
+| PostgreSQL 资源/切块写入出现 FK 违反 | 在创建块前显式 flush 资源父记录；SQLite 与真实 PostgreSQL 回归均已通过。 |
+| `rocker/r-ver`、Node/Nginx 镜像拉取的 Docker Hub OAuth 令牌超时 | Python API 镜像已用缓存重建；Worker 暂复用该镜像，真实 inspect/recommend 已验证。R 4.3+ execute 仍等待外部运行时镜像/包源恢复，失败状态被真实持久化。 |
+| CRAN Worker 安装替代方案被 Debian 源 502 阻断 | 不降级 R 版本或伪造执行，改回不依赖下载的 Python Worker 以继续验证安全阶段。 |

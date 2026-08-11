@@ -27,3 +27,6 @@
 - 已加入 Vue 3 工作台和 R 4.4 Worker Dockerfile；Milvus/etcd/MinIO 已在 Compose 内启动并且 Milvus Proxy 就绪。
 - API 回归测试在独立 SQLite 临时库通过：7 tests OK。完整 Docker API/Worker/Web 重建正在受外部 Python/Node 镜像依赖下载阻塞，旧运行容器不作为本次实现的验收依据。
 - 已增加主研究助手的受控路由：检索、盘点和建议可由自然语言触发；任何“直接执行”请求都会路由到方案审阅，不能绕过确认。当前 API 回归为 8 tests OK。
+- 真实 Docker API 验证：成功上传医学论文 PDF，提取 57 个章节块、生成 11 条 MethodProfile 证据，并以 `hybrid` 模式获得 9 个检索命中；DOCX 和 XLSX 也分别成功生成 2 与 1 个章节块。
+- 真实 Redis Worker 验证：合成队列任务完成 `inspect → recommend`，持久化 8 个产物；重新推荐后确认运行时 Python/R 自动装包均为 `false`。
+- 真实 confirm 验证：人工补齐合成数据的描述性分析方案后，skill 的 `confirm_plan.py` 返回 confirmed。真实 execute 到达 R 环境检测后安全失败（当前 Worker 未含 R 4.3+）；失败运行和已产生的审计产物已持久化，未导入或伪造统计结果。
