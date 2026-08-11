@@ -16,7 +16,20 @@ from app.skill_adapter import artifacts, execute, inspect, recommend
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
 
 
-def _mark(run_id: str, *, status: str, message: str, output_path: Path | None = None, finished: bool = False) -> None:
+def _import_verified_results(output_dir: Path) -> dict[str, object]:
+    """Import only the skill's unified result object; never recompute statistics."""
+    result_file = output_dir / "analysis_results.json"
+    if not result_file.is_file():
+        return {}
+    if result_file.stat().st_size > 5_000_000:
+        raise RuntimeError("统一结果对象超过安全导入上限")
+    payload = json.loads(result_file.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise RuntimeError("统一结果对象格式无效")
+    return payload
+
+
+def _mark(run_id: str, *, status: str, message: str, output_path: Path | None = None, results: dict[str, object] | None = None, finished: bool = False) -> None:
     with SessionLocal.begin() as session:
         run = session.get(RunRecord, run_id)
         if run is None:
@@ -26,6 +39,8 @@ def _mark(run_id: str, *, status: str, message: str, output_path: Path | None = 
         if output_path:
             run.output_path = str(output_path)
             run.artifacts_json = json.dumps(artifacts(output_path), ensure_ascii=False)
+        if results is not None:
+            run.results_json = json.dumps(results, ensure_ascii=False)
         if finished:
             run.finished_at = utc_now()
 
@@ -65,7 +80,8 @@ def process_run(run_id: str) -> None:
             if not plan_path.is_file():
                 raise RuntimeError("尚无已确认的 skill 分析方案；请先完成数据盘点、建议和表单审阅")
             output = execute(plan_path)
-            _mark(run_id, status="completed", message=output or "医学统计执行完成", output_path=plan_path.parent, finished=True)
+            _mark(run_id, status="completed", message=output or "医学统计执行完成", output_path=plan_path.parent,
+                  results=_import_verified_results(plan_path.parent), finished=True)
             return
         raise RuntimeError(f"未知任务类型：{run_type}")
     except Exception as exc:

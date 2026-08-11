@@ -406,5 +406,5 @@ def get_run(run_id: str) -> dict[str, object]:
         if run is None:
             raise HTTPException(status_code=404, detail="运行记录不存在")
         return {"id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status, "message": run.message, "output_path": run.output_path,
-                "artifacts": json.loads(run.artifacts_json), "created_at": run.created_at.isoformat(),
+                "artifacts": json.loads(run.artifacts_json), "results": json.loads(run.results_json), "created_at": run.created_at.isoformat(),
                 "started_at": run.started_at.isoformat() if run.started_at else None, "finished_at": run.finished_at.isoformat() if run.finished_at else None}
