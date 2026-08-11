@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 from dataclasses import asdict, dataclass, field
+from io import StringIO
 from threading import Lock
 from typing import Literal
 from uuid import uuid4
@@ -79,6 +81,11 @@ class PlanInput(BaseModel):
     research_question: str = Field(min_length=5, max_length=5_000)
 
 
+class CsvDatasetInput(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    content: str = Field(min_length=2, max_length=5_000_000)
+
+
 def project_or_404(project_id: str) -> Project:
     project = store.projects.get(project_id)
     if project is None:
@@ -139,6 +146,21 @@ def search_knowledge(project_id: str, q: str = "") -> dict[str, list[dict[str, o
             )
     results.sort(key=lambda item: (item["score"], item["resource_name"]), reverse=True)
     return {"results": results}
+
+
+@app.post("/api/projects/{project_id}/datasets/csv", status_code=status.HTTP_201_CREATED)
+def inspect_csv_dataset(project_id: str, payload: CsvDatasetInput) -> dict[str, object]:
+    """Return aggregated metadata only; raw patient-level rows never enter the profile."""
+    project_or_404(project_id)
+    reader = csv.DictReader(StringIO(payload.content))
+    if not reader.fieldnames:
+        raise HTTPException(status_code=422, detail="CSV 必须包含表头")
+    rows = list(reader)
+    variables = []
+    for name in reader.fieldnames:
+        missing_n = sum(not (row.get(name) or "").strip() for row in rows)
+        variables.append({"name": name, "missing_n": missing_n, "missing_pct": round(missing_n / len(rows) * 100, 2) if rows else 0})
+    return {"name": payload.name, "profile": {"rows": len(rows), "columns": len(reader.fieldnames), "variables": variables}}
 
 
 @app.post("/api/projects/{project_id}/plans", status_code=status.HTTP_201_CREATED)
