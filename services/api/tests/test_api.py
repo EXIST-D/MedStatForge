@@ -1,4 +1,6 @@
 import unittest
+import os
+import tempfile
 
 from fastapi.testclient import TestClient
 
@@ -69,3 +71,14 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(profile["columns"], 3)
         self.assertEqual(profile["variables"][1]["missing_n"], 1)
         self.assertNotIn("values", profile)
+
+    def test_uploaded_text_resource_is_saved_inside_project_storage(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "File storage"})
+        project_id = project.json()["id"]
+        response = self.client.post(
+            f"/api/projects/{project_id}/resources/upload?resource_type=paper",
+            files={"file": ("methods.txt", b"Methods: Cox proportional hazards model.", "text/plain")},
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["name"], "methods.txt")
+        self.assertTrue(os.path.isfile(response.json()["storage_path"]))

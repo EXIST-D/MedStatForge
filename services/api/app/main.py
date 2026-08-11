@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import csv
+import os
 from dataclasses import asdict, dataclass, field
 from io import StringIO
+from pathlib import Path
 from threading import Lock
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -57,6 +59,7 @@ class MemoryStore:
 
 
 store = MemoryStore()
+storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
 app = FastAPI(title="MedStatForge API", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
@@ -119,6 +122,23 @@ def add_text_resource(project_id: str, payload: TextResourceInput) -> dict[str, 
     with store.lock:
         store.resources[resource.id] = resource
     return {"id": resource.id, "name": resource.name, "resource_type": resource.resource_type}
+
+
+@app.post("/api/projects/{project_id}/resources/upload", status_code=status.HTTP_201_CREATED)
+async def upload_resource(project_id: str, resource_type: str, file: UploadFile = File(...)) -> dict[str, str]:
+    """Persist only allowed text-like knowledge assets within their owning project directory."""
+    project_or_404(project_id)
+    filename = Path(file.filename or "resource.txt").name
+    if Path(filename).suffix.lower() not in {".txt", ".md", ".csv", ".py", ".r"}:
+        raise HTTPException(status_code=415, detail="MVP 仅支持 txt/md/csv/py/r 资源")
+    content = (await file.read()).decode("utf-8", errors="replace")
+    target = storage_root / "projects" / project_id / "resources" / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    resource = Resource(id=str(uuid4()), project_id=project_id, name=filename, resource_type=resource_type, content=content)
+    with store.lock:
+        store.resources[resource.id] = resource
+    return {"id": resource.id, "name": filename, "resource_type": resource_type, "storage_path": str(target)}
 
 
 @app.get("/api/projects/{project_id}/knowledge/search")
