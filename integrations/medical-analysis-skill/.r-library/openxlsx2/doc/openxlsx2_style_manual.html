@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+
+<html>
+
+<head>
+
+<meta charset="utf-8" />
+<meta name="generator" content="pandoc" />
+<meta http-equiv="X-UA-Compatible" content="IE=EDGE" />
+
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+
+
+<title>Add styling to a workbook</title>
+
+<script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
+// be compatible with the behavior of Pandoc < 2.8).
+document.addEventListener('DOMContentLoaded', function(e) {
+  var hs = document.querySelectorAll("div.section[class*='level'] > :first-child");
+  var i, h, a;
+  for (i = 0; i < hs.length; i++) {
+    h = hs[i];
+    if (!/^h[1-6]$/i.test(h.tagName)) continue;  // it should be a header h1-h6
+    a = h.attributes;
+    while (a.length > 0) h.removeAttribute(a[0].name);
+  }
+});
+</script>
+
+<style type="text/css">
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+span.underline{text-decoration: underline;}
+div.column{display: inline-block; vertical-align: top; width: 50%;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+</style>
+
+
+
+<style type="text/css">
+code {
+white-space: pre;
+}
+.sourceCode {
+overflow: visible;
+}
+</style>
+<style type="text/css" data-origin="pandoc">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+{ counter-reset: source-line 0; }
+pre.numberSource code > span
+{ position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+{ content: counter(source-line);
+position: relative; left: -1em; text-align: right; vertical-align: baseline;
+border: none; display: inline-block;
+-webkit-touch-callout: none; -webkit-user-select: none;
+-khtml-user-select: none; -moz-user-select: none;
+-ms-user-select: none; user-select: none;
+padding: 0 4px; width: 4em;
+color: #aaaaaa;
+}
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa; padding-left: 4px; }
+div.sourceCode
+{ }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } 
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.at { color: #7d9029; } 
+code span.bn { color: #40a070; } 
+code span.bu { color: #008000; } 
+code span.cf { color: #007020; font-weight: bold; } 
+code span.ch { color: #4070a0; } 
+code span.cn { color: #880000; } 
+code span.co { color: #60a0b0; font-style: italic; } 
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.do { color: #ba2121; font-style: italic; } 
+code span.dt { color: #902000; } 
+code span.dv { color: #40a070; } 
+code span.er { color: #ff0000; font-weight: bold; } 
+code span.ex { } 
+code span.fl { color: #40a070; } 
+code span.fu { color: #06287e; } 
+code span.im { color: #008000; font-weight: bold; } 
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.kw { color: #007020; font-weight: bold; } 
+code span.op { color: #666666; } 
+code span.ot { color: #007020; } 
+code span.pp { color: #bc7a00; } 
+code span.sc { color: #4070a0; } 
+code span.ss { color: #bb6688; } 
+code span.st { color: #4070a0; } 
+code span.va { color: #19177c; } 
+code span.vs { color: #4070a0; } 
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } 
+</style>
+<script>
+// apply pandoc div.sourceCode style to pre.sourceCode instead
+(function() {
+  var sheets = document.styleSheets;
+  for (var i = 0; i < sheets.length; i++) {
+    if (sheets[i].ownerNode.dataset["origin"] !== "pandoc") continue;
+    try { var rules = sheets[i].cssRules; } catch (e) { continue; }
+    var j = 0;
+    while (j < rules.length) {
+      var rule = rules[j];
+      // check if there is a div.sourceCode rule
+      if (rule.type !== rule.STYLE_RULE || rule.selectorText !== "div.sourceCode") {
+        j++;
+        continue;
+      }
+      var style = rule.style.cssText;
+      // check if color or background-color is set
+      if (rule.style.color === '' && rule.style.backgroundColor === '') {
+        j++;
+        continue;
+      }
+      // replace div.sourceCode by a pre.sourceCode rule
+      sheets[i].deleteRule(j);
+      sheets[i].insertRule('pre.sourceCode{' + style + '}', j);
+    }
+  }
+})();
+</script>
+
+
+
+
+<style type="text/css">body {
+background-color: #fff;
+margin: 1em auto;
+max-width: 700px;
+overflow: visible;
+padding-left: 2em;
+padding-right: 2em;
+font-family: "Open Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+font-size: 14px;
+line-height: 1.35;
+}
+#TOC {
+clear: both;
+margin: 0 0 10px 10px;
+padding: 4px;
+width: 400px;
+border: 1px solid #CCCCCC;
+border-radius: 5px;
+background-color: #f6f6f6;
+font-size: 13px;
+line-height: 1.3;
+}
+#TOC .toctitle {
+font-weight: bold;
+font-size: 15px;
+margin-left: 5px;
+}
+#TOC ul {
+padding-left: 40px;
+margin-left: -1.5em;
+margin-top: 5px;
+margin-bottom: 5px;
+}
+#TOC ul ul {
+margin-left: -2em;
+}
+#TOC li {
+line-height: 16px;
+}
+table {
+margin: 1em auto;
+border-width: 1px;
+border-color: #DDDDDD;
+border-style: outset;
+border-collapse: collapse;
+}
+table th {
+border-width: 2px;
+padding: 5px;
+border-style: inset;
+}
+table td {
+border-width: 1px;
+border-style: inset;
+line-height: 18px;
+padding: 5px 5px;
+}
+table, table th, table td {
+border-left-style: none;
+border-right-style: none;
+}
+table thead, table tr.even {
+background-color: #f7f7f7;
+}
+p {
+margin: 0.5em 0;
+}
+blockquote {
+background-color: #f6f6f6;
+padding: 0.25em 0.75em;
+}
+hr {
+border-style: solid;
+border: none;
+border-top: 1px solid #777;
+margin: 28px 0;
+}
+dl {
+margin-left: 0;
+}
+dl dd {
+margin-bottom: 13px;
+margin-left: 13px;
+}
+dl dt {
+font-weight: bold;
+}
+ul {
+margin-top: 0;
+}
+ul li {
+list-style: circle outside;
+}
+ul ul {
+margin-bottom: 0;
+}
+pre, code {
+background-color: #f7f7f7;
+border-radius: 3px;
+color: #333;
+white-space: pre-wrap; 
+}
+pre {
+border-radius: 3px;
+margin: 5px 0px 10px 0px;
+padding: 10px;
+}
+pre:not([class]) {
+background-color: #f7f7f7;
+}
+code {
+font-family: Consolas, Monaco, 'Courier New', monospace;
+font-size: 85%;
+}
+p > code, li > code {
+padding: 2px 0px;
+}
+div.figure {
+text-align: center;
+}
+img {
+background-color: #FFFFFF;
+padding: 2px;
+border: 1px solid #DDDDDD;
+border-radius: 3px;
+border: 1px solid #CCCCCC;
+margin: 0 5px;
+}
+h1 {
+margin-top: 0;
+font-size: 35px;
+line-height: 40px;
+}
+h2 {
+border-bottom: 4px solid #f7f7f7;
+padding-top: 10px;
+padding-bottom: 2px;
+font-size: 145%;
+}
+h3 {
+border-bottom: 2px solid #f7f7f7;
+padding-top: 10px;
+font-size: 120%;
+}
+h4 {
+border-bottom: 1px solid #f7f7f7;
+margin-left: 8px;
+font-size: 105%;
+}
+h5, h6 {
+border-bottom: 1px solid #ccc;
+font-size: 105%;
+}
+a {
+color: #0033dd;
+text-decoration: none;
+}
+a:hover {
+color: #6666ff; }
+a:visited {
+color: #800080; }
+a:visited:hover {
+color: #BB00BB; }
+a[href^="http:"] {
+text-decoration: underline; }
+a[href^="https:"] {
+text-decoration: underline; }
+
+code > span.kw { color: #555; font-weight: bold; } 
+code > span.dt { color: #902000; } 
+code > span.dv { color: #40a070; } 
+code > span.bn { color: #d14; } 
+code > span.fl { color: #d14; } 
+code > span.ch { color: #d14; } 
+code > span.st { color: #d14; } 
+code > span.co { color: #888888; font-style: italic; } 
+code > span.ot { color: #007020; } 
+code > span.al { color: #ff0000; font-weight: bold; } 
+code > span.fu { color: #900; font-weight: bold; } 
+code > span.er { color: #a61717; background-color: #e3d2d2; } 
+</style>
+
+
+
+
+</head>
+
+<body>
+
+
+
+
+<h1 class="title toc-ignore">Add styling to a workbook</h1>
+
+
+
+<p>You can read the <a href="https://janmarvin.github.io/openxlsx2/articles/openxlsx2_style_manual.html">styling
+vignette</a> online to see images.</p>
+<p>Welcome to the <code>openxlsx2</code> styling manual. This guide
+demonstrates how to transform raw data into professional reports by
+applying custom styles to your worksheets. You will learn how to manage
+colors, fonts, and borders using both high-level convenience functions
+and ‘bare-metal’ technical approaches, as well as how to modify existing
+openxml workbooks directly within R.</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">library</span>(openxlsx2)</span></code></pre></div>
+<div id="styling-showcase" class="section level1">
+<h1>Styling showcase</h1>
+<div id="colors-text-rotation-and-number-formats" class="section level2">
+<h2>Colors, text rotation and number formats</h2>
+<p>Below we show you two ways how to create styled tables with
+<code>openxlsx2</code> one using the high-level functions to style
+worksheet areas and one using the bare-metal approach of creating the
+identical table. We show both ways to create styles in
+<code>openxlsx2</code> to show how you could build on our functions or
+create your very own functions.</p>
+<div id="the-quick-way-using-high-level-functions" class="section level3">
+<h3>the quick way: using high-level functions</h3>
+<div class="sourceCode" id="cb2"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a><span class="co"># add some dummy data</span></span>
+<span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">123</span>)</span>
+<span id="cb2-3"><a href="#cb2-3" tabindex="-1"></a>random_numbers <span class="ot">&lt;-</span> <span class="dv">44444</span> <span class="sc">+</span> <span class="fu">seq</span>(<span class="sc">-</span><span class="dv">555</span>, <span class="dv">555</span>, <span class="at">length.out =</span> <span class="dv">28</span> <span class="sc">*</span> <span class="dv">28</span>)</span>
+<span id="cb2-4"><a href="#cb2-4" tabindex="-1"></a>mat <span class="ot">&lt;-</span> <span class="fu">matrix</span>(random_numbers, <span class="at">ncol =</span> <span class="dv">28</span>)</span>
+<span id="cb2-5"><a href="#cb2-5" tabindex="-1"></a><span class="fu">colnames</span>(mat) <span class="ot">&lt;-</span> <span class="fu">make.names</span>(<span class="fu">seq_len</span>(<span class="fu">ncol</span>(mat)))</span>
+<span id="cb2-6"><a href="#cb2-6" tabindex="-1"></a>border_col <span class="ot">&lt;-</span> <span class="fu">wb_color</span>(<span class="at">theme =</span> <span class="dv">1</span>)</span>
+<span id="cb2-7"><a href="#cb2-7" tabindex="-1"></a>border_sty <span class="ot">&lt;-</span> <span class="st">&quot;thin&quot;</span></span>
+<span id="cb2-8"><a href="#cb2-8" tabindex="-1"></a></span>
+<span id="cb2-9"><a href="#cb2-9" tabindex="-1"></a><span class="co"># using ) to avoid counting manually which `dims` are spanned.</span></span>
+<span id="cb2-10"><a href="#cb2-10" tabindex="-1"></a>dims_mat_header <span class="ot">&lt;-</span> <span class="fu">wb_dims</span>(<span class="at">rows =</span> <span class="dv">1</span>, <span class="at">cols =</span> <span class="fu">seq_len</span>(<span class="fu">ncol</span>(mat)))</span>
+<span id="cb2-11"><a href="#cb2-11" tabindex="-1"></a><span class="co"># returns &quot;A1:AB1&quot;</span></span>
+<span id="cb2-12"><a href="#cb2-12" tabindex="-1"></a><span class="co"># prepare workbook with data and formatted first row</span></span>
+<span id="cb2-13"><a href="#cb2-13" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span></span>
+<span id="cb2-14"><a href="#cb2-14" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="st">&quot;test&quot;</span>)<span class="sc">$</span></span>
+<span id="cb2-15"><a href="#cb2-15" tabindex="-1"></a>  <span class="fu">add_data</span>(<span class="at">x =</span> mat)<span class="sc">$</span></span>
+<span id="cb2-16"><a href="#cb2-16" tabindex="-1"></a>  <span class="fu">add_border</span>(<span class="at">dims =</span> dims_mat_header,</span>
+<span id="cb2-17"><a href="#cb2-17" tabindex="-1"></a>    <span class="at">top_color =</span> border_col, <span class="at">top_border =</span> border_sty,</span>
+<span id="cb2-18"><a href="#cb2-18" tabindex="-1"></a>    <span class="at">bottom_color =</span> border_col, <span class="at">bottom_border =</span> border_sty,</span>
+<span id="cb2-19"><a href="#cb2-19" tabindex="-1"></a>    <span class="at">left_color =</span> border_col, <span class="at">left_border =</span> border_sty,</span>
+<span id="cb2-20"><a href="#cb2-20" tabindex="-1"></a>    <span class="at">right_color =</span> border_col, <span class="at">right_border =</span> border_sty,</span>
+<span id="cb2-21"><a href="#cb2-21" tabindex="-1"></a>    <span class="at">inner_hcolor =</span> border_col, <span class="at">inner_hgrid =</span> border_sty</span>
+<span id="cb2-22"><a href="#cb2-22" tabindex="-1"></a>  )<span class="sc">$</span></span>
+<span id="cb2-23"><a href="#cb2-23" tabindex="-1"></a>  <span class="fu">add_fill</span>(<span class="at">dims =</span> dims_mat_header, <span class="at">color =</span> <span class="fu">wb_color</span>(<span class="at">hex =</span> <span class="st">&quot;FF334E6F&quot;</span>))<span class="sc">$</span></span>
+<span id="cb2-24"><a href="#cb2-24" tabindex="-1"></a>  <span class="fu">add_font</span>(<span class="at">dims =</span> dims_mat_header, <span class="at">name =</span> <span class="st">&quot;Arial&quot;</span>, <span class="at">bold =</span> <span class="cn">TRUE</span>, <span class="at">color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;white&quot;</span>), <span class="at">size =</span> <span class="dv">20</span>)<span class="sc">$</span></span>
+<span id="cb2-25"><a href="#cb2-25" tabindex="-1"></a>  <span class="fu">add_cell_style</span>(<span class="at">dims =</span> dims_mat_header, <span class="at">horizontal =</span> <span class="st">&quot;center&quot;</span>, <span class="at">textRotation =</span> <span class="dv">45</span>)</span>
+<span id="cb2-26"><a href="#cb2-26" tabindex="-1"></a></span>
+<span id="cb2-27"><a href="#cb2-27" tabindex="-1"></a><span class="co"># create various number formats</span></span>
+<span id="cb2-28"><a href="#cb2-28" tabindex="-1"></a>x <span class="ot">&lt;-</span> <span class="fu">c</span>(</span>
+<span id="cb2-29"><a href="#cb2-29" tabindex="-1"></a>  <span class="dv">0</span>, <span class="dv">1</span>, <span class="dv">2</span>, <span class="dv">3</span>, <span class="dv">4</span>, <span class="dv">9</span>, <span class="dv">10</span>, <span class="dv">11</span>, <span class="dv">12</span>, <span class="dv">13</span>, <span class="dv">14</span>, <span class="dv">15</span>, <span class="dv">16</span>, <span class="dv">17</span>, <span class="dv">18</span>, <span class="dv">19</span>, <span class="dv">20</span>, <span class="dv">21</span>, <span class="dv">22</span>,</span>
+<span id="cb2-30"><a href="#cb2-30" tabindex="-1"></a>  <span class="dv">37</span>, <span class="dv">38</span>, <span class="dv">39</span>, <span class="dv">40</span>, <span class="dv">45</span>, <span class="dv">46</span>, <span class="dv">47</span>, <span class="dv">48</span>, <span class="dv">49</span></span>
+<span id="cb2-31"><a href="#cb2-31" tabindex="-1"></a>)</span>
+<span id="cb2-32"><a href="#cb2-32" tabindex="-1"></a></span>
+<span id="cb2-33"><a href="#cb2-33" tabindex="-1"></a><span class="co"># apply the styles</span></span>
+<span id="cb2-34"><a href="#cb2-34" tabindex="-1"></a><span class="cf">for</span> (i <span class="cf">in</span> <span class="fu">seq_along</span>(x)) {</span>
+<span id="cb2-35"><a href="#cb2-35" tabindex="-1"></a>  cell <span class="ot">&lt;-</span> <span class="fu">sprintf</span>(<span class="st">&quot;%s2:%s29&quot;</span>, <span class="fu">int2col</span>(i), <span class="fu">int2col</span>(i))</span>
+<span id="cb2-36"><a href="#cb2-36" tabindex="-1"></a>  wb<span class="sc">$</span><span class="fu">add_numfmt</span>(<span class="at">dims =</span> cell, <span class="at">numfmt =</span> x[i])</span>
+<span id="cb2-37"><a href="#cb2-37" tabindex="-1"></a>}</span>
+<span id="cb2-38"><a href="#cb2-38" tabindex="-1"></a></span>
+<span id="cb2-39"><a href="#cb2-39" tabindex="-1"></a><span class="co"># wb$open()</span></span></code></pre></div>
+</div>
+<div id="the-long-way-using-bare-metal-functions" class="section level3">
+<h3>the long way: using bare-metal functions</h3>
+<div class="sourceCode" id="cb3"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a><span class="co"># create workbook</span></span>
+<span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span><span class="fu">add_worksheet</span>(<span class="st">&quot;test&quot;</span>)</span>
+<span id="cb3-3"><a href="#cb3-3" tabindex="-1"></a></span>
+<span id="cb3-4"><a href="#cb3-4" tabindex="-1"></a><span class="co"># add some dummy data to the worksheet</span></span>
+<span id="cb3-5"><a href="#cb3-5" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">123</span>)</span>
+<span id="cb3-6"><a href="#cb3-6" tabindex="-1"></a>random_numbers <span class="ot">&lt;-</span> <span class="dv">44444</span> <span class="sc">+</span> <span class="fu">seq</span>(<span class="sc">-</span><span class="dv">555</span>, <span class="dv">555</span>, <span class="at">length.out =</span> <span class="dv">28</span> <span class="sc">*</span> <span class="dv">28</span>)</span>
+<span id="cb3-7"><a href="#cb3-7" tabindex="-1"></a>mat <span class="ot">&lt;-</span> <span class="fu">matrix</span>(random_numbers, <span class="at">ncol =</span> <span class="dv">28</span>)</span>
+<span id="cb3-8"><a href="#cb3-8" tabindex="-1"></a><span class="fu">colnames</span>(mat) <span class="ot">&lt;-</span> <span class="fu">make.names</span>(<span class="fu">seq_len</span>(<span class="fu">ncol</span>(mat)))</span>
+<span id="cb3-9"><a href="#cb3-9" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_data</span>(<span class="at">x =</span> mat, <span class="at">col_names =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb3-10"><a href="#cb3-10" tabindex="-1"></a></span>
+<span id="cb3-11"><a href="#cb3-11" tabindex="-1"></a><span class="co"># create a border style and assign it to the workbook</span></span>
+<span id="cb3-12"><a href="#cb3-12" tabindex="-1"></a>black <span class="ot">&lt;-</span> <span class="fu">wb_color</span>(<span class="st">&quot;black&quot;</span>)</span>
+<span id="cb3-13"><a href="#cb3-13" tabindex="-1"></a><span class="co"># same as wb_color(&quot;black&quot;) or  wb_color(hex = &quot;FF000000&quot;) or wb_color(&quot;FF000000&quot;)</span></span>
+<span id="cb3-14"><a href="#cb3-14" tabindex="-1"></a>new_border <span class="ot">&lt;-</span> <span class="fu">create_border</span>(</span>
+<span id="cb3-15"><a href="#cb3-15" tabindex="-1"></a>  <span class="at">bottom =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">bottom_color =</span> black,</span>
+<span id="cb3-16"><a href="#cb3-16" tabindex="-1"></a>  <span class="at">top =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">top_color =</span> black,</span>
+<span id="cb3-17"><a href="#cb3-17" tabindex="-1"></a>  <span class="at">left =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">left_color =</span> black,</span>
+<span id="cb3-18"><a href="#cb3-18" tabindex="-1"></a>  <span class="at">right =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">right_color =</span> black</span>
+<span id="cb3-19"><a href="#cb3-19" tabindex="-1"></a>)</span>
+<span id="cb3-20"><a href="#cb3-20" tabindex="-1"></a>wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">add</span>(new_border, <span class="st">&quot;new_border&quot;</span>)</span>
+<span id="cb3-21"><a href="#cb3-21" tabindex="-1"></a></span>
+<span id="cb3-22"><a href="#cb3-22" tabindex="-1"></a></span>
+<span id="cb3-23"><a href="#cb3-23" tabindex="-1"></a><span class="co"># create a fill style and assign it to the workbook</span></span>
+<span id="cb3-24"><a href="#cb3-24" tabindex="-1"></a>new_fill <span class="ot">&lt;-</span> <span class="fu">create_fill</span>(<span class="at">pattern_type =</span> <span class="st">&quot;solid&quot;</span>, <span class="at">fg_color =</span> <span class="fu">wb_color</span>(<span class="at">hex =</span> <span class="st">&quot;FF334E6F&quot;</span>))</span>
+<span id="cb3-25"><a href="#cb3-25" tabindex="-1"></a>wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">add</span>(new_fill, <span class="st">&quot;new_fill&quot;</span>)</span>
+<span id="cb3-26"><a href="#cb3-26" tabindex="-1"></a></span>
+<span id="cb3-27"><a href="#cb3-27" tabindex="-1"></a><span class="co"># create a font style and assign it to the workbook</span></span>
+<span id="cb3-28"><a href="#cb3-28" tabindex="-1"></a>new_font <span class="ot">&lt;-</span> <span class="fu">create_font</span>(<span class="at">sz =</span> <span class="dv">20</span>, <span class="at">name =</span> <span class="st">&quot;Arial&quot;</span>, <span class="at">b =</span> <span class="cn">TRUE</span>, <span class="at">color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;white&quot;</span>))</span>
+<span id="cb3-29"><a href="#cb3-29" tabindex="-1"></a>wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">add</span>(new_font, <span class="st">&quot;new_font&quot;</span>)</span>
+<span id="cb3-30"><a href="#cb3-30" tabindex="-1"></a></span>
+<span id="cb3-31"><a href="#cb3-31" tabindex="-1"></a><span class="co"># create a new cell style, that uses the fill, the font and the border style</span></span>
+<span id="cb3-32"><a href="#cb3-32" tabindex="-1"></a>new_cellxfs <span class="ot">&lt;-</span> <span class="fu">create_cell_style</span>(</span>
+<span id="cb3-33"><a href="#cb3-33" tabindex="-1"></a>  <span class="at">num_fmt_id =</span> <span class="dv">0</span>,</span>
+<span id="cb3-34"><a href="#cb3-34" tabindex="-1"></a>  <span class="at">horizontal =</span> <span class="st">&quot;center&quot;</span>,</span>
+<span id="cb3-35"><a href="#cb3-35" tabindex="-1"></a>  <span class="at">text_rotation =</span> <span class="dv">45</span>,</span>
+<span id="cb3-36"><a href="#cb3-36" tabindex="-1"></a>  <span class="at">fill_id =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_fill_id</span>(<span class="st">&quot;new_fill&quot;</span>),</span>
+<span id="cb3-37"><a href="#cb3-37" tabindex="-1"></a>  <span class="at">font_id =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_font_id</span>(<span class="st">&quot;new_font&quot;</span>),</span>
+<span id="cb3-38"><a href="#cb3-38" tabindex="-1"></a>  <span class="at">border_id =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_border_id</span>(<span class="st">&quot;new_border&quot;</span>)</span>
+<span id="cb3-39"><a href="#cb3-39" tabindex="-1"></a>)</span>
+<span id="cb3-40"><a href="#cb3-40" tabindex="-1"></a><span class="co"># assign this style to the workbook</span></span>
+<span id="cb3-41"><a href="#cb3-41" tabindex="-1"></a>wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">add</span>(new_cellxfs, <span class="st">&quot;new_styles&quot;</span>)</span>
+<span id="cb3-42"><a href="#cb3-42" tabindex="-1"></a></span>
+<span id="cb3-43"><a href="#cb3-43" tabindex="-1"></a><span class="co"># assign the new cell style to the header row of our data set</span></span>
+<span id="cb3-44"><a href="#cb3-44" tabindex="-1"></a><span class="co"># Achieve the same with `wb_dims()` and sprintf</span></span>
+<span id="cb3-45"><a href="#cb3-45" tabindex="-1"></a><span class="co"># cell &lt;- sprintf(&quot;A1:%s1&quot;, int2col(nrow(mat)))</span></span>
+<span id="cb3-46"><a href="#cb3-46" tabindex="-1"></a>cell <span class="ot">&lt;-</span> <span class="fu">wb_dims</span>(<span class="at">rows =</span> <span class="dv">1</span>, <span class="at">cols =</span> <span class="fu">seq_len</span>(<span class="fu">ncol</span>(mat)))</span>
+<span id="cb3-47"><a href="#cb3-47" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">set_cell_style</span>(</span>
+<span id="cb3-48"><a href="#cb3-48" tabindex="-1"></a>  <span class="at">dims =</span> cell,</span>
+<span id="cb3-49"><a href="#cb3-49" tabindex="-1"></a>  <span class="at">style =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_xf_id</span>(<span class="st">&quot;new_styles&quot;</span>)</span>
+<span id="cb3-50"><a href="#cb3-50" tabindex="-1"></a>)</span>
+<span id="cb3-51"><a href="#cb3-51" tabindex="-1"></a></span>
+<span id="cb3-52"><a href="#cb3-52" tabindex="-1"></a><span class="do">## style the cells with some builtin format codes (no new numFmt entry is needed)</span></span>
+<span id="cb3-53"><a href="#cb3-53" tabindex="-1"></a><span class="co"># add builtin style ids</span></span>
+<span id="cb3-54"><a href="#cb3-54" tabindex="-1"></a>x <span class="ot">&lt;-</span> <span class="fu">c</span>(</span>
+<span id="cb3-55"><a href="#cb3-55" tabindex="-1"></a>  <span class="dv">1</span>, <span class="dv">2</span>, <span class="dv">3</span>, <span class="dv">4</span>, <span class="dv">9</span>, <span class="dv">10</span>, <span class="dv">11</span>, <span class="dv">12</span>, <span class="dv">13</span>, <span class="dv">14</span>, <span class="dv">15</span>, <span class="dv">16</span>, <span class="dv">17</span>, <span class="dv">18</span>, <span class="dv">19</span>, <span class="dv">20</span>, <span class="dv">21</span>, <span class="dv">22</span>,</span>
+<span id="cb3-56"><a href="#cb3-56" tabindex="-1"></a>  <span class="dv">37</span>, <span class="dv">38</span>, <span class="dv">39</span>, <span class="dv">40</span>, <span class="dv">45</span>, <span class="dv">46</span>, <span class="dv">47</span>, <span class="dv">48</span>, <span class="dv">49</span></span>
+<span id="cb3-57"><a href="#cb3-57" tabindex="-1"></a>)</span>
+<span id="cb3-58"><a href="#cb3-58" tabindex="-1"></a></span>
+<span id="cb3-59"><a href="#cb3-59" tabindex="-1"></a><span class="co"># create styles</span></span>
+<span id="cb3-60"><a href="#cb3-60" tabindex="-1"></a>new_cellxfs <span class="ot">&lt;-</span> <span class="fu">create_cell_style</span>(<span class="at">num_fmt_id =</span> x, <span class="at">horizontal =</span> <span class="st">&quot;center&quot;</span>)</span>
+<span id="cb3-61"><a href="#cb3-61" tabindex="-1"></a></span>
+<span id="cb3-62"><a href="#cb3-62" tabindex="-1"></a><span class="co"># assign the styles to the workbook</span></span>
+<span id="cb3-63"><a href="#cb3-63" tabindex="-1"></a><span class="cf">for</span> (i <span class="cf">in</span> <span class="fu">seq_along</span>(x)) {</span>
+<span id="cb3-64"><a href="#cb3-64" tabindex="-1"></a>  wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">add</span>(new_cellxfs[i], <span class="fu">paste0</span>(<span class="st">&quot;new_style&quot;</span>, i))</span>
+<span id="cb3-65"><a href="#cb3-65" tabindex="-1"></a>}</span>
+<span id="cb3-66"><a href="#cb3-66" tabindex="-1"></a></span>
+<span id="cb3-67"><a href="#cb3-67" tabindex="-1"></a><span class="co"># new styles are 1:28</span></span>
+<span id="cb3-68"><a href="#cb3-68" tabindex="-1"></a>new_styles <span class="ot">&lt;-</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_xf</span>()</span>
+<span id="cb3-69"><a href="#cb3-69" tabindex="-1"></a><span class="cf">for</span> (i <span class="cf">in</span> <span class="fu">as.integer</span>(new_styles<span class="sc">$</span>id[new_styles<span class="sc">$</span>name <span class="sc">%in%</span> <span class="fu">paste0</span>(<span class="st">&quot;new_style&quot;</span>, <span class="fu">seq_along</span>(x))])) {</span>
+<span id="cb3-70"><a href="#cb3-70" tabindex="-1"></a>  cell <span class="ot">&lt;-</span> <span class="fu">wb_dims</span>(<span class="at">rows =</span> <span class="fu">seq_len</span>(<span class="fu">nrow</span>(mat)), <span class="at">cols =</span> i, <span class="at">from_row =</span> <span class="dv">2</span>)</span>
+<span id="cb3-71"><a href="#cb3-71" tabindex="-1"></a>  wb<span class="sc">$</span><span class="fu">set_cell_style</span>(<span class="at">dims =</span> cell, <span class="at">style =</span> i)</span>
+<span id="cb3-72"><a href="#cb3-72" tabindex="-1"></a>}</span>
+<span id="cb3-73"><a href="#cb3-73" tabindex="-1"></a></span>
+<span id="cb3-74"><a href="#cb3-74" tabindex="-1"></a><span class="co"># assign a custom tabColor</span></span>
+<span id="cb3-75"><a href="#cb3-75" tabindex="-1"></a>wb<span class="sc">$</span>worksheets[[<span class="dv">1</span>]]<span class="sc">$</span>sheetPr <span class="ot">&lt;-</span> <span class="fu">xml_node_create</span>(</span>
+<span id="cb3-76"><a href="#cb3-76" tabindex="-1"></a>  <span class="st">&quot;sheetPr&quot;</span>,</span>
+<span id="cb3-77"><a href="#cb3-77" tabindex="-1"></a>  <span class="at">xml_children =</span> <span class="fu">xml_node_create</span>(</span>
+<span id="cb3-78"><a href="#cb3-78" tabindex="-1"></a>    <span class="st">&quot;tabColor&quot;</span>,</span>
+<span id="cb3-79"><a href="#cb3-79" tabindex="-1"></a>    <span class="at">xml_attributes =</span> <span class="fu">wb_color</span>(<span class="at">hex =</span> <span class="st">&quot;FF00FF00&quot;</span>)</span>
+<span id="cb3-80"><a href="#cb3-80" tabindex="-1"></a>  )</span>
+<span id="cb3-81"><a href="#cb3-81" tabindex="-1"></a>)</span>
+<span id="cb3-82"><a href="#cb3-82" tabindex="-1"></a></span>
+<span id="cb3-83"><a href="#cb3-83" tabindex="-1"></a><span class="co"># # look at the beauty you&#39;ve created</span></span>
+<span id="cb3-84"><a href="#cb3-84" tabindex="-1"></a><span class="co"># wb_open(wb)</span></span></code></pre></div>
+</div>
+</div>
+</div>
+<div id="working-with-number-formats" class="section level1">
+<h1>Working with number formats</h1>
+<p>By default, <code>openxlsx2</code> will pick up number formats for
+selected R classes.</p>
+<div id="numfmts" class="section level2">
+<h2>numfmts</h2>
+<div class="sourceCode" id="cb4"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" tabindex="-1"></a><span class="do">## Create Workbook object and add worksheets</span></span>
+<span id="cb4-2"><a href="#cb4-2" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()</span>
+<span id="cb4-3"><a href="#cb4-3" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_worksheet</span>(<span class="st">&quot;S1&quot;</span>)</span>
+<span id="cb4-4"><a href="#cb4-4" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_worksheet</span>(<span class="st">&quot;S2&quot;</span>)</span>
+<span id="cb4-5"><a href="#cb4-5" tabindex="-1"></a></span>
+<span id="cb4-6"><a href="#cb4-6" tabindex="-1"></a>df <span class="ot">&lt;-</span> <span class="fu">data.frame</span>(</span>
+<span id="cb4-7"><a href="#cb4-7" tabindex="-1"></a>  <span class="st">&quot;Date&quot;</span> <span class="ot">=</span> <span class="fu">Sys.Date</span>() <span class="sc">-</span> <span class="dv">0</span><span class="sc">:</span><span class="dv">19</span>,</span>
+<span id="cb4-8"><a href="#cb4-8" tabindex="-1"></a>  <span class="st">&quot;T&quot;</span> <span class="ot">=</span> <span class="cn">TRUE</span>,</span>
+<span id="cb4-9"><a href="#cb4-9" tabindex="-1"></a>  <span class="st">&quot;F&quot;</span> <span class="ot">=</span> <span class="cn">FALSE</span>,</span>
+<span id="cb4-10"><a href="#cb4-10" tabindex="-1"></a>  <span class="st">&quot;Time&quot;</span> <span class="ot">=</span> <span class="fu">Sys.time</span>() <span class="sc">-</span> <span class="dv">0</span><span class="sc">:</span><span class="dv">19</span> <span class="sc">*</span> <span class="dv">60</span> <span class="sc">*</span> <span class="dv">60</span>,</span>
+<span id="cb4-11"><a href="#cb4-11" tabindex="-1"></a>  <span class="st">&quot;Cash&quot;</span> <span class="ot">=</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">20</span>, <span class="st">&quot;Cash2&quot;</span> <span class="ot">=</span> <span class="dv">31</span><span class="sc">:</span><span class="dv">50</span>,</span>
+<span id="cb4-12"><a href="#cb4-12" tabindex="-1"></a>  <span class="st">&quot;hLink&quot;</span> <span class="ot">=</span> <span class="st">&quot;https://CRAN.R-project.org/&quot;</span>,</span>
+<span id="cb4-13"><a href="#cb4-13" tabindex="-1"></a>  <span class="st">&quot;Percentage&quot;</span> <span class="ot">=</span> <span class="fu">seq</span>(<span class="dv">0</span>, <span class="dv">1</span>, <span class="at">length.out =</span> <span class="dv">20</span>),</span>
+<span id="cb4-14"><a href="#cb4-14" tabindex="-1"></a>  <span class="st">&quot;TinyNumbers&quot;</span> <span class="ot">=</span> <span class="fu">runif</span>(<span class="dv">20</span>) <span class="sc">/</span> <span class="fl">1E9</span>, <span class="at">stringsAsFactors =</span> <span class="cn">FALSE</span></span>
+<span id="cb4-15"><a href="#cb4-15" tabindex="-1"></a>)</span>
+<span id="cb4-16"><a href="#cb4-16" tabindex="-1"></a></span>
+<span id="cb4-17"><a href="#cb4-17" tabindex="-1"></a><span class="do">## openxlsx will apply default spreadsheet styling for these classes</span></span>
+<span id="cb4-18"><a href="#cb4-18" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>Cash) <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="fu">class</span>(df<span class="sc">$</span>Cash), <span class="st">&quot;currency&quot;</span>)</span>
+<span id="cb4-19"><a href="#cb4-19" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>Cash2) <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="fu">class</span>(df<span class="sc">$</span>Cash2), <span class="st">&quot;accounting&quot;</span>)</span>
+<span id="cb4-20"><a href="#cb4-20" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>hLink) <span class="ot">&lt;-</span> <span class="st">&quot;hyperlink&quot;</span></span>
+<span id="cb4-21"><a href="#cb4-21" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>Percentage) <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="fu">class</span>(df<span class="sc">$</span>Percentage), <span class="st">&quot;percentage&quot;</span>)</span>
+<span id="cb4-22"><a href="#cb4-22" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>TinyNumbers) <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="fu">class</span>(df<span class="sc">$</span>TinyNumbers), <span class="st">&quot;scientific&quot;</span>)</span>
+<span id="cb4-23"><a href="#cb4-23" tabindex="-1"></a></span>
+<span id="cb4-24"><a href="#cb4-24" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_data</span>(<span class="st">&quot;S1&quot;</span>, <span class="at">x =</span> df, <span class="at">start_row =</span> <span class="dv">4</span>, <span class="at">row_names =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb4-25"><a href="#cb4-25" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_data_table</span>(<span class="st">&quot;S2&quot;</span>, <span class="at">x =</span> df, <span class="at">start_row =</span> <span class="dv">4</span>, <span class="at">row_names =</span> <span class="cn">FALSE</span>)</span></code></pre></div>
+</div>
+<div id="numfmts2" class="section level2">
+<h2>numfmts2</h2>
+<p>In addition, you can set the style to be picked up using
+<code>openxlsx2</code> options.</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span><span class="fu">add_worksheet</span>(<span class="st">&quot;test&quot;</span>)</span>
+<span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a></span>
+<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a><span class="fu">options</span>(<span class="st">&quot;openxlsx2.dateFormat&quot;</span> <span class="ot">=</span> <span class="st">&quot;yyyy&quot;</span>)</span>
+<span id="cb5-4"><a href="#cb5-4" tabindex="-1"></a><span class="fu">options</span>(<span class="st">&quot;openxlsx2.datetimeFormat&quot;</span> <span class="ot">=</span> <span class="st">&quot;yyyy-mm-dd&quot;</span>)</span>
+<span id="cb5-5"><a href="#cb5-5" tabindex="-1"></a><span class="fu">options</span>(<span class="st">&quot;openxlsx2.numFmt&quot;</span> <span class="ot">=</span> <span class="st">&quot;€ #.0&quot;</span>)</span>
+<span id="cb5-6"><a href="#cb5-6" tabindex="-1"></a></span>
+<span id="cb5-7"><a href="#cb5-7" tabindex="-1"></a>df <span class="ot">&lt;-</span> <span class="fu">data.frame</span>(</span>
+<span id="cb5-8"><a href="#cb5-8" tabindex="-1"></a>  <span class="st">&quot;Date&quot;</span> <span class="ot">=</span> <span class="fu">Sys.Date</span>() <span class="sc">-</span> <span class="dv">0</span><span class="sc">:</span><span class="dv">19</span>,</span>
+<span id="cb5-9"><a href="#cb5-9" tabindex="-1"></a>  <span class="st">&quot;T&quot;</span> <span class="ot">=</span> <span class="cn">TRUE</span>, <span class="st">&quot;F&quot;</span> <span class="ot">=</span> <span class="cn">FALSE</span>,</span>
+<span id="cb5-10"><a href="#cb5-10" tabindex="-1"></a>  <span class="st">&quot;Time&quot;</span> <span class="ot">=</span> <span class="fu">Sys.time</span>() <span class="sc">-</span> <span class="dv">0</span><span class="sc">:</span><span class="dv">19</span> <span class="sc">*</span> <span class="dv">60</span> <span class="sc">*</span> <span class="dv">60</span>,</span>
+<span id="cb5-11"><a href="#cb5-11" tabindex="-1"></a>  <span class="st">&quot;Cash&quot;</span> <span class="ot">=</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">20</span>, <span class="st">&quot;Cash2&quot;</span> <span class="ot">=</span> <span class="dv">31</span><span class="sc">:</span><span class="dv">50</span>,</span>
+<span id="cb5-12"><a href="#cb5-12" tabindex="-1"></a>  <span class="st">&quot;hLink&quot;</span> <span class="ot">=</span> <span class="st">&quot;https://CRAN.R-project.org/&quot;</span>,</span>
+<span id="cb5-13"><a href="#cb5-13" tabindex="-1"></a>  <span class="st">&quot;Percentage&quot;</span> <span class="ot">=</span> <span class="fu">seq</span>(<span class="dv">0</span>, <span class="dv">1</span>, <span class="at">length.out =</span> <span class="dv">20</span>),</span>
+<span id="cb5-14"><a href="#cb5-14" tabindex="-1"></a>  <span class="st">&quot;TinyNumbers&quot;</span> <span class="ot">=</span> <span class="fu">runif</span>(<span class="dv">20</span>) <span class="sc">/</span> <span class="fl">1E9</span>, <span class="at">stringsAsFactors =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb5-15"><a href="#cb5-15" tabindex="-1"></a>  <span class="st">&quot;numeric&quot;</span> <span class="ot">=</span> <span class="dv">1</span></span>
+<span id="cb5-16"><a href="#cb5-16" tabindex="-1"></a>)</span>
+<span id="cb5-17"><a href="#cb5-17" tabindex="-1"></a></span>
+<span id="cb5-18"><a href="#cb5-18" tabindex="-1"></a><span class="do">## openxlsx will apply default spreadsheet styling for these classes</span></span>
+<span id="cb5-19"><a href="#cb5-19" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>Cash) <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="fu">class</span>(df<span class="sc">$</span>Cash), <span class="st">&quot;currency&quot;</span>)</span>
+<span id="cb5-20"><a href="#cb5-20" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>Cash2) <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="fu">class</span>(df<span class="sc">$</span>Cash2), <span class="st">&quot;accounting&quot;</span>)</span>
+<span id="cb5-21"><a href="#cb5-21" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>hLink) <span class="ot">&lt;-</span> <span class="st">&quot;hyperlink&quot;</span></span>
+<span id="cb5-22"><a href="#cb5-22" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>Percentage) <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="fu">class</span>(df<span class="sc">$</span>Percentage), <span class="st">&quot;percentage&quot;</span>)</span>
+<span id="cb5-23"><a href="#cb5-23" tabindex="-1"></a><span class="fu">class</span>(df<span class="sc">$</span>TinyNumbers) <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="fu">class</span>(df<span class="sc">$</span>TinyNumbers), <span class="st">&quot;scientific&quot;</span>)</span>
+<span id="cb5-24"><a href="#cb5-24" tabindex="-1"></a></span>
+<span id="cb5-25"><a href="#cb5-25" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_data</span>(<span class="st">&quot;test&quot;</span>, df)</span></code></pre></div>
+</div>
+</div>
+<div id="modifying-the-column-widths" class="section level1">
+<h1>Modifying the column widths</h1>
+<div id="wb_set_col_widths" class="section level2">
+<h2>wb_set_col_widths</h2>
+<div class="sourceCode" id="cb6"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span></span>
+<span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a>  <span class="fu">add_worksheet</span>()<span class="sc">$</span></span>
+<span id="cb6-3"><a href="#cb6-3" tabindex="-1"></a>  <span class="fu">add_data</span>(<span class="at">x =</span> mtcars, <span class="at">row_names =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb6-4"><a href="#cb6-4" tabindex="-1"></a></span>
+<span id="cb6-5"><a href="#cb6-5" tabindex="-1"></a>cols <span class="ot">&lt;-</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">12</span></span>
+<span id="cb6-6"><a href="#cb6-6" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">set_col_widths</span>(<span class="at">cols =</span> cols, <span class="at">widths =</span> <span class="st">&quot;auto&quot;</span>)</span></code></pre></div>
+</div>
+</div>
+<div id="adding-borders" class="section level1">
+<h1>Adding borders</h1>
+<div id="add-borders" class="section level2">
+<h2>add borders</h2>
+<div class="sourceCode" id="cb7"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb7-1"><a href="#cb7-1" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span></span>
+<span id="cb7-2"><a href="#cb7-2" tabindex="-1"></a><span class="co"># full inner grid</span></span>
+<span id="cb7-3"><a href="#cb7-3" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="at">sheet =</span> <span class="st">&quot;S1&quot;</span>, <span class="at">grid_lines =</span> <span class="cn">FALSE</span>)<span class="sc">$</span></span>
+<span id="cb7-4"><a href="#cb7-4" tabindex="-1"></a>  <span class="fu">add_data</span>(<span class="at">x =</span> mtcars)<span class="sc">$</span></span>
+<span id="cb7-5"><a href="#cb7-5" tabindex="-1"></a>  <span class="fu">add_border</span>(</span>
+<span id="cb7-6"><a href="#cb7-6" tabindex="-1"></a>    <span class="at">dims =</span> <span class="st">&quot;A2:K33&quot;</span>, <span class="co"># can use wb_dims(rows = 2:33, cols = ncol(mtcars))</span></span>
+<span id="cb7-7"><a href="#cb7-7" tabindex="-1"></a>    <span class="at">inner_hgrid =</span> <span class="st">&quot;thin&quot;</span>,</span>
+<span id="cb7-8"><a href="#cb7-8" tabindex="-1"></a>    <span class="at">inner_hcolor =</span> <span class="fu">wb_color</span>(<span class="at">hex =</span> <span class="st">&quot;FF808080&quot;</span>),</span>
+<span id="cb7-9"><a href="#cb7-9" tabindex="-1"></a>    <span class="at">inner_vgrid =</span> <span class="st">&quot;thin&quot;</span>,</span>
+<span id="cb7-10"><a href="#cb7-10" tabindex="-1"></a>    <span class="at">inner_vcolor =</span> <span class="fu">wb_color</span>(<span class="at">hex =</span> <span class="st">&quot;FF808080&quot;</span>)</span>
+<span id="cb7-11"><a href="#cb7-11" tabindex="-1"></a>  )<span class="sc">$</span></span>
+<span id="cb7-12"><a href="#cb7-12" tabindex="-1"></a><span class="co"># only horizontal grid</span></span>
+<span id="cb7-13"><a href="#cb7-13" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="st">&quot;S2&quot;</span>, <span class="at">grid_lines =</span> <span class="cn">FALSE</span>)<span class="sc">$</span></span>
+<span id="cb7-14"><a href="#cb7-14" tabindex="-1"></a>  <span class="fu">add_data</span>(<span class="at">x =</span> mtcars)<span class="sc">$</span></span>
+<span id="cb7-15"><a href="#cb7-15" tabindex="-1"></a>  <span class="fu">add_border</span>(</span>
+<span id="cb7-16"><a href="#cb7-16" tabindex="-1"></a>  <span class="at">dims =</span> <span class="st">&quot;A2:K33&quot;</span>,</span>
+<span id="cb7-17"><a href="#cb7-17" tabindex="-1"></a>  <span class="at">inner_hgrid =</span> <span class="st">&quot;thin&quot;</span>,</span>
+<span id="cb7-18"><a href="#cb7-18" tabindex="-1"></a>  <span class="at">inner_hcolor =</span> <span class="fu">wb_color</span>(<span class="at">hex =</span> <span class="st">&quot;FF808080&quot;</span>)</span>
+<span id="cb7-19"><a href="#cb7-19" tabindex="-1"></a>  )<span class="sc">$</span></span>
+<span id="cb7-20"><a href="#cb7-20" tabindex="-1"></a><span class="co"># only vertical grid</span></span>
+<span id="cb7-21"><a href="#cb7-21" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="st">&quot;S3&quot;</span>, <span class="at">grid_lines =</span> <span class="cn">FALSE</span>)<span class="sc">$</span></span>
+<span id="cb7-22"><a href="#cb7-22" tabindex="-1"></a>  <span class="fu">add_data</span>(<span class="at">x =</span> mtcars)<span class="sc">$</span></span>
+<span id="cb7-23"><a href="#cb7-23" tabindex="-1"></a>  <span class="fu">add_border</span>(</span>
+<span id="cb7-24"><a href="#cb7-24" tabindex="-1"></a>  <span class="at">dims =</span> <span class="st">&quot;A2:K33&quot;</span>,</span>
+<span id="cb7-25"><a href="#cb7-25" tabindex="-1"></a>  <span class="at">inner_vgrid =</span> <span class="st">&quot;thin&quot;</span>,</span>
+<span id="cb7-26"><a href="#cb7-26" tabindex="-1"></a>  <span class="at">inner_vcolor =</span> <span class="fu">wb_color</span>(<span class="at">hex =</span> <span class="st">&quot;FF808080&quot;</span>)</span>
+<span id="cb7-27"><a href="#cb7-27" tabindex="-1"></a>  )<span class="sc">$</span></span>
+<span id="cb7-28"><a href="#cb7-28" tabindex="-1"></a><span class="co"># no inner grid</span></span>
+<span id="cb7-29"><a href="#cb7-29" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="st">&quot;S4&quot;</span>, <span class="at">grid_lines =</span> <span class="cn">FALSE</span>)<span class="sc">$</span><span class="fu">add_data</span>(<span class="at">x =</span> mtcars)<span class="sc">$</span></span>
+<span id="cb7-30"><a href="#cb7-30" tabindex="-1"></a>  <span class="fu">add_border</span>(<span class="st">&quot;S4&quot;</span>, <span class="at">dims =</span> <span class="st">&quot;A2:K33&quot;</span>)</span>
+<span id="cb7-31"><a href="#cb7-31" tabindex="-1"></a><span class="co"># wb_open(wb)</span></span></code></pre></div>
+</div>
+<div id="styled-table" class="section level2">
+<h2>styled table</h2>
+<p>Below we show you two ways how to create styled tables with
+<code>openxlsx2</code> one using the high-level functions to style
+worksheet areas and one using the bare-metal approach of creating the
+identical table.</p>
+<div class="figure">
+<img role="img" aria-label="Tiny table with minimal styling" src="data:image/jpeg;base64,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" alt="Tiny table with minimal styling" width="242" />
+<p class="caption">
+Tiny table with minimal styling
+</p>
+</div>
+<div id="the-quick-way-using-high-level-functions-1" class="section level3">
+<h3>the quick way: using high-level functions</h3>
+<div class="sourceCode" id="cb8"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb8-1"><a href="#cb8-1" tabindex="-1"></a><span class="co"># add some dummy data to the worksheet</span></span>
+<span id="cb8-2"><a href="#cb8-2" tabindex="-1"></a>mat <span class="ot">&lt;-</span> <span class="fu">matrix</span>(<span class="dv">1</span><span class="sc">:</span><span class="dv">4</span>, <span class="at">ncol =</span> <span class="dv">2</span>, <span class="at">nrow =</span> <span class="dv">2</span>)</span>
+<span id="cb8-3"><a href="#cb8-3" tabindex="-1"></a><span class="fu">colnames</span>(mat) <span class="ot">&lt;-</span> <span class="fu">make.names</span>(<span class="fu">seq_len</span>(<span class="fu">ncol</span>(mat)))</span>
+<span id="cb8-4"><a href="#cb8-4" tabindex="-1"></a></span>
+<span id="cb8-5"><a href="#cb8-5" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span></span>
+<span id="cb8-6"><a href="#cb8-6" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="st">&quot;test&quot;</span>)<span class="sc">$</span></span>
+<span id="cb8-7"><a href="#cb8-7" tabindex="-1"></a>  <span class="fu">add_data</span>(<span class="at">x =</span> mat, <span class="at">dims =</span> <span class="fu">wb_dims</span>(<span class="at">from_dims =</span> <span class="st">&quot;B2&quot;</span>))<span class="sc">$</span></span>
+<span id="cb8-8"><a href="#cb8-8" tabindex="-1"></a>  <span class="co"># center first row</span></span>
+<span id="cb8-9"><a href="#cb8-9" tabindex="-1"></a>  <span class="fu">add_cell_style</span>(<span class="at">dims =</span> <span class="st">&quot;B2:C2&quot;</span>, <span class="at">horizontal =</span> <span class="st">&quot;center&quot;</span>)<span class="sc">$</span></span>
+<span id="cb8-10"><a href="#cb8-10" tabindex="-1"></a>  <span class="co"># add border for first row</span></span>
+<span id="cb8-11"><a href="#cb8-11" tabindex="-1"></a>  <span class="fu">add_border</span>(</span>
+<span id="cb8-12"><a href="#cb8-12" tabindex="-1"></a>    <span class="at">dims =</span> <span class="st">&quot;B2:C2&quot;</span>,</span>
+<span id="cb8-13"><a href="#cb8-13" tabindex="-1"></a>    <span class="at">bottom_color =</span> <span class="fu">wb_color</span>(<span class="at">theme =</span> <span class="dv">1</span>), <span class="at">bottom_border =</span> <span class="st">&quot;thin&quot;</span>,</span>
+<span id="cb8-14"><a href="#cb8-14" tabindex="-1"></a>    <span class="at">top_color =</span> <span class="fu">wb_color</span>(<span class="at">theme =</span> <span class="dv">1</span>), <span class="at">top_border =</span> <span class="st">&quot;double&quot;</span>,</span>
+<span id="cb8-15"><a href="#cb8-15" tabindex="-1"></a>    <span class="at">left_border =</span> <span class="cn">NULL</span>, <span class="at">right_border =</span> <span class="cn">NULL</span></span>
+<span id="cb8-16"><a href="#cb8-16" tabindex="-1"></a>  )<span class="sc">$</span></span>
+<span id="cb8-17"><a href="#cb8-17" tabindex="-1"></a>  <span class="co"># add border for last row</span></span>
+<span id="cb8-18"><a href="#cb8-18" tabindex="-1"></a>  <span class="fu">add_border</span>(</span>
+<span id="cb8-19"><a href="#cb8-19" tabindex="-1"></a>    <span class="at">dims =</span> <span class="st">&quot;B4:C4&quot;</span>,</span>
+<span id="cb8-20"><a href="#cb8-20" tabindex="-1"></a>    <span class="at">bottom_color =</span> <span class="fu">wb_color</span>(<span class="at">theme =</span> <span class="dv">1</span>), <span class="at">bottom_border =</span> <span class="st">&quot;double&quot;</span>,</span>
+<span id="cb8-21"><a href="#cb8-21" tabindex="-1"></a>    <span class="at">top_border =</span> <span class="cn">NULL</span>, <span class="at">left_border =</span> <span class="cn">NULL</span>, <span class="at">right_border =</span> <span class="cn">NULL</span></span>
+<span id="cb8-22"><a href="#cb8-22" tabindex="-1"></a>  )</span></code></pre></div>
+</div>
+<div id="the-long-way-creating-everything-from-the-bone" class="section level3">
+<h3>the long way: creating everything from the bone</h3>
+<div class="sourceCode" id="cb9"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb9-1"><a href="#cb9-1" tabindex="-1"></a><span class="co"># add some dummy data to the worksheet</span></span>
+<span id="cb9-2"><a href="#cb9-2" tabindex="-1"></a>mat <span class="ot">&lt;-</span> <span class="fu">matrix</span>(<span class="dv">1</span><span class="sc">:</span><span class="dv">4</span>, <span class="at">ncol =</span> <span class="dv">2</span>, <span class="at">nrow =</span> <span class="dv">2</span>)</span>
+<span id="cb9-3"><a href="#cb9-3" tabindex="-1"></a><span class="fu">colnames</span>(mat) <span class="ot">&lt;-</span> <span class="fu">make.names</span>(<span class="fu">seq_len</span>(<span class="fu">ncol</span>(mat)))</span>
+<span id="cb9-4"><a href="#cb9-4" tabindex="-1"></a></span>
+<span id="cb9-5"><a href="#cb9-5" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span></span>
+<span id="cb9-6"><a href="#cb9-6" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="st">&quot;test&quot;</span>)<span class="sc">$</span></span>
+<span id="cb9-7"><a href="#cb9-7" tabindex="-1"></a>  <span class="fu">add_data</span>(</span>
+<span id="cb9-8"><a href="#cb9-8" tabindex="-1"></a>    <span class="at">x =</span> mat,</span>
+<span id="cb9-9"><a href="#cb9-9" tabindex="-1"></a>    <span class="at">dims =</span> <span class="fu">wb_dims</span>(<span class="dv">2</span>, <span class="dv">2</span>)</span>
+<span id="cb9-10"><a href="#cb9-10" tabindex="-1"></a>  )</span>
+<span id="cb9-11"><a href="#cb9-11" tabindex="-1"></a></span>
+<span id="cb9-12"><a href="#cb9-12" tabindex="-1"></a><span class="co"># create a border style and assign it to the workbook</span></span>
+<span id="cb9-13"><a href="#cb9-13" tabindex="-1"></a>black <span class="ot">&lt;-</span> <span class="fu">wb_color</span>(<span class="st">&quot;black&quot;</span>)</span>
+<span id="cb9-14"><a href="#cb9-14" tabindex="-1"></a>top_border <span class="ot">&lt;-</span> <span class="fu">create_border</span>(</span>
+<span id="cb9-15"><a href="#cb9-15" tabindex="-1"></a>  <span class="at">top =</span> <span class="st">&quot;double&quot;</span>, <span class="at">top_color =</span> black,</span>
+<span id="cb9-16"><a href="#cb9-16" tabindex="-1"></a>  <span class="at">bottom =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">bottom_color =</span> black</span>
+<span id="cb9-17"><a href="#cb9-17" tabindex="-1"></a>)</span>
+<span id="cb9-18"><a href="#cb9-18" tabindex="-1"></a></span>
+<span id="cb9-19"><a href="#cb9-19" tabindex="-1"></a>bottom_border <span class="ot">&lt;-</span> <span class="fu">create_border</span>(<span class="at">bottom =</span> <span class="st">&quot;double&quot;</span>, <span class="at">bottom_color =</span> black)</span>
+<span id="cb9-20"><a href="#cb9-20" tabindex="-1"></a></span>
+<span id="cb9-21"><a href="#cb9-21" tabindex="-1"></a>wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">add</span>(top_border, <span class="st">&quot;top_border&quot;</span>)</span>
+<span id="cb9-22"><a href="#cb9-22" tabindex="-1"></a>wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">add</span>(bottom_border, <span class="st">&quot;bottom_border&quot;</span>)</span>
+<span id="cb9-23"><a href="#cb9-23" tabindex="-1"></a></span>
+<span id="cb9-24"><a href="#cb9-24" tabindex="-1"></a><span class="co"># create a new cell style, that uses the fill, the font and the border style</span></span>
+<span id="cb9-25"><a href="#cb9-25" tabindex="-1"></a>top_cellxfs <span class="ot">&lt;-</span> <span class="fu">create_cell_style</span>(</span>
+<span id="cb9-26"><a href="#cb9-26" tabindex="-1"></a>  <span class="at">num_fmt_id =</span> <span class="dv">0</span>,</span>
+<span id="cb9-27"><a href="#cb9-27" tabindex="-1"></a>  <span class="at">horizontal =</span> <span class="st">&quot;center&quot;</span>,</span>
+<span id="cb9-28"><a href="#cb9-28" tabindex="-1"></a>  <span class="at">border_id =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_border_id</span>(<span class="st">&quot;top_border&quot;</span>)</span>
+<span id="cb9-29"><a href="#cb9-29" tabindex="-1"></a>)</span>
+<span id="cb9-30"><a href="#cb9-30" tabindex="-1"></a>bottom_cellxfs <span class="ot">&lt;-</span> <span class="fu">create_cell_style</span>(</span>
+<span id="cb9-31"><a href="#cb9-31" tabindex="-1"></a>  <span class="at">num_fmt_id =</span> <span class="dv">0</span>,</span>
+<span id="cb9-32"><a href="#cb9-32" tabindex="-1"></a>  <span class="at">border_id =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_border_id</span>(<span class="st">&quot;bottom_border&quot;</span>)</span>
+<span id="cb9-33"><a href="#cb9-33" tabindex="-1"></a>)</span>
+<span id="cb9-34"><a href="#cb9-34" tabindex="-1"></a></span>
+<span id="cb9-35"><a href="#cb9-35" tabindex="-1"></a><span class="co"># assign this style to the workbook</span></span>
+<span id="cb9-36"><a href="#cb9-36" tabindex="-1"></a>wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">add</span>(top_cellxfs, <span class="at">style_name =</span> <span class="st">&quot;top_styles&quot;</span>)</span>
+<span id="cb9-37"><a href="#cb9-37" tabindex="-1"></a>wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">add</span>(bottom_cellxfs, <span class="st">&quot;bottom_styles&quot;</span>)</span>
+<span id="cb9-38"><a href="#cb9-38" tabindex="-1"></a></span>
+<span id="cb9-39"><a href="#cb9-39" tabindex="-1"></a><span class="co"># assign the new cell style to the header row of our data set</span></span>
+<span id="cb9-40"><a href="#cb9-40" tabindex="-1"></a>cell <span class="ot">&lt;-</span> <span class="st">&quot;B2:C2&quot;</span></span>
+<span id="cb9-41"><a href="#cb9-41" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">set_cell_style</span>(<span class="at">dims =</span> cell, <span class="at">style =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_xf_id</span>(<span class="st">&quot;top_styles&quot;</span>))</span>
+<span id="cb9-42"><a href="#cb9-42" tabindex="-1"></a>cell <span class="ot">&lt;-</span> <span class="st">&quot;B4:C4&quot;</span></span>
+<span id="cb9-43"><a href="#cb9-43" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">set_cell_style</span>(<span class="at">dims =</span> cell, <span class="at">style =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_xf_id</span>(<span class="st">&quot;bottom_styles&quot;</span>))</span></code></pre></div>
+</div>
+</div>
+</div>
+<div id="use-workbook-colors-and-modify-them" class="section level1">
+<h1>Use workbook colors and modify them</h1>
+<p>The loop below will apply the tint attribute to the fill color.</p>
+<div class="figure">
+<img role="img" aria-label="Tint variations of the theme colors." src="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQIAOAA4AAD/2wBDAA4KCw0LCQ4NDA0QDw4RFiQXFhQUFiwgIRokNC43NjMuMjI6QVNGOj1OPjIySGJJTlZYXV5dOEVmbWVabFNbXVn/2wBDAQ8QEBYTFioXFypZOzI7WVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVn/wgARCAKCBGgDASIAAhEBAxEB/8QAGwABAAMBAQEBAAAAAAAAAAAAAAECAwQFBgf/xAAZAQEAAwEBAAAAAAAAAAAAAAAAAQIEAwX/2gAMAwEAAhADEAAAAeJ5A9d5A9zLh5j13kD13kD13kD13kD13kD13kD2I8mD13kD13kD13kD13kD13kD158eT1nkD13kD13kD13kD13kD13kD2I8mD13kD13kD13kD13kD13kD158eT1nkD13kD13kD13kD13kD13kD158eT1nkD13kD13kD13kD13kD13kD2I8mD13kD13kD13kD13kD13kD158eT1nkD13kD13kD13kD13kD13kD2I8mD13kD13kD13kD13kD13kD13kD2I8mD13kD13kD13kD13kD13kD158eT1nkD13kABosacvVygAD3fI9s+ednGAATEwAAe1w+v555gAExJAAHpeb65ycfZxgAExMAAHf05dB4sWqAJiSAAAex5Xv+EZAATEkAAen5nsHm47YgAExMAAHo06Ow+dAAmJIAA7+D1Cvm+34gABMTAAA7+D1DywAATEwAAd/B7PjAACYkgADTWTNoHL6GBzOkczpHM6RzOkczpHM6Rzx1QczpHM6RzOkczpHM6RzT0ScrpHM6RzOkczpHM6RzOkc8dUHM6RzOkczpHM6RzOkc09EnK6RzOkczpHM6RzOkczpHNPRJyukczpHM6RzOkczpHM6Rzx1QczpHM6RzOkczpHM6RzT0ScrpHM6RzOkczpHM6RzOkc8dUHM6RzOkczpHM6RzOkczpHPHVBzOkczpHM6RzOkczpHNPRJyukczpHMeiec6uU6ebp5gAAAAACAAAAAAJiQAAAAABEwAAAAAAAAAAAAABAAAAAAJAAAAAJiQIAAAAAImJAAAAAACSJgCSJgCSJgPpfmvpT6QAH5v3cQ7eGR0c3VzEJEJEJEJEJEJFQAAAAAJiQAAAAABEwAAAAACSEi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JW0KE/CLrI8DNVp/4LmT5k/0fA5KQRJQTWLESH/WPL5ABTV5ByYR3wjVafzuZPm1X2HzarT6jJqurp9fqO2q+s+T/9oADAMBAAIAAwAAABDDBjDDDDDBjDDDDCTDDDDDBjDDDDCTDDDDDCTDDDDDBjDDDDCTDDDDDBjDDDDDBjDDDDCTDABigABgAACgADgABQAAAgACgACgABQAADgABQABAgACgADwABQABAwACgABAAACgAAgABQABwyAAAAAACAAAAABAAAAAACAAAAABAAAAAABAAAAAACAAAAABAAAAAACAAAAAACAAAAABAABCADiDiDiDzzzzzygAAAAABTzzzzzzzzzzzzz/wD/AP8A/wD888888oCCCCCCU8888884s4s4soAAMsQAwAwAw888888sMMMMMMU888884wwwwwwwzzzzzzwwwwwwkOOOOOOYwwwwwwgwgwgwgAAEgQs4s4s4888888o8888884s4s4soDDDDDDV++++++8888888BBBBBB8//wD/AP8A/wD/AP8A/wD/AOwAAywCACACADzzzzzyjDDDDDCiACACAA8888893777777zzzzzzo000003DHHHHHHPPPPPPYAAAAAAAAAADzzzzzzzzzzzzwAAAAAAD3333333333333zzzzzz8IIIIIKgIIIIIIMMMMMNYABywAAAAAADzzzzzzjDDDDDAwwwwwwr/wD/AP8A/wD8/wD/AP8A/wD/AHzzzzz888888+IAAAAAAEEEEEFcABQgAAAAAADzzzzzygEEEEEHz/8A/wD/AOvzzzzzzzzzzzzz3zzzzz/zzzzzyoMMMMMMAAAAABUADDBDDDDDDDzzzzzyw000003rPPPPOf777776kMMMMMM8wwwww3DDDDDDZ5555577777770AASAAAAAAADzzzzzzz333332oMMMMNXzzzzzygAAAAAB/zzzzzwMMMMMNT333333zzzzzz4ADDgQwwwwwzzzzzzyj3333317//AP8A/wCk000001jDDDDDA4wwwwwo000000EIIIIIIMMMMMMQAAQhTzzzzzzzzzzzyj333333733332v/AP8A/wD/APoDCDCDC+88888q++++++BBBBBBBBBBBBBUAAw4EMMMMMM888888sPPPPPP+99999rMMMMMMc999999jAAAAAXxxxxxxhDDDDDDPPPPPPbAAEgU8888888888888/8A/wD/AP8A/wD33332vzzzzzz3zzzzzwEAAAABcIIIIIIEEEEEEH//AP8A/wD+gADDBTzzzzzzzzzzzzwEEEEEFX77777wIIIIIJT/AP8A/wD/AP8AHPHPHKf7/wC/+/8A8+8+8+8888885AAMsYwwwwww8888888RRRRRRd++++++MMMMMMc888888088888vt9t9t979x9x9x/8A/wD/AP8A6QAMCAgAAAAAPPPPPPPPfffffffvvvvqPPPPPPPfPPPPPKwAAAAFP/8A/wD/AP6AAAAAAPuvuvurAALPDjDDDDDPPPPPPOMcccccccsssspcsssssscMMMMMIwAAAAE/vvvvvqwQQQQQfdfdfdegAAFAAAAAAAPPPPPPKPffffff/PPPPP8Azzzzzz/777776oAAAAAAEEEEEHz/AP8A/wD/APCCCCCCCAAccAAAAAAAwwwwwwg8888880//AP8A/wD/APPPPPPP/wD/AP8A/wD+oAAAAAYAAAAADTPfPfPcwwwwww4AAQgAAAAAAADQDQDQAAAAAADz33332gAAAAAAIMMMMMOoAAAABf8A/wD/AP8A/wD/AD3z3z3/AP8A/wD/AP4AAccAAAAAAA8o8o8osAAAAAAz+6+6+vCCCCCCHPPPPPPqAAAAAXyyyyyy3/8A/wD/AP8A8888888AABDAAAAAAAJDJDJDNAAAAAABfLPLPPQwwwww1/vvvvvqgAAAAFwwwwww1f8A/wD/AP8A8MMMMMMAADDAAAAAAADDDDDDCCACACACoMMMMNIEEEEEFLPPPPPMYwwwww7DDDDDBT333330IIIIIJAAATQAAAAAAAAAAAAAAAAAAACoEEEEEIEEEEEEIIIIIIJbzzzzz4EEEEEFb/8A/wD/AP8ACCCCCCAAAw4AAAAAAAAAAAAAUAAAAAA2999996wwwwwwhAAAAAATwwwwwg//AP8A/wD/ANvPPPPPAQQQQQQQABHAAAAAAAAAAAAAFAAAAAAFvf8A3/2oAAAAAAEEEEEEEMAAAAABa5a5a5bzzzzzwEEEEEEMADDgAAAAAADDDDDDDAAAAAAA488889nHHHHHGEAAAAAAMAAAABPzzzzzyY88888/LLLLLKYABRgAAAAAAAAAAAAAAAAAAADz/wD/AP8A+kEEEEEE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yGGGGGGNEn+f0MYxjGKRSKRSKRSR3KKyi8/hnSMrc7/PdtuYnQYxjGRI+h9D6NaGGGGGGIrKLnAwwwwwxrYn89CdCdCCEIQhENdzGUZ/DOK3URe5YxjGMYgggggh+IYYYYYYjKDhDDDDDDEEU90ACIX/ABH/xAArEAACAQIDBwQDAQEAAAAAAAAAARFh8CExUTBBcaGx0eEQIEDBUIHxYJH/2gAIAQEAAT8QueJc8S54lzxJGZ+aYhN5foueJc8S54lzxLniXPEueJc8S54lzxLniXPEueI8QmLbi54lzxLniXPEueJc8S54lzxLniXPEueJc8RqZGdtxc8S54lzxLniXPEueJc8S54lzxLniXPEueInMjK+4ueJc8S54lzxLniXPEueJc8S54lzxLniXPEWFEWoXPEueJc8S54lzxLniXPEueJc8S54lzxLniXPEeITFtxc8S54lzxLniXPEueJc8S54lzxLniXPEueI1MjO24ueJc8S54lzxLniXPEueJc8S54lzxLniXPETmRlbcXPEueJc8S54lzxLniXPEueJc8S54lzxLniLCiJtuLniXPEueJc8S54lzxLniXPEueJc8S54lzxLniPEJi+4ueJc8S54lzxLniXPEueJc8S54lzxLniXPEamRnbcXPEueJc8fYlLhDEnaW2zNr1e16Pa5G2zdr1e16Pa5G2ztr1fuSlwiDLzLKr3pcpi4ylagx3Kb3p7873YPaIraFKIddNwyhzMjliRtTRv3dX7k2RsMpb2sUkmn/AN4NbSCuciuU09+WPu6P3ImtLdtTDNZDCytkYCbh7jD+CVYa2VV7cj3qA9uGcBZq8hnxPBzinHH3ZnuQeARFkPJiumg3CbnPF3Hu6v3K/wA8VBTDeaSTT/kOBDVqJuPPDf7uj9yMra3bUwzWRFu0aiwaMeMDzftyPeiqgzucC+XvzfciSq+28EiHz9/V+1KXCIMvP0uqvdOcoGa3bz/SlijtyUqzJRiIbwkWvpZdksRL9TH692Z7lLaaQaZTY7xOOp1clP8Az3dX7l7RIiA8JPihc6MjazAhDwJThhz93R+62ayXogok0kidbxH5yDftz7cj37q0A4qWp3i+0V3EZti22s8/dm+7IKwU4mLwdGxuWNsihS3GCq/d1fuwOgfMITS4LnQkMKabh4pb2EZ+7o/dZNYjQON04drmh5v25G2yzPcmh2LGklgmZlPl7+r9iUuEQZefrdVbbM2vV7Xo9rkbbO2vV7Xo9rkbbO2vV+xtKxXby33y33y33zHDKZG8tzLveLveLveLveLveLveLveLveLveLveLveLveLveGVrBdvLveLveLveLveLveLveLveLveLveLveLveLveGVZlN0l3vF3vF3vF3vF3vF3vF3vF3vF3vF3vF3vF3vCK8ziP7F3vF3vF3vF3vF3vF3vF3vF3vF3vF3vF3vF3vCK3gu3l3vF3vF3vF3vF3vF3vF3vF3vF3vF3vF3vF3vF3vDK1gu3l3vF3vF3vF3vF3vF3vF3vF3vF3vF3vF3vF3vDKsym6S73i73i73i73i73i73i73i73i73i73i73i73hFeZxH9i73i73i73i73i73i73i73i73i73i73i73i73hFbwXby73i73i73i73i73i73i73i73i73i73i73i73i73hlawXby73i73i73i73i73i73i73i73i73i73i73i73hlWZTdJd7xd7xd73ok2SRtvBJbxjENNYNPd6WFXy1/r1x02oMQTRKeZfNXpYVfLX+vWazyHly1KyyX/StwblylLzzf/PSwq+Wv9ctpFpFpFpCkU3uRV6OI4ji9HEcRxejiOI4tuSw9HF7BxewcXqNR8uCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCDeFY8MP3LKehLKeiepqSk3ksScqMilNNapr0sKvl5P8AXtdanI/6Nokcb/GZndfSwq+Xk/17V+mGlvgYxJNxnk95rr9ZxGeUY/8AfSwq+Xk/1zbTLTLTLTHIovemopFIpFIpFIpFIpFIpFIpbZU1IaENCGhDQhoQ0IaENCGhDQhoQ0ESjarbQiEQiEQiEQiEQiEQiEQiEQiEQiEQiEQiEQiEQiEJIgQIECBAgQIECBAaUEEEEEEEEEEEEEEEEEEEEEEEEEEG7ax4ZfuWU9CWU9GchFVdzkkL84mw2mJX69LCr5eTtd3ar8Qtq8vwCucRQiRMWk1g3DWDkVBFMR4IQlR23IsKvl5O13dqvyp5fgFZ5HAidYacPBDg9lGgtElglRelhV8vJ2u7tV+IW1eXz1vIvIvIvIUTeHc/K4Wf4jf2uZ8ugk4tcpY7hYbuWO56MBmtCvU8tczD7tx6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" alt="Tint variations of the theme colors." width="100%" />
+<p class="caption">
+Tint variations of the theme colors.
+</p>
+</div>
+<div class="sourceCode" id="cb10"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb10-1"><a href="#cb10-1" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span><span class="fu">add_worksheet</span>(<span class="st">&quot;S1&quot;</span>)</span>
+<span id="cb10-2"><a href="#cb10-2" tabindex="-1"></a></span>
+<span id="cb10-3"><a href="#cb10-3" tabindex="-1"></a>tints <span class="ot">&lt;-</span> <span class="fu">seq</span>(<span class="sc">-</span><span class="fl">0.9</span>, <span class="fl">0.9</span>, <span class="at">by =</span> <span class="fl">0.1</span>)</span>
+<span id="cb10-4"><a href="#cb10-4" tabindex="-1"></a></span>
+<span id="cb10-5"><a href="#cb10-5" tabindex="-1"></a><span class="cf">for</span> (i <span class="cf">in</span> <span class="dv">0</span><span class="sc">:</span><span class="dv">9</span>) {</span>
+<span id="cb10-6"><a href="#cb10-6" tabindex="-1"></a>  <span class="cf">for</span> (tnt <span class="cf">in</span> tints) {</span>
+<span id="cb10-7"><a href="#cb10-7" tabindex="-1"></a>    col <span class="ot">&lt;-</span> <span class="fu">paste0</span>(<span class="fu">int2col</span>(i <span class="sc">+</span> <span class="dv">1</span>), <span class="fu">which</span>(tints <span class="sc">%in%</span> tnt))</span>
+<span id="cb10-8"><a href="#cb10-8" tabindex="-1"></a></span>
+<span id="cb10-9"><a href="#cb10-9" tabindex="-1"></a>    <span class="cf">if</span> (tnt <span class="sc">==</span> <span class="dv">0</span>) {</span>
+<span id="cb10-10"><a href="#cb10-10" tabindex="-1"></a>      wb<span class="sc">$</span><span class="fu">add_fill</span>(<span class="at">dims =</span> col, <span class="at">color =</span> <span class="fu">wb_color</span>(<span class="at">theme =</span> i))</span>
+<span id="cb10-11"><a href="#cb10-11" tabindex="-1"></a>    } <span class="cf">else</span> {</span>
+<span id="cb10-12"><a href="#cb10-12" tabindex="-1"></a>      wb<span class="sc">$</span><span class="fu">add_fill</span>(<span class="at">dims =</span> col, <span class="at">color =</span> <span class="fu">wb_color</span>(<span class="at">theme =</span> i, <span class="at">tint =</span> tnt))</span>
+<span id="cb10-13"><a href="#cb10-13" tabindex="-1"></a>    }</span>
+<span id="cb10-14"><a href="#cb10-14" tabindex="-1"></a>  }</span>
+<span id="cb10-15"><a href="#cb10-15" tabindex="-1"></a>}</span></code></pre></div>
+</div>
+<div id="copy-cell-styles" class="section level1">
+<h1>Copy cell styles</h1>
+<p>It is possible to copy the styles of several cells at once. In the
+following example, the styles of some cells from a formatted workbook
+are applied to a previously empty cell range. Be careful though,
+<code>wb_get_cell_style()</code> returns only some styles, so you have
+to make sure that the copy-from and copy-to dimensions match in a
+meaningful way.</p>
+<div class="sourceCode" id="cb11"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb11-1"><a href="#cb11-1" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_load</span>(<span class="fu">system.file</span>(<span class="st">&quot;extdata&quot;</span>, <span class="st">&quot;oxlsx2_sheet.xlsx&quot;</span>, <span class="at">package =</span> <span class="st">&quot;openxlsx2&quot;</span>))</span>
+<span id="cb11-2"><a href="#cb11-2" tabindex="-1"></a></span>
+<span id="cb11-3"><a href="#cb11-3" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">set_cell_style</span>(<span class="dv">1</span>, <span class="st">&quot;A30:G35&quot;</span>, wb<span class="sc">$</span><span class="fu">get_cell_style</span>(<span class="dv">1</span>, <span class="st">&quot;A10:G15&quot;</span>))</span>
+<span id="cb11-4"><a href="#cb11-4" tabindex="-1"></a><span class="co"># wb_open(wb)</span></span></code></pre></div>
+</div>
+<div id="style-strings" class="section level1">
+<h1>Style strings</h1>
+<p>Using <code>fmt_txt()</code> is possible to style strings
+independently of the cell containing the string.</p>
+<div class="sourceCode" id="cb12"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb12-1"><a href="#cb12-1" tabindex="-1"></a>txt <span class="ot">&lt;-</span> <span class="fu">paste</span>(</span>
+<span id="cb12-2"><a href="#cb12-2" tabindex="-1"></a>  <span class="fu">fmt_txt</span>(<span class="st">&quot;Embracing the full potential of &quot;</span>),</span>
+<span id="cb12-3"><a href="#cb12-3" tabindex="-1"></a>  <span class="fu">fmt_txt</span>(<span class="st">&quot;openxlsx2&quot;</span>, <span class="at">bold =</span> <span class="cn">TRUE</span>, <span class="at">size =</span> <span class="dv">16</span>),</span>
+<span id="cb12-4"><a href="#cb12-4" tabindex="-1"></a>  <span class="fu">fmt_txt</span>(<span class="st">&quot; with &quot;</span>),</span>
+<span id="cb12-5"><a href="#cb12-5" tabindex="-1"></a>  <span class="fu">fmt_txt</span>(<span class="st">&quot;fmt_txt()&quot;</span>, <span class="at">font =</span> <span class="st">&quot;Courier&quot;</span>),</span>
+<span id="cb12-6"><a href="#cb12-6" tabindex="-1"></a>  <span class="fu">fmt_txt</span>(<span class="st">&quot; !&quot;</span>)</span>
+<span id="cb12-7"><a href="#cb12-7" tabindex="-1"></a>)</span>
+<span id="cb12-8"><a href="#cb12-8" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span><span class="fu">add_worksheet</span>()<span class="sc">$</span><span class="fu">add_data</span>(<span class="at">x =</span> txt)</span></code></pre></div>
+<p>As shown above it is possible to combine multiple styles together
+into a longer string. It is even possible to use <code>fmt_txt()</code>
+as <code>na</code>:</p>
+<div class="sourceCode" id="cb13"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb13-1"><a href="#cb13-1" tabindex="-1"></a>df <span class="ot">&lt;-</span> mtcars</span>
+<span id="cb13-2"><a href="#cb13-2" tabindex="-1"></a>df[df <span class="sc">&lt;</span> <span class="dv">4</span>] <span class="ot">&lt;-</span> <span class="cn">NA</span></span>
+<span id="cb13-3"><a href="#cb13-3" tabindex="-1"></a></span>
+<span id="cb13-4"><a href="#cb13-4" tabindex="-1"></a>na_red <span class="ot">&lt;-</span> <span class="fu">fmt_txt</span>(<span class="st">&quot;N/A&quot;</span>, <span class="at">color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>), <span class="at">italic =</span> <span class="cn">TRUE</span>, <span class="at">bold =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb13-5"><a href="#cb13-5" tabindex="-1"></a></span>
+<span id="cb13-6"><a href="#cb13-6" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span><span class="fu">add_worksheet</span>()<span class="sc">$</span><span class="fu">add_data</span>(<span class="at">x =</span> df, <span class="at">na =</span> na_red)</span></code></pre></div>
+</div>
+<div id="create-custom-table-styles" class="section level1">
+<h1>Create custom table styles</h1>
+<p>With <code>create_tablestyle()</code> it is possible to create your
+own table styles. This function uses <code>create_dxfs_style()</code>
+(just like your spreadsheet software does). Therefore, it is not quite
+as user-friendly. The following example shows how the function creates a
+red table style. The various dxfs styles must be created and assigned to
+the workbook (similar styles are used in conditional formatting). In
+<code>create_tablestyle()</code> these styles are assigned to the table
+style elements. Once the table style is created, it must also be
+assigned to the workbook. After that you can use it in the workbook like
+any other table style.</p>
+<div class="sourceCode" id="cb14"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb14-1"><a href="#cb14-1" tabindex="-1"></a><span class="co"># a red table style</span></span>
+<span id="cb14-2"><a href="#cb14-2" tabindex="-1"></a>dx0 <span class="ot">&lt;-</span> <span class="fu">create_dxfs_style</span>(</span>
+<span id="cb14-3"><a href="#cb14-3" tabindex="-1"></a>  <span class="at">border =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb14-4"><a href="#cb14-4" tabindex="-1"></a>  <span class="at">left_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>),</span>
+<span id="cb14-5"><a href="#cb14-5" tabindex="-1"></a>  <span class="at">right_color =</span> <span class="cn">NULL</span>, <span class="at">right_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-6"><a href="#cb14-6" tabindex="-1"></a>  <span class="at">top_color =</span> <span class="cn">NULL</span>, <span class="at">top_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-7"><a href="#cb14-7" tabindex="-1"></a>  <span class="at">bottom_color =</span> <span class="cn">NULL</span>, <span class="at">bottom_style =</span> <span class="cn">NULL</span></span>
+<span id="cb14-8"><a href="#cb14-8" tabindex="-1"></a>)</span>
+<span id="cb14-9"><a href="#cb14-9" tabindex="-1"></a></span>
+<span id="cb14-10"><a href="#cb14-10" tabindex="-1"></a>dx1 <span class="ot">&lt;-</span> <span class="fu">create_dxfs_style</span>(</span>
+<span id="cb14-11"><a href="#cb14-11" tabindex="-1"></a>  <span class="at">border =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb14-12"><a href="#cb14-12" tabindex="-1"></a>  <span class="at">left_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>),</span>
+<span id="cb14-13"><a href="#cb14-13" tabindex="-1"></a>  <span class="at">right_color =</span> <span class="cn">NULL</span>, <span class="at">right_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-14"><a href="#cb14-14" tabindex="-1"></a>  <span class="at">top_color =</span> <span class="cn">NULL</span>, <span class="at">top_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-15"><a href="#cb14-15" tabindex="-1"></a>  <span class="at">bottom_color =</span> <span class="cn">NULL</span>, <span class="at">bottom_style =</span> <span class="cn">NULL</span></span>
+<span id="cb14-16"><a href="#cb14-16" tabindex="-1"></a>)</span>
+<span id="cb14-17"><a href="#cb14-17" tabindex="-1"></a></span>
+<span id="cb14-18"><a href="#cb14-18" tabindex="-1"></a>dx2 <span class="ot">&lt;-</span> <span class="fu">create_dxfs_style</span>(</span>
+<span id="cb14-19"><a href="#cb14-19" tabindex="-1"></a>  <span class="at">border =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb14-20"><a href="#cb14-20" tabindex="-1"></a>  <span class="at">top_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>),</span>
+<span id="cb14-21"><a href="#cb14-21" tabindex="-1"></a>  <span class="at">left_color =</span> <span class="cn">NULL</span>, <span class="at">left_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-22"><a href="#cb14-22" tabindex="-1"></a>  <span class="at">right_color =</span> <span class="cn">NULL</span>, <span class="at">right_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-23"><a href="#cb14-23" tabindex="-1"></a>  <span class="at">bottom_color =</span> <span class="cn">NULL</span>, <span class="at">bottom_style =</span> <span class="cn">NULL</span></span>
+<span id="cb14-24"><a href="#cb14-24" tabindex="-1"></a>)</span>
+<span id="cb14-25"><a href="#cb14-25" tabindex="-1"></a></span>
+<span id="cb14-26"><a href="#cb14-26" tabindex="-1"></a>dx3 <span class="ot">&lt;-</span> <span class="fu">create_dxfs_style</span>(</span>
+<span id="cb14-27"><a href="#cb14-27" tabindex="-1"></a>  <span class="at">border =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb14-28"><a href="#cb14-28" tabindex="-1"></a>  <span class="at">top_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>),</span>
+<span id="cb14-29"><a href="#cb14-29" tabindex="-1"></a>  <span class="at">left_color =</span> <span class="cn">NULL</span>, <span class="at">left_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-30"><a href="#cb14-30" tabindex="-1"></a>  <span class="at">right_color =</span> <span class="cn">NULL</span>, <span class="at">right_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-31"><a href="#cb14-31" tabindex="-1"></a>  <span class="at">bottom_color =</span> <span class="cn">NULL</span>, <span class="at">bottom_style =</span> <span class="cn">NULL</span></span>
+<span id="cb14-32"><a href="#cb14-32" tabindex="-1"></a>)</span>
+<span id="cb14-33"><a href="#cb14-33" tabindex="-1"></a></span>
+<span id="cb14-34"><a href="#cb14-34" tabindex="-1"></a>dx4 <span class="ot">&lt;-</span> <span class="fu">create_dxfs_style</span>(</span>
+<span id="cb14-35"><a href="#cb14-35" tabindex="-1"></a>  <span class="at">text_bold =</span> <span class="cn">TRUE</span></span>
+<span id="cb14-36"><a href="#cb14-36" tabindex="-1"></a>)</span>
+<span id="cb14-37"><a href="#cb14-37" tabindex="-1"></a></span>
+<span id="cb14-38"><a href="#cb14-38" tabindex="-1"></a>dx5 <span class="ot">&lt;-</span> <span class="fu">create_dxfs_style</span>(</span>
+<span id="cb14-39"><a href="#cb14-39" tabindex="-1"></a>  <span class="at">text_bold =</span> <span class="cn">TRUE</span></span>
+<span id="cb14-40"><a href="#cb14-40" tabindex="-1"></a>)</span>
+<span id="cb14-41"><a href="#cb14-41" tabindex="-1"></a></span>
+<span id="cb14-42"><a href="#cb14-42" tabindex="-1"></a>dx6 <span class="ot">&lt;-</span> <span class="fu">create_dxfs_style</span>(</span>
+<span id="cb14-43"><a href="#cb14-43" tabindex="-1"></a>  <span class="at">font_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>),</span>
+<span id="cb14-44"><a href="#cb14-44" tabindex="-1"></a>  <span class="at">text_bold =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb14-45"><a href="#cb14-45" tabindex="-1"></a>  <span class="at">border =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb14-46"><a href="#cb14-46" tabindex="-1"></a>  <span class="at">top_style =</span> <span class="st">&quot;double&quot;</span>,</span>
+<span id="cb14-47"><a href="#cb14-47" tabindex="-1"></a>  <span class="at">left_color =</span> <span class="cn">NULL</span>, <span class="at">left_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-48"><a href="#cb14-48" tabindex="-1"></a>  <span class="at">right_color =</span> <span class="cn">NULL</span>, <span class="at">right_style =</span> <span class="cn">NULL</span>,</span>
+<span id="cb14-49"><a href="#cb14-49" tabindex="-1"></a>  <span class="at">bottom_color =</span> <span class="cn">NULL</span>, <span class="at">bottom_style =</span> <span class="cn">NULL</span></span>
+<span id="cb14-50"><a href="#cb14-50" tabindex="-1"></a>)</span>
+<span id="cb14-51"><a href="#cb14-51" tabindex="-1"></a></span>
+<span id="cb14-52"><a href="#cb14-52" tabindex="-1"></a>dx7 <span class="ot">&lt;-</span> <span class="fu">create_dxfs_style</span>(</span>
+<span id="cb14-53"><a href="#cb14-53" tabindex="-1"></a>  <span class="at">font_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;white&quot;</span>),</span>
+<span id="cb14-54"><a href="#cb14-54" tabindex="-1"></a>  <span class="at">text_bold =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb14-55"><a href="#cb14-55" tabindex="-1"></a>  <span class="at">bg_fill =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>),</span>
+<span id="cb14-56"><a href="#cb14-56" tabindex="-1"></a>  <span class="at">fg_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>)</span>
+<span id="cb14-57"><a href="#cb14-57" tabindex="-1"></a>)</span>
+<span id="cb14-58"><a href="#cb14-58" tabindex="-1"></a></span>
+<span id="cb14-59"><a href="#cb14-59" tabindex="-1"></a>dx8 <span class="ot">&lt;-</span> <span class="fu">create_dxfs_style</span>(</span>
+<span id="cb14-60"><a href="#cb14-60" tabindex="-1"></a>  <span class="at">border =</span> <span class="cn">TRUE</span>,</span>
+<span id="cb14-61"><a href="#cb14-61" tabindex="-1"></a>  <span class="at">left_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>),</span>
+<span id="cb14-62"><a href="#cb14-62" tabindex="-1"></a>  <span class="at">top_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>),</span>
+<span id="cb14-63"><a href="#cb14-63" tabindex="-1"></a>  <span class="at">right_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>),</span>
+<span id="cb14-64"><a href="#cb14-64" tabindex="-1"></a>  <span class="at">bottom_color =</span> <span class="fu">wb_color</span>(<span class="st">&quot;red&quot;</span>)</span>
+<span id="cb14-65"><a href="#cb14-65" tabindex="-1"></a>)</span>
+<span id="cb14-66"><a href="#cb14-66" tabindex="-1"></a></span>
+<span id="cb14-67"><a href="#cb14-67" tabindex="-1"></a></span>
+<span id="cb14-68"><a href="#cb14-68" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span></span>
+<span id="cb14-69"><a href="#cb14-69" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="at">grid_lines =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb14-70"><a href="#cb14-70" tabindex="-1"></a></span>
+<span id="cb14-71"><a href="#cb14-71" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(dx0)</span>
+<span id="cb14-72"><a href="#cb14-72" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(dx1)</span>
+<span id="cb14-73"><a href="#cb14-73" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(dx2)</span>
+<span id="cb14-74"><a href="#cb14-74" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(dx3)</span>
+<span id="cb14-75"><a href="#cb14-75" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(dx4)</span>
+<span id="cb14-76"><a href="#cb14-76" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(dx5)</span>
+<span id="cb14-77"><a href="#cb14-77" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(dx6)</span>
+<span id="cb14-78"><a href="#cb14-78" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(dx7)</span>
+<span id="cb14-79"><a href="#cb14-79" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(dx8)</span>
+<span id="cb14-80"><a href="#cb14-80" tabindex="-1"></a></span>
+<span id="cb14-81"><a href="#cb14-81" tabindex="-1"></a><span class="co"># finally create the table</span></span>
+<span id="cb14-82"><a href="#cb14-82" tabindex="-1"></a>xml <span class="ot">&lt;-</span> <span class="fu">create_tablestyle</span>(</span>
+<span id="cb14-83"><a href="#cb14-83" tabindex="-1"></a>  <span class="at">name                 =</span> <span class="st">&quot;red_table&quot;</span>,</span>
+<span id="cb14-84"><a href="#cb14-84" tabindex="-1"></a>  <span class="at">whole_table          =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_dxf_id</span>(<span class="st">&quot;dx8&quot;</span>),</span>
+<span id="cb14-85"><a href="#cb14-85" tabindex="-1"></a>  <span class="at">header_row           =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_dxf_id</span>(<span class="st">&quot;dx7&quot;</span>),</span>
+<span id="cb14-86"><a href="#cb14-86" tabindex="-1"></a>  <span class="at">total_row            =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_dxf_id</span>(<span class="st">&quot;dx6&quot;</span>),</span>
+<span id="cb14-87"><a href="#cb14-87" tabindex="-1"></a>  <span class="at">first_column         =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_dxf_id</span>(<span class="st">&quot;dx5&quot;</span>),</span>
+<span id="cb14-88"><a href="#cb14-88" tabindex="-1"></a>  <span class="at">last_column          =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_dxf_id</span>(<span class="st">&quot;dx4&quot;</span>),</span>
+<span id="cb14-89"><a href="#cb14-89" tabindex="-1"></a>  <span class="at">first_row_stripe     =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_dxf_id</span>(<span class="st">&quot;dx3&quot;</span>),</span>
+<span id="cb14-90"><a href="#cb14-90" tabindex="-1"></a>  <span class="at">second_row_stripe    =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_dxf_id</span>(<span class="st">&quot;dx2&quot;</span>),</span>
+<span id="cb14-91"><a href="#cb14-91" tabindex="-1"></a>  <span class="at">first_column_stripe  =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_dxf_id</span>(<span class="st">&quot;dx1&quot;</span>),</span>
+<span id="cb14-92"><a href="#cb14-92" tabindex="-1"></a>  <span class="at">second_column_stripe =</span> wb<span class="sc">$</span>styles_mgr<span class="sc">$</span><span class="fu">get_dxf_id</span>(<span class="st">&quot;dx0&quot;</span>)</span>
+<span id="cb14-93"><a href="#cb14-93" tabindex="-1"></a>)</span>
+<span id="cb14-94"><a href="#cb14-94" tabindex="-1"></a></span>
+<span id="cb14-95"><a href="#cb14-95" tabindex="-1"></a></span>
+<span id="cb14-96"><a href="#cb14-96" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_style</span>(xml)</span>
+<span id="cb14-97"><a href="#cb14-97" tabindex="-1"></a></span>
+<span id="cb14-98"><a href="#cb14-98" tabindex="-1"></a><span class="co"># create a table and apply the custom style</span></span>
+<span id="cb14-99"><a href="#cb14-99" tabindex="-1"></a>wb<span class="sc">$</span><span class="fu">add_data_table</span>(<span class="at">x =</span> mtcars, <span class="at">table_style =</span> <span class="st">&quot;red_table&quot;</span>)</span></code></pre></div>
+</div>
+
+
+
+<!-- code folding -->
+
+
+<!-- dynamically load mathjax for compatibility with self-contained -->
+<script>
+  (function () {
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src  = "https://mathjax.rstudio.com/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML";
+    document.getElementsByTagName("head")[0].appendChild(script);
+  })();
+</script>
+
+</body>
+</html>

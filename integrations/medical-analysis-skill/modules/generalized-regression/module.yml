@@ -1,0 +1,33 @@
+schema_version: "1.1"
+id: "generalized-regression"
+name_zh: "扩展广义回归"
+status: "ready"
+version: "0.1.0"
+output_order: 20
+output_dir: "20_扩展广义回归"
+methods:
+  - "ordinal-logistic"
+  - "multinomial-logistic"
+  - "poisson"
+  - "negative-binomial"
+entrypoint: "analysis.R"
+required_packages:
+  - name: "MASS"
+    minimum_version: "7.3.60"
+  - name: "nnet"
+    minimum_version: "7.3.19"
+  - name: "openxlsx2"
+    minimum_version: "1.20.0"
+optional_packages: []
+required_config:
+  - "analysis.parameters.generalized-regression.family"
+  - "analysis.parameters.generalized-regression.outcome"
+  - "analysis.parameters.generalized-regression.predictors"
+outputs:
+  tables:
+    - "01_广义回归系数"
+    - "02_广义回归模型摘要"
+    - "03_广义回归诊断"
+  figures: []
+  model_objects:
+    - "01_广义回归模型.rds"

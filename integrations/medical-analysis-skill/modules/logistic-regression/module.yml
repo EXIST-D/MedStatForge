@@ -1,0 +1,30 @@
+schema_version: "1.1"
+id: "logistic-regression"
+name_zh: "Logistic回归"
+status: "ready"
+version: "0.1.0"
+output_order: 6
+output_dir: "06_Logistic回归"
+methods:
+  - "binary-logistic-regression"
+entrypoint: "analysis.R"
+required_packages:
+  - name: "openxlsx2"
+    minimum_version: "1.20.0"
+optional_packages:
+  - name: "pROC"
+    minimum_version: "1.19.0"
+required_config:
+  - "analysis.parameters.logistic-regression.outcome"
+  - "analysis.parameters.logistic-regression.event_level"
+  - "analysis.parameters.logistic-regression.predictors"
+outputs:
+  tables:
+    - "01_Logistic回归系数与OR"
+    - "02_Logistic回归模型摘要"
+    - "03_Logistic回归诊断"
+    - "04_Logistic校准"
+  figures:
+    - "01_ROC曲线"
+  model_objects:
+    - "01_Logistic回归模型.rds"

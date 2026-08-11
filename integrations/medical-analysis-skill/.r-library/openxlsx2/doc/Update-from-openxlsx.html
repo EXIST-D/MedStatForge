@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+
+<html>
+
+<head>
+
+<meta charset="utf-8" />
+<meta name="generator" content="pandoc" />
+<meta http-equiv="X-UA-Compatible" content="IE=EDGE" />
+
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+
+
+<title>Upgrade from openxlsx</title>
+
+<script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
+// be compatible with the behavior of Pandoc < 2.8).
+document.addEventListener('DOMContentLoaded', function(e) {
+  var hs = document.querySelectorAll("div.section[class*='level'] > :first-child");
+  var i, h, a;
+  for (i = 0; i < hs.length; i++) {
+    h = hs[i];
+    if (!/^h[1-6]$/i.test(h.tagName)) continue;  // it should be a header h1-h6
+    a = h.attributes;
+    while (a.length > 0) h.removeAttribute(a[0].name);
+  }
+});
+</script>
+
+<style type="text/css">
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+span.underline{text-decoration: underline;}
+div.column{display: inline-block; vertical-align: top; width: 50%;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+</style>
+
+
+
+<style type="text/css">
+code {
+white-space: pre;
+}
+.sourceCode {
+overflow: visible;
+}
+</style>
+<style type="text/css" data-origin="pandoc">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+{ counter-reset: source-line 0; }
+pre.numberSource code > span
+{ position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+{ content: counter(source-line);
+position: relative; left: -1em; text-align: right; vertical-align: baseline;
+border: none; display: inline-block;
+-webkit-touch-callout: none; -webkit-user-select: none;
+-khtml-user-select: none; -moz-user-select: none;
+-ms-user-select: none; user-select: none;
+padding: 0 4px; width: 4em;
+color: #aaaaaa;
+}
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa; padding-left: 4px; }
+div.sourceCode
+{ }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } 
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.at { color: #7d9029; } 
+code span.bn { color: #40a070; } 
+code span.bu { color: #008000; } 
+code span.cf { color: #007020; font-weight: bold; } 
+code span.ch { color: #4070a0; } 
+code span.cn { color: #880000; } 
+code span.co { color: #60a0b0; font-style: italic; } 
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.do { color: #ba2121; font-style: italic; } 
+code span.dt { color: #902000; } 
+code span.dv { color: #40a070; } 
+code span.er { color: #ff0000; font-weight: bold; } 
+code span.ex { } 
+code span.fl { color: #40a070; } 
+code span.fu { color: #06287e; } 
+code span.im { color: #008000; font-weight: bold; } 
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.kw { color: #007020; font-weight: bold; } 
+code span.op { color: #666666; } 
+code span.ot { color: #007020; } 
+code span.pp { color: #bc7a00; } 
+code span.sc { color: #4070a0; } 
+code span.ss { color: #bb6688; } 
+code span.st { color: #4070a0; } 
+code span.va { color: #19177c; } 
+code span.vs { color: #4070a0; } 
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } 
+</style>
+<script>
+// apply pandoc div.sourceCode style to pre.sourceCode instead
+(function() {
+  var sheets = document.styleSheets;
+  for (var i = 0; i < sheets.length; i++) {
+    if (sheets[i].ownerNode.dataset["origin"] !== "pandoc") continue;
+    try { var rules = sheets[i].cssRules; } catch (e) { continue; }
+    var j = 0;
+    while (j < rules.length) {
+      var rule = rules[j];
+      // check if there is a div.sourceCode rule
+      if (rule.type !== rule.STYLE_RULE || rule.selectorText !== "div.sourceCode") {
+        j++;
+        continue;
+      }
+      var style = rule.style.cssText;
+      // check if color or background-color is set
+      if (rule.style.color === '' && rule.style.backgroundColor === '') {
+        j++;
+        continue;
+      }
+      // replace div.sourceCode by a pre.sourceCode rule
+      sheets[i].deleteRule(j);
+      sheets[i].insertRule('pre.sourceCode{' + style + '}', j);
+    }
+  }
+})();
+</script>
+
+
+
+
+<style type="text/css">body {
+background-color: #fff;
+margin: 1em auto;
+max-width: 700px;
+overflow: visible;
+padding-left: 2em;
+padding-right: 2em;
+font-family: "Open Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+font-size: 14px;
+line-height: 1.35;
+}
+#TOC {
+clear: both;
+margin: 0 0 10px 10px;
+padding: 4px;
+width: 400px;
+border: 1px solid #CCCCCC;
+border-radius: 5px;
+background-color: #f6f6f6;
+font-size: 13px;
+line-height: 1.3;
+}
+#TOC .toctitle {
+font-weight: bold;
+font-size: 15px;
+margin-left: 5px;
+}
+#TOC ul {
+padding-left: 40px;
+margin-left: -1.5em;
+margin-top: 5px;
+margin-bottom: 5px;
+}
+#TOC ul ul {
+margin-left: -2em;
+}
+#TOC li {
+line-height: 16px;
+}
+table {
+margin: 1em auto;
+border-width: 1px;
+border-color: #DDDDDD;
+border-style: outset;
+border-collapse: collapse;
+}
+table th {
+border-width: 2px;
+padding: 5px;
+border-style: inset;
+}
+table td {
+border-width: 1px;
+border-style: inset;
+line-height: 18px;
+padding: 5px 5px;
+}
+table, table th, table td {
+border-left-style: none;
+border-right-style: none;
+}
+table thead, table tr.even {
+background-color: #f7f7f7;
+}
+p {
+margin: 0.5em 0;
+}
+blockquote {
+background-color: #f6f6f6;
+padding: 0.25em 0.75em;
+}
+hr {
+border-style: solid;
+border: none;
+border-top: 1px solid #777;
+margin: 28px 0;
+}
+dl {
+margin-left: 0;
+}
+dl dd {
+margin-bottom: 13px;
+margin-left: 13px;
+}
+dl dt {
+font-weight: bold;
+}
+ul {
+margin-top: 0;
+}
+ul li {
+list-style: circle outside;
+}
+ul ul {
+margin-bottom: 0;
+}
+pre, code {
+background-color: #f7f7f7;
+border-radius: 3px;
+color: #333;
+white-space: pre-wrap; 
+}
+pre {
+border-radius: 3px;
+margin: 5px 0px 10px 0px;
+padding: 10px;
+}
+pre:not([class]) {
+background-color: #f7f7f7;
+}
+code {
+font-family: Consolas, Monaco, 'Courier New', monospace;
+font-size: 85%;
+}
+p > code, li > code {
+padding: 2px 0px;
+}
+div.figure {
+text-align: center;
+}
+img {
+background-color: #FFFFFF;
+padding: 2px;
+border: 1px solid #DDDDDD;
+border-radius: 3px;
+border: 1px solid #CCCCCC;
+margin: 0 5px;
+}
+h1 {
+margin-top: 0;
+font-size: 35px;
+line-height: 40px;
+}
+h2 {
+border-bottom: 4px solid #f7f7f7;
+padding-top: 10px;
+padding-bottom: 2px;
+font-size: 145%;
+}
+h3 {
+border-bottom: 2px solid #f7f7f7;
+padding-top: 10px;
+font-size: 120%;
+}
+h4 {
+border-bottom: 1px solid #f7f7f7;
+margin-left: 8px;
+font-size: 105%;
+}
+h5, h6 {
+border-bottom: 1px solid #ccc;
+font-size: 105%;
+}
+a {
+color: #0033dd;
+text-decoration: none;
+}
+a:hover {
+color: #6666ff; }
+a:visited {
+color: #800080; }
+a:visited:hover {
+color: #BB00BB; }
+a[href^="http:"] {
+text-decoration: underline; }
+a[href^="https:"] {
+text-decoration: underline; }
+
+code > span.kw { color: #555; font-weight: bold; } 
+code > span.dt { color: #902000; } 
+code > span.dv { color: #40a070; } 
+code > span.bn { color: #d14; } 
+code > span.fl { color: #d14; } 
+code > span.ch { color: #d14; } 
+code > span.st { color: #d14; } 
+code > span.co { color: #888888; font-style: italic; } 
+code > span.ot { color: #007020; } 
+code > span.al { color: #ff0000; font-weight: bold; } 
+code > span.fu { color: #900; font-weight: bold; } 
+code > span.er { color: #a61717; background-color: #e3d2d2; } 
+</style>
+
+
+
+
+</head>
+
+<body>
+
+
+
+
+<h1 class="title toc-ignore">Upgrade from openxlsx</h1>
+
+
+
+<div id="basic-read-and-write-functions" class="section level2">
+<h2>Basic read and write functions</h2>
+<p>Welcome to the <code>openxlsx2</code> update vignette. In this
+vignette we will take some common code examples from
+<code>openxlsx</code> and show you how similar results can be replicated
+in <code>openxlsx2</code>. Thank you for taking a look, and let’s get
+started. While previous <code>openxlsx</code> functions used the
+<code>.</code> in function calls, as well as camelCase, we have tried to
+switch to snake_case (this is still a work in progress, there may still
+be function arguments that use camelCase).</p>
+<div id="read-xlsx-or-xlsm-files" class="section level3">
+<h3>Read xlsx or xlsm files</h3>
+<p>The basic read function changed from <code>read.xlsx</code> to
+<code>read_xlsx</code>. Using a default xlsx file included in the
+package:</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a>file <span class="ot">&lt;-</span> <span class="fu">system.file</span>(<span class="st">&quot;extdata&quot;</span>, <span class="st">&quot;openxlsx2_example.xlsx&quot;</span>, <span class="at">package =</span> <span class="st">&quot;openxlsx2&quot;</span>)</span></code></pre></div>
+<p>The old syntax looked like this:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a><span class="co"># read in openxlsx</span></span>
+<span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a>openxlsx<span class="sc">::</span><span class="fu">read.xlsx</span>(<span class="at">xlsxFile =</span> file)</span></code></pre></div>
+<p>This has changed to this:</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a><span class="co"># read in openxlsx2</span></span>
+<span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a>openxlsx2<span class="sc">::</span><span class="fu">read_xlsx</span>(<span class="at">file =</span> file)</span></code></pre></div>
+<pre><code>##     Var1 Var2 &lt;NA&gt;  Var3  Var4       Var5         Var6    Var7     Var8
+## 3   TRUE    1   NA     1     a 2023-05-29 3209324 This #DIV/0! 01:27:15
+## 4   TRUE   NA   NA #NUM!     b 2023-05-23         &lt;NA&gt;       0 14:02:57
+## 5   TRUE    2   NA  1.34     c 2023-02-01         &lt;NA&gt; #VALUE! 23:01:02
+## 6  FALSE    2   NA  &lt;NA&gt; #NUM!       &lt;NA&gt;         &lt;NA&gt;       2 17:24:53
+## 7  FALSE    3   NA  1.56     e       &lt;NA&gt;         &lt;NA&gt;    &lt;NA&gt;     &lt;NA&gt;
+## 8  FALSE    1   NA   1.7     f 2023-03-02         &lt;NA&gt;     2.7 08:45:58
+## 9     NA   NA   NA  &lt;NA&gt;  &lt;NA&gt;       &lt;NA&gt;         &lt;NA&gt;    &lt;NA&gt;     &lt;NA&gt;
+## 10 FALSE    2   NA    23     h 2023-12-24         &lt;NA&gt;      25     &lt;NA&gt;
+## 11 FALSE    3   NA  67.3     i 2023-12-25         &lt;NA&gt;       3     &lt;NA&gt;
+## 12    NA    1   NA   123  &lt;NA&gt; 2023-07-31         &lt;NA&gt;     122     &lt;NA&gt;</code></pre>
+<p>As you can see, we return the spreadsheet return codes (e.g.,
+<code>#NUM</code>) in openxlsx2. Another thing to see above, we return
+the cell row as rowname for the data frame returned.
+<code>openxlsx2</code> should return a data frame of the selected size,
+even if it empty. If you preferred <code>openxlsx::readWorkbook()</code>
+this has become <code>wb_read()</code>. All of these are wrappers for
+the newly introduced function <code>wb_to_df()</code> which provides the
+most options. <code>read_xlsx()</code> and <code>wb_read()</code> were
+created for backward comparability.</p>
+</div>
+</div>
+<div id="write-xlsx-files" class="section level2">
+<h2>Write xlsx files</h2>
+<p>Basic writing in <code>openxlsx2</code> behaves identical to
+<code>openxlsx</code>. Though be aware that <code>overwrite</code> is an
+optional parameter in <code>openxlsx2</code> and just like in other
+functions like <code>base::write.csv()</code> if you write onto an
+existing file name, this file will be replaced.</p>
+<p>Setting the output to some temporary xlsx file</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a>output <span class="ot">&lt;-</span> <span class="fu">temp_xlsx</span>()</span></code></pre></div>
+<p>The previous write function looks like this:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" tabindex="-1"></a><span class="co"># write in openxlsx</span></span>
+<span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a>openxlsx<span class="sc">::</span><span class="fu">write.xlsx</span>(iris, <span class="at">file =</span> output, <span class="at">colNames =</span> <span class="cn">TRUE</span>)</span></code></pre></div>
+<p>The new function looks quite similar:</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb7-1"><a href="#cb7-1" tabindex="-1"></a><span class="co"># write in openxlsx2</span></span>
+<span id="cb7-2"><a href="#cb7-2" tabindex="-1"></a>openxlsx2<span class="sc">::</span><span class="fu">write_xlsx</span>(iris, <span class="at">file =</span> output, <span class="at">col_names =</span> <span class="cn">TRUE</span>)</span></code></pre></div>
+</div>
+<div id="basic-workbook-functions" class="section level2">
+<h2>Basic workbook functions</h2>
+<p>Workbook functions have been renamed to begin with <code>wb_</code>
+there are plenty of these in the package, therefore looking at the man
+pages seems to be the fastest way. Yet, it all begins with loading the
+workbook.</p>
+<div id="loading-a-workbook" class="section level3">
+<h3>Loading a workbook</h3>
+<p>A major feature in <code>openxlsx</code> are workbooks. Obviously
+they remain a central piece in <code>openxlsx2</code>. Previous you
+would load them with:</p>
+<div class="sourceCode" id="cb8"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb8-1"><a href="#cb8-1" tabindex="-1"></a>wb <span class="ot">&lt;-</span> openxlsx<span class="sc">::</span><span class="fu">loadWorkbook</span>(<span class="at">file =</span> file)</span></code></pre></div>
+<p>In <code>openxlsx2</code> loading was changed to:</p>
+<div class="sourceCode" id="cb9"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb9-1"><a href="#cb9-1" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_load</span>(<span class="at">file =</span> file)</span></code></pre></div>
+<p>There are plenty of functions to interact with workbooks and we will
+not describe every single one here. A detailed list can be found over at
+<a href="https://janmarvin.github.io/openxlsx2/reference/index.html">our
+references</a></p>
+</div>
+<div id="styles" class="section level3">
+<h3>Styles</h3>
+<p>One of the biggest user facing change was the removal of the
+<code>stylesObject</code>. In the following section we use code from <a href="https://ycphs.github.io/openxlsx/reference/addStyle.html"><code>openxlsx::addStyle()</code></a></p>
+<div class="sourceCode" id="cb10"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb10-1"><a href="#cb10-1" tabindex="-1"></a><span class="co"># openxlsx</span></span>
+<span id="cb10-2"><a href="#cb10-2" tabindex="-1"></a><span class="do">## Create a new workbook</span></span>
+<span id="cb10-3"><a href="#cb10-3" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">createWorkbook</span>(<span class="at">creator =</span> <span class="st">&quot;My name here&quot;</span>)</span>
+<span id="cb10-4"><a href="#cb10-4" tabindex="-1"></a><span class="fu">addWorksheet</span>(wb, <span class="st">&quot;Expenditure&quot;</span>, <span class="at">gridLines =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb10-5"><a href="#cb10-5" tabindex="-1"></a><span class="fu">writeData</span>(wb, <span class="at">sheet =</span> <span class="dv">1</span>, USPersonalExpenditure, <span class="at">rowNames =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb10-6"><a href="#cb10-6" tabindex="-1"></a></span>
+<span id="cb10-7"><a href="#cb10-7" tabindex="-1"></a><span class="do">## style for body</span></span>
+<span id="cb10-8"><a href="#cb10-8" tabindex="-1"></a>bodyStyle <span class="ot">&lt;-</span> <span class="fu">createStyle</span>(<span class="at">border =</span> <span class="st">&quot;TopBottom&quot;</span>, <span class="at">borderColor =</span> <span class="st">&quot;#4F81BD&quot;</span>)</span>
+<span id="cb10-9"><a href="#cb10-9" tabindex="-1"></a><span class="fu">addStyle</span>(wb, <span class="at">sheet =</span> <span class="dv">1</span>, bodyStyle, <span class="at">rows =</span> <span class="dv">2</span><span class="sc">:</span><span class="dv">6</span>, <span class="at">cols =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">6</span>, <span class="at">gridExpand =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb10-10"><a href="#cb10-10" tabindex="-1"></a></span>
+<span id="cb10-11"><a href="#cb10-11" tabindex="-1"></a><span class="do">## set column width for row names column</span></span>
+<span id="cb10-12"><a href="#cb10-12" tabindex="-1"></a><span class="fu">setColWidths</span>(wb, <span class="dv">1</span>, <span class="at">cols =</span> <span class="dv">1</span>, <span class="at">widths =</span> <span class="dv">21</span>)</span></code></pre></div>
+<p>In <code>openxlsx2</code> the same code looks something like
+this:</p>
+<div class="sourceCode" id="cb11"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb11-1"><a href="#cb11-1" tabindex="-1"></a><span class="co"># openxlsx2 chained</span></span>
+<span id="cb11-2"><a href="#cb11-2" tabindex="-1"></a>border_color <span class="ot">&lt;-</span> <span class="fu">wb_color</span>(<span class="at">hex =</span> <span class="st">&quot;4F81BD&quot;</span>)</span>
+<span id="cb11-3"><a href="#cb11-3" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>(<span class="at">creator =</span> <span class="st">&quot;My name here&quot;</span>)<span class="sc">$</span></span>
+<span id="cb11-4"><a href="#cb11-4" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="st">&quot;Expenditure&quot;</span>, <span class="at">grid_lines =</span> <span class="cn">FALSE</span>)<span class="sc">$</span></span>
+<span id="cb11-5"><a href="#cb11-5" tabindex="-1"></a>  <span class="fu">add_data</span>(<span class="at">x =</span> USPersonalExpenditure, <span class="at">row_names =</span> <span class="cn">TRUE</span>)<span class="sc">$</span></span>
+<span id="cb11-6"><a href="#cb11-6" tabindex="-1"></a>  <span class="fu">add_border</span>( <span class="co"># add the outer and inner border</span></span>
+<span id="cb11-7"><a href="#cb11-7" tabindex="-1"></a>    <span class="at">dims =</span> <span class="st">&quot;A1:F6&quot;</span>,</span>
+<span id="cb11-8"><a href="#cb11-8" tabindex="-1"></a>    <span class="at">top_border =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">top_color =</span> border_color,</span>
+<span id="cb11-9"><a href="#cb11-9" tabindex="-1"></a>    <span class="at">bottom_border =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">bottom_color =</span> border_color,</span>
+<span id="cb11-10"><a href="#cb11-10" tabindex="-1"></a>    <span class="at">inner_hgrid =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">inner_hcolor =</span> border_color,</span>
+<span id="cb11-11"><a href="#cb11-11" tabindex="-1"></a>    <span class="at">left_border =</span> <span class="st">&quot;&quot;</span>, <span class="at">right_border =</span> <span class="st">&quot;&quot;</span></span>
+<span id="cb11-12"><a href="#cb11-12" tabindex="-1"></a>  )<span class="sc">$</span></span>
+<span id="cb11-13"><a href="#cb11-13" tabindex="-1"></a>  <span class="fu">set_col_widths</span>( <span class="co"># set column width</span></span>
+<span id="cb11-14"><a href="#cb11-14" tabindex="-1"></a>    <span class="at">cols =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">6</span>,</span>
+<span id="cb11-15"><a href="#cb11-15" tabindex="-1"></a>    <span class="at">widths =</span> <span class="fu">c</span>(<span class="dv">20</span>, <span class="fu">rep</span>(<span class="dv">10</span>, <span class="dv">5</span>))</span>
+<span id="cb11-16"><a href="#cb11-16" tabindex="-1"></a>  )<span class="sc">$</span> <span class="co"># remove the value in A1</span></span>
+<span id="cb11-17"><a href="#cb11-17" tabindex="-1"></a>  <span class="fu">add_data</span>(<span class="at">dims =</span> <span class="st">&quot;A1&quot;</span>, <span class="at">x =</span> <span class="st">&quot;&quot;</span>)</span></code></pre></div>
+<p>The code above uses chaining. If you prefer piping, we provide the
+chained functions with the prefix <code>wb_</code> so
+<code>wb_add_worksheet()</code>, <code>wb_add_data()</code>,
+<code>wb_add_border()</code> and <code>wb_set_col_widths()</code> would
+be the functions to use with pipes <code>%&gt;%</code> or
+<code>|&gt;</code>.</p>
+<p>With pipes the code from above becomes</p>
+<div class="sourceCode" id="cb12"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb12-1"><a href="#cb12-1" tabindex="-1"></a><span class="co"># openxlsx2 with pipes</span></span>
+<span id="cb12-2"><a href="#cb12-2" tabindex="-1"></a>border_color <span class="ot">&lt;-</span> <span class="fu">wb_color</span>(<span class="at">hex =</span> <span class="st">&quot;4F81BD&quot;</span>)</span>
+<span id="cb12-3"><a href="#cb12-3" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>(<span class="at">creator =</span> <span class="st">&quot;My name here&quot;</span>) <span class="sc">|&gt;</span></span>
+<span id="cb12-4"><a href="#cb12-4" tabindex="-1"></a>  <span class="fu">wb_add_worksheet</span>(<span class="at">sheet =</span> <span class="st">&quot;Expenditure&quot;</span>, <span class="at">grid_lines =</span> <span class="cn">FALSE</span>) <span class="sc">|&gt;</span></span>
+<span id="cb12-5"><a href="#cb12-5" tabindex="-1"></a>  <span class="fu">wb_add_data</span>(<span class="at">x =</span> USPersonalExpenditure, <span class="at">row_names =</span> <span class="cn">TRUE</span>) <span class="sc">|&gt;</span></span>
+<span id="cb12-6"><a href="#cb12-6" tabindex="-1"></a>  <span class="fu">wb_add_border</span>( <span class="co"># add the outer and inner border</span></span>
+<span id="cb12-7"><a href="#cb12-7" tabindex="-1"></a>    <span class="at">dims =</span> <span class="st">&quot;A1:F6&quot;</span>,</span>
+<span id="cb12-8"><a href="#cb12-8" tabindex="-1"></a>    <span class="at">top_border =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">top_color =</span> border_color,</span>
+<span id="cb12-9"><a href="#cb12-9" tabindex="-1"></a>    <span class="at">bottom_border =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">bottom_color =</span> border_color,</span>
+<span id="cb12-10"><a href="#cb12-10" tabindex="-1"></a>    <span class="at">inner_hgrid =</span> <span class="st">&quot;thin&quot;</span>, <span class="at">inner_hcolor =</span> border_color,</span>
+<span id="cb12-11"><a href="#cb12-11" tabindex="-1"></a>    <span class="at">left_border =</span> <span class="st">&quot;&quot;</span>, <span class="at">right_border =</span> <span class="st">&quot;&quot;</span></span>
+<span id="cb12-12"><a href="#cb12-12" tabindex="-1"></a>  ) <span class="sc">|&gt;</span></span>
+<span id="cb12-13"><a href="#cb12-13" tabindex="-1"></a>  <span class="fu">wb_set_col_widths</span>( <span class="co"># set column width</span></span>
+<span id="cb12-14"><a href="#cb12-14" tabindex="-1"></a>    <span class="at">cols =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">6</span>,</span>
+<span id="cb12-15"><a href="#cb12-15" tabindex="-1"></a>    <span class="at">widths =</span> <span class="fu">c</span>(<span class="dv">20</span>, <span class="fu">rep</span>(<span class="dv">10</span>, <span class="dv">5</span>))</span>
+<span id="cb12-16"><a href="#cb12-16" tabindex="-1"></a>  ) <span class="sc">|&gt;</span> <span class="co"># remove the value in A1</span></span>
+<span id="cb12-17"><a href="#cb12-17" tabindex="-1"></a>  <span class="fu">wb_add_data</span>(<span class="at">dims =</span> <span class="st">&quot;A1&quot;</span>, <span class="at">x =</span> <span class="st">&quot;&quot;</span>)</span></code></pre></div>
+<p>Be aware that chains modify an object in place and pipes do not.</p>
+<div class="sourceCode" id="cb13"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb13-1"><a href="#cb13-1" tabindex="-1"></a><span class="co"># openxlsx2</span></span>
+<span id="cb13-2"><a href="#cb13-2" tabindex="-1"></a>wbp <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>() <span class="sc">|&gt;</span> <span class="fu">wb_add_worksheet</span>()</span>
+<span id="cb13-3"><a href="#cb13-3" tabindex="-1"></a>wbc <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span><span class="fu">add_worksheet</span>()</span>
+<span id="cb13-4"><a href="#cb13-4" tabindex="-1"></a></span>
+<span id="cb13-5"><a href="#cb13-5" tabindex="-1"></a><span class="co"># need to assign wbp</span></span>
+<span id="cb13-6"><a href="#cb13-6" tabindex="-1"></a>wbp <span class="ot">&lt;-</span> wbp <span class="sc">|&gt;</span> <span class="fu">wb_add_data</span>(<span class="at">x =</span> iris)</span>
+<span id="cb13-7"><a href="#cb13-7" tabindex="-1"></a>wbc<span class="sc">$</span><span class="fu">add_data</span>(<span class="at">x =</span> iris)</span></code></pre></div>
+<p>You can re-use styles with <code>wb_get_cell_style()</code> and
+<code>wb_set_cell_style()</code>. Abandoning <code>stylesObject</code>
+in <code>openxlsx2</code> has the huge benefit that we can import and
+export a spreadsheet without changing any cell style. It is still
+possible to modify a cell style with <code>wb_add_border()</code>,
+<code>wb_add_fill()</code>, <code>wb_add_font()</code> and
+<code>wb_add_numfmt()</code>.</p>
+<p>Additional examples regarding styles can be found in the styles
+vignette.</p>
+</div>
+<div id="conditional-formatting" class="section level3">
+<h3>Conditional formatting</h3>
+<p>See <code>vignette(&quot;conditional-formatting&quot;)</code> for extended
+examples on formatting.</p>
+<p>Here is a minimal example:</p>
+<div class="sourceCode" id="cb14"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb14-1"><a href="#cb14-1" tabindex="-1"></a><span class="co"># openxlsx2 with chains</span></span>
+<span id="cb14-2"><a href="#cb14-2" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span></span>
+<span id="cb14-3"><a href="#cb14-3" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="st">&quot;a&quot;</span>)<span class="sc">$</span></span>
+<span id="cb14-4"><a href="#cb14-4" tabindex="-1"></a>  <span class="fu">add_data</span>(<span class="at">x =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">4</span>, <span class="at">col_names =</span> <span class="cn">FALSE</span>)<span class="sc">$</span></span>
+<span id="cb14-5"><a href="#cb14-5" tabindex="-1"></a>  <span class="fu">add_conditional_formatting</span>(<span class="at">dims =</span> <span class="st">&quot;A1:A4&quot;</span>, <span class="at">rule =</span> <span class="st">&quot;&gt;2&quot;</span>)</span>
+<span id="cb14-6"><a href="#cb14-6" tabindex="-1"></a></span>
+<span id="cb14-7"><a href="#cb14-7" tabindex="-1"></a><span class="co"># openxlsx2 with pipes</span></span>
+<span id="cb14-8"><a href="#cb14-8" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>() <span class="sc">|&gt;</span></span>
+<span id="cb14-9"><a href="#cb14-9" tabindex="-1"></a>  <span class="fu">wb_add_worksheet</span>(<span class="st">&quot;a&quot;</span>) <span class="sc">|&gt;</span></span>
+<span id="cb14-10"><a href="#cb14-10" tabindex="-1"></a>  <span class="fu">wb_add_data</span>(<span class="at">x =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">4</span>, <span class="at">col_names =</span> <span class="cn">FALSE</span>) <span class="sc">|&gt;</span></span>
+<span id="cb14-11"><a href="#cb14-11" tabindex="-1"></a>  <span class="fu">wb_add_conditional_formatting</span>(<span class="at">dims =</span> <span class="st">&quot;A1:A4&quot;</span>, <span class="at">rule =</span> <span class="st">&quot;&gt;2&quot;</span>)</span></code></pre></div>
+</div>
+<div id="data-validation" class="section level3">
+<h3>Data validation</h3>
+<p>Similarly, data validation has been updated and improved. This
+<code>openxlsx</code> code for data validation</p>
+<div class="sourceCode" id="cb15"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb15-1"><a href="#cb15-1" tabindex="-1"></a><span class="co"># openxlsx</span></span>
+<span id="cb15-2"><a href="#cb15-2" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">createWorkbook</span>()</span>
+<span id="cb15-3"><a href="#cb15-3" tabindex="-1"></a><span class="fu">addWorksheet</span>(wb, <span class="st">&quot;Sheet 1&quot;</span>)</span>
+<span id="cb15-4"><a href="#cb15-4" tabindex="-1"></a><span class="fu">writeDataTable</span>(wb, <span class="dv">1</span>, <span class="at">x =</span> iris[<span class="dv">1</span><span class="sc">:</span><span class="dv">30</span>, ])</span>
+<span id="cb15-5"><a href="#cb15-5" tabindex="-1"></a><span class="fu">dataValidation</span>(wb, <span class="dv">1</span>,</span>
+<span id="cb15-6"><a href="#cb15-6" tabindex="-1"></a>  <span class="at">col =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">3</span>, <span class="at">rows =</span> <span class="dv">2</span><span class="sc">:</span><span class="dv">31</span>, <span class="at">type =</span> <span class="st">&quot;whole&quot;</span>,</span>
+<span id="cb15-7"><a href="#cb15-7" tabindex="-1"></a>  <span class="at">operator =</span> <span class="st">&quot;between&quot;</span>, <span class="at">value =</span> <span class="fu">c</span>(<span class="dv">1</span>, <span class="dv">9</span>)</span>
+<span id="cb15-8"><a href="#cb15-8" tabindex="-1"></a>)</span></code></pre></div>
+<p>looks in <code>openxlsx2</code> something like this:</p>
+<div class="sourceCode" id="cb16"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb16-1"><a href="#cb16-1" tabindex="-1"></a><span class="co"># openxlsx2 with chains</span></span>
+<span id="cb16-2"><a href="#cb16-2" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>()<span class="sc">$</span></span>
+<span id="cb16-3"><a href="#cb16-3" tabindex="-1"></a>  <span class="fu">add_worksheet</span>(<span class="st">&quot;Sheet 1&quot;</span>)<span class="sc">$</span></span>
+<span id="cb16-4"><a href="#cb16-4" tabindex="-1"></a>  <span class="fu">add_data_table</span>(<span class="dv">1</span>, <span class="at">x =</span> iris[<span class="dv">1</span><span class="sc">:</span><span class="dv">30</span>, ])<span class="sc">$</span></span>
+<span id="cb16-5"><a href="#cb16-5" tabindex="-1"></a>  <span class="fu">add_data_validation</span>(<span class="dv">1</span>,</span>
+<span id="cb16-6"><a href="#cb16-6" tabindex="-1"></a>    <span class="at">dims =</span> <span class="fu">wb_dims</span>(<span class="at">rows =</span> <span class="dv">2</span><span class="sc">:</span><span class="dv">31</span>, <span class="at">cols =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">3</span>),</span>
+<span id="cb16-7"><a href="#cb16-7" tabindex="-1"></a>    <span class="co"># alternatively, dims can also be &quot;A2:C31&quot; if you know the span in your workbook.</span></span>
+<span id="cb16-8"><a href="#cb16-8" tabindex="-1"></a>    <span class="at">type =</span> <span class="st">&quot;whole&quot;</span>,</span>
+<span id="cb16-9"><a href="#cb16-9" tabindex="-1"></a>    <span class="at">operator =</span> <span class="st">&quot;between&quot;</span>,</span>
+<span id="cb16-10"><a href="#cb16-10" tabindex="-1"></a>    <span class="at">value =</span> <span class="fu">c</span>(<span class="dv">1</span>, <span class="dv">9</span>)</span>
+<span id="cb16-11"><a href="#cb16-11" tabindex="-1"></a>  )</span>
+<span id="cb16-12"><a href="#cb16-12" tabindex="-1"></a></span>
+<span id="cb16-13"><a href="#cb16-13" tabindex="-1"></a><span class="co"># openxlsx2 with pipes</span></span>
+<span id="cb16-14"><a href="#cb16-14" tabindex="-1"></a>wb <span class="ot">&lt;-</span> <span class="fu">wb_workbook</span>() <span class="sc">|&gt;</span></span>
+<span id="cb16-15"><a href="#cb16-15" tabindex="-1"></a>  <span class="fu">wb_add_worksheet</span>(<span class="st">&quot;Sheet 1&quot;</span>) <span class="sc">|&gt;</span></span>
+<span id="cb16-16"><a href="#cb16-16" tabindex="-1"></a>  <span class="fu">wb_add_data_table</span>(<span class="dv">1</span>, <span class="at">x =</span> iris[<span class="dv">1</span><span class="sc">:</span><span class="dv">30</span>, ]) <span class="sc">|&gt;</span></span>
+<span id="cb16-17"><a href="#cb16-17" tabindex="-1"></a>  <span class="fu">wb_add_data_validation</span>(</span>
+<span id="cb16-18"><a href="#cb16-18" tabindex="-1"></a>    <span class="at">sheet =</span> <span class="dv">1</span>,</span>
+<span id="cb16-19"><a href="#cb16-19" tabindex="-1"></a>    <span class="at">dims =</span> <span class="st">&quot;A2:C31&quot;</span>, <span class="co"># alternatively, dims = wb_dims(rows = 2:31, cols = 1:3)</span></span>
+<span id="cb16-20"><a href="#cb16-20" tabindex="-1"></a>    <span class="at">type =</span> <span class="st">&quot;whole&quot;</span>,</span>
+<span id="cb16-21"><a href="#cb16-21" tabindex="-1"></a>    <span class="at">operator =</span> <span class="st">&quot;between&quot;</span>,</span>
+<span id="cb16-22"><a href="#cb16-22" tabindex="-1"></a>    <span class="at">value =</span> <span class="fu">c</span>(<span class="dv">1</span>, <span class="dv">9</span>)</span>
+<span id="cb16-23"><a href="#cb16-23" tabindex="-1"></a>  )</span></code></pre></div>
+</div>
+<div id="saving" class="section level3">
+<h3>Saving</h3>
+<p>Saving has been switched from <code>saveWorkbook()</code> to
+<code>wb_save()</code> and opening a workbook has been switched from
+<code>openXL()</code> to <code>wb_open()</code>.</p>
+</div>
+</div>
+<div id="why-openxlsx2" class="section level2">
+<h2>Why <code>openxlsx2</code>?</h2>
+<p>Originally, <code>openxlsx2</code> was started as a private branch of
+<code>openxlsx</code> to include the pugixml library and provide a fully
+functional XML parser for <code>openxlsx</code>. At that time, it became
+clear that the home-written <code>openxlsx</code> XML parser was limited
+in its ability to reliably parse XML files, leading to some problems
+with broken and unreadable xlsx files. Once the inclusion of pugixml was
+addressed, a new internal structure was created, and this structure
+required changes to most of the old <code>openxlsx</code> functions.
+This was accompanied by the change from <code>methods</code> to
+<code>R6</code> and the possibility of chaining and piping
+functions.</p>
+<p>Working with the styles object of <code>openxlsx</code> it became
+clear that while it is a great idea, it does not work well enough for
+our needs and that files loaded and modified by <code>openxlsx</code>
+never look the same. There are always things that look a little off
+because the style objects do not work perfectly. Likewise, there are a
+lot of edge cases in <code>openxlsx</code> that assume a file structure
+in xlsx objects that is a simplified approximation of what is actually
+going on. For example, <code>openxlsx</code> assumes that each sheet is
+accompanied by a drawing. While this works in many cases, it does not
+match the definition of the format in the openxml standard. There may be
+worksheets with multiple drawings, and there should be no drawing folder
+if no drawings are included. Unfortunately, many of these things are
+deeply embedded in the <code>openxlsx</code> code, and the more
+development that took place in <code>openxlsx2</code>, the more things
+differed between the fork from its origin. At some point the fork was
+called an independent project and the previously privately developed
+branch was made public.</p>
+<p>You could say that this went hand in hand with the modification of
+the actual project goal. Before, it was about creating a similar looking
+xlsx file and being able to partially edit it. Now it was about writing
+an identical xlsx file and just being able to change everything.</p>
+<p>Since then most of the internal functions of <code>openxlsx</code>
+have been cleaned up, fixed and mostly rewritten. The package has
+developed new ways to handle styles with the styles manager, it provides
+a full range of style options that would be hard or impossible to
+include in <code>openxlsx</code>. We have included support for native
+graphs with <code>mschart</code> and feature the creation of pivot
+tables. We support more conditional formatting options, we have improved
+the support for data validation, we have sparklines and form control
+objects. In addition many of the quirks of the old package have been
+ironed out. We have switched to a consistent and stable API build on
+<code>dims</code> and we provide multiple vignettes to document our code
+and plenty of functions to interact with the <code>openxml</code>
+format. We provide basic <code>xlsb</code> support and with <a href="https://github.com/JanMarvin/msoc"><code>msoc</code></a> we have
+created a package encrypt and decrypt <code>openxml</code> files.</p>
+</div>
+<div id="invitation-to-contribute" class="section level2">
+<h2>Invitation to contribute</h2>
+<p>We have put a lot of work into <code>openxls2</code> to make it
+useful for our needs, improving what we found useful about
+<code>openxlsx</code> and removing what we didn’t need. We do not claim
+to be omniscient about all the things you can do with spreadsheet
+software, nor do we claim to be omniscient about all the things you can
+do in <code>openxlsx2</code>. The package is still under active
+development, though we have reached a semi stable API that will not
+change until the next major release.</p>
+<p>We are quite fond of our little package and invite others to try it
+out and comment on what they like and of course what they think we are
+missing or if something doesn’t work. <code>openxlsx2</code> is a
+complex piece of software that certainly does not work bug-free, even if
+we did our best. If you want to contribute to the development of
+<code>openxlsx2</code>, please be our guest on our Github. Join or open
+a discussion, post or fix issues or write us a mail.</p>
+</div>
+
+
+
+<!-- code folding -->
+
+
+<!-- dynamically load mathjax for compatibility with self-contained -->
+<script>
+  (function () {
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src  = "https://mathjax.rstudio.com/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML";
+    document.getElementsByTagName("head")[0].appendChild(script);
+  })();
+</script>
+
+</body>
+</html>

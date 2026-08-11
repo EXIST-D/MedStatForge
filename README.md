@@ -23,7 +23,7 @@ docker compose up --build -d
 
 打开 `http://localhost:5173`，API 健康检查为 `http://localhost:8000/health`。
 
-> `worker` 以只读方式挂载 `/mnt/d/User/Desktop/开发/SKILLS/01medical-analysis-orchestrator`。若移动该 skill，请同步修改 `compose.yaml` 的挂载路径。
+> 医学统计 skill 已固定快照于 `integrations/medical-analysis-skill/` 并复制到 Worker 镜像；运行时不挂载或调用宿主机 skill、Python 或 R 环境。升级 skill 时应更新此快照、重新构建镜像并审阅变更。
 
 ## 执行边界
 

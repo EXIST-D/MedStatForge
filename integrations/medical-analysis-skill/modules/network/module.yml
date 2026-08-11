@@ -1,0 +1,31 @@
+schema_version: "1.1"
+id: "network"
+name_zh: "网络分析"
+status: "ready"
+version: "0.1.0"
+output_order: 30
+output_dir: "30_网络分析"
+methods:
+  - "network-estimation"
+  - "bootstrap-stability"
+  - "bridge-centrality"
+entrypoint: "analysis.R"
+required_packages:
+  - name: "qgraph"
+    minimum_version: "1.9.8"
+  - name: "openxlsx2"
+    minimum_version: "1.20.0"
+optional_packages:
+  - name: "networktools"
+    minimum_version: "1.5.2"
+required_config:
+  - "analysis.parameters.network.nodes"
+outputs:
+  tables:
+    - "01_网络边"
+    - "02_中心性"
+    - "03_Bootstrap边稳定性"
+  figures:
+    - "01_网络图"
+  model_objects:
+    - "01_网络模型.rds"

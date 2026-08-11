@@ -1,0 +1,331 @@
+schema_version: "1.1"
+
+run:
+  run_id: ""
+  mode: "inspect"
+  output_dir: ""
+  random_seed: 20260726
+
+input:
+  path: ""
+  dataset: ""
+  sheet: null
+  format: "auto"
+  encoding: "auto"
+  read_only: true
+  expected_sha256: null
+  prepared_data_path: ""
+
+research:
+  title: ""
+  background: ""
+  keywords: []
+  primary_question: ""
+  design: "unknown"
+  primary_objective: ""
+  estimand_or_target: ""
+  secondary_objectives: []
+
+variables:
+  id: null
+  outcomes:
+    primary: null
+    secondary: []
+  exposures: []
+  covariates: []
+  categorical: []
+  grouping: []
+  time: null
+  event: null
+  reference_levels: {}
+  labels: {}
+  units: {}
+
+data_handling:
+  auto_actions:
+    - "copy_to_run"
+    - "normalize_column_names"
+    - "disambiguate_duplicate_column_names"
+    - "write_utf8_csv"
+  confirmed_actions: []
+  missing_value_codes: []
+  missing_strategy: "module_complete_case"
+  duplicate_strategy: "report_only"
+  outlier_strategy: "report_only"
+  exclusions: []
+  transformations: []
+  recodes: []
+  merge_plan: []
+  multiple_testing:
+    method: "holm"
+    family_definition: "within_each_confirmed_analysis_family"
+
+analysis:
+  modules: []
+  methods: []
+  parameters:
+    descriptive:
+      continuous: []
+      categorical: []
+      stratify_by: null
+    group-comparison:
+      group: null
+      continuous: []
+      categorical: []
+      paired: false
+      pair_id: null
+      continuous_method: "auto"
+      posthoc: "none"
+      posthoc_adjust_method: "holm"
+      confidence_level: 0.95
+    correlation:
+      variables: []
+      method: "spearman"
+      adjust_method: "holm"
+      confidence_level: 0.95
+    linear-regression:
+      outcome: null
+      predictors: []
+      categorical: []
+      robust_se: false
+      robust_se_type: "HC3"
+      confidence_level: 0.95
+    logistic-regression:
+      outcome: null
+      event_level: null
+      predictors: []
+      categorical: []
+      reference_levels: {}
+      separation_strategy: "fail"
+      calibration_method: "apparent"
+      confidence_level: 0.95
+    reliability-validity:
+      scales: {}
+      compute_omega: true
+      criterion_variables: []
+      criterion_method: "spearman"
+      minimum_complete_n: 30
+      ordinal_items: []
+      correlation_type: "auto"
+    factor-analysis:
+      items: []
+      efa:
+        enabled: false
+        factors: null
+        extraction: "minres"
+        rotation: "oblimin"
+        parallel_analysis: true
+        parallel_iterations: 50
+        loading_cutoff: 0.30
+      cfa:
+        enabled: false
+        model: ""
+        estimator: "MLR"
+        ordered: []
+        missing: "fiml"
+        std_lv: true
+        modification_index_threshold: 10
+      validation:
+        enabled: false
+        split_method: "random"
+        train_fraction: 0.7
+        stratify_by: null
+    mixed-effects:
+      family: "gaussian"
+      outcome: null
+      event_level: null
+      fixed_effects: []
+      interactions: []
+      categorical: []
+      reference_levels: {}
+      group: null
+      random_intercept: true
+      random_slopes: []
+      correlated_random_effects: true
+      time_variable: null
+      reml: true
+      optimizer: "bobyqa"
+    missing-data:
+      variables: []
+      method: "audit"
+      imputations: 5
+      iterations: 10
+      minimum_complete_n: 20
+    generalized-regression:
+      family: "ordinal"
+      outcome: null
+      predictors: []
+      categorical: []
+      reference_levels: {}
+      outcome_reference: null
+      offset: null
+      confidence_level: 0.95
+    survival:
+      time: null
+      event: null
+      event_level: null
+      group: null
+      predictors: []
+      categorical: []
+      reference_levels: {}
+      confidence_level: 0.95
+    diagnostic-accuracy:
+      outcome: null
+      event_level: null
+      markers: []
+      thresholds: {}
+      direction: "auto"
+      confidence_level: 0.95
+    gee:
+      family: "gaussian"
+      outcome: null
+      event_level: null
+      id: null
+      time: null
+      predictors: []
+      categorical: []
+      reference_levels: {}
+      correlation_structure: "exchangeable"
+      confidence_level: 0.95
+    measurement-invariance:
+      items: []
+      group: null
+      model: ""
+      ordered: []
+      estimator: "MLR"
+      missing: "fiml"
+      levels:
+        - "configural"
+        - "metric"
+        - "scalar"
+        - "strict"
+    competing-risks:
+      time: null
+      status: null
+      event_code: null
+      censor_code: "0"
+      group: null
+      covariates: []
+      categorical: []
+      confidence_level: 0.95
+    propensity-score:
+      treatment: null
+      treated_level: null
+      covariates: []
+      categorical: []
+      weight_type: "overlap"
+      estimand: "ATO"
+      outcome: null
+      outcome_type: "continuous"
+      event_level: null
+      confidence_level: 0.95
+    sem:
+      model: ""
+      estimator: "MLR"
+      ordered: []
+      missing: "fiml"
+      std_lv: true
+      bootstrap_iterations: 0
+    network:
+      nodes: []
+      correlation: "spearman"
+      tuning: 0.5
+      bootstrap_iterations: 100
+      communities: {}
+    bayesian:
+      nodes: []
+      algorithm: "hc"
+      bootstrap_iterations: 100
+      strength_threshold: 0.85
+      whitelist: []
+      blacklist: []
+  diagnostics: []
+  sensitivity_analyses: []
+
+runtime:
+  language: "R"
+  r_executable: "auto"
+  minimum_version: "4.3.0"
+  auto_install_missing_packages: true
+  library_scope: "project"
+  project_library: ".r-library"
+  repository: "https://cloud.r-project.org"
+  use_renv: "auto"
+  project_dir: ""
+  python_executable: "auto"
+  minimum_python_version: "3.10.0"
+  auto_install_missing_python_packages: true
+  python_repository: "https://pypi.org/simple"
+
+reporting:
+  language: "zh-CN"
+  table_formats:
+    - "csv"
+    - "xlsx"
+  figure_contract:
+    template: "medical-academic-v1"
+    profile: "analysis"
+    backend: "R"
+    formats:
+      - "png"
+    width_mm: 183
+    height_mm: 120
+    dpi: 300
+    require_source_data: true
+    require_statistics_metadata: true
+    require_editable_text: false
+    journal_profile: "medical-academic-v1"
+    visual_qa: true
+    grayscale_preview: true
+    require_actual_dimensions: true
+    min_dpi: 300
+  figure_plan:
+    selection_mode: "auto_recommend_then_confirm"
+    require_confirmation: false
+    journal_profile: "medical-academic-v1"
+    module_overrides: {}
+    prohibited:
+      - "mean_only_bar_for_small_n"
+      - "dual_y_axis"
+      - "pie_chart"
+      - "three_dimensional_chart"
+      - "rainbow_palette"
+      - "unapproved_significance_stars"
+      - "line_joining_unordered_categories"
+  manuscript_support:
+    enabled: false
+    separate_results_and_interpretation: true
+    include_methods_reproducibility: true
+    build_terminology_ledger: true
+    claims: []
+    terminology: {}
+  build_word_report: true
+  suppress_small_cells: true
+  small_cell_threshold: 5
+  include_patient_level_data: false
+  visual_regression:
+    enabled: true
+    require_renderer: false
+    figure_qa: true
+    grayscale_preview: true
+  word:
+    east_asia_font: "宋体"
+    latin_font: "Times New Roman"
+    body_size_pt: 12
+    line_spacing: 1.5
+    first_line_indent_chars: 2
+  workbook:
+    east_asia_font: "宋体"
+    latin_font: "Times New Roman"
+    body_size_pt: 10.5
+    style: "three_line"
+    use_color: false
+
+decisions_required: []
+
+approval:
+  confirmed: false
+  confirmed_by: ""
+  confirmed_at: ""
+  plan_sha256: ""
+  notes: ""

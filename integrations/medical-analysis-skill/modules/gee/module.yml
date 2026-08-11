@@ -1,0 +1,31 @@
+schema_version: "1.1"
+id: "gee"
+name_zh: "广义估计方程"
+status: "ready"
+version: "0.1.0"
+output_order: 23
+output_dir: "23_广义估计方程"
+methods:
+  - "gaussian-gee"
+  - "binomial-gee"
+  - "poisson-gee"
+entrypoint: "analysis.R"
+required_packages:
+  - name: "geepack"
+    minimum_version: "1.3.12"
+  - name: "openxlsx2"
+    minimum_version: "1.20.0"
+optional_packages: []
+required_config:
+  - "analysis.parameters.gee.id"
+  - "analysis.parameters.gee.outcome"
+  - "analysis.parameters.gee.predictors"
+outputs:
+  tables:
+    - "01_GEE系数"
+    - "02_GEE模型摘要"
+    - "03_GEE诊断"
+  figures:
+    - "01_GEE拟合诊断图"
+  model_objects:
+    - "01_GEE模型.rds"

@@ -12,10 +12,8 @@ services:
       MILVUS_URI: http://milvus:19530
       STORAGE_ROOT: /var/lib/medstatforge
       CORS_ORIGINS: http://localhost:5173
-      MEDICAL_SKILL_ROOT: /opt/medical-skill
     volumes:
       - project_data:/var/lib/medstatforge
-      - /mnt/d/User/Desktop/开发/SKILLS/01medical-analysis-orchestrator:/opt/medical-skill:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -36,10 +34,8 @@ services:
       STORAGE_ROOT: /var/lib/medstatforge
       MILVUS_ENABLED: "true"
       MILVUS_URI: http://milvus:19530
-      MEDICAL_SKILL_ROOT: /opt/medical-skill
     volumes:
       - project_data:/var/lib/medstatforge
-      - /mnt/d/User/Desktop/开发/SKILLS/01medical-analysis-orchestrator:/opt/medical-skill:ro
     depends_on:
       storage-init:
         condition: service_completed_successfully
