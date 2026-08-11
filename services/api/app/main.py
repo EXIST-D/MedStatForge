@@ -119,6 +119,9 @@ def _create_resource(session, *, project_id: str, name: str, resource_type: str,
     resource = ResourceRecord(id=_id(), project_id=project_id, name=name, resource_type=resource_type, mime_type=mime_type,
                               storage_path=storage_path, content_sha256=_digest(raw), extracted_text=content)
     session.add(resource)
+    # These records have scalar foreign keys rather than ORM relationships;
+    # flush the parent explicitly so PostgreSQL can validate every chunk.
+    session.flush([resource])
     for ordinal, item in enumerate(section_chunks(content), start=1):
         session.add(ChunkRecord(id=_id(), resource_id=resource.id, project_id=project_id, ordinal=ordinal,
                                 section=item["section"], text=item["text"], page_start=None))
@@ -193,6 +196,7 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
         resource = ResourceRecord(id=resource_id, project_id=project_id, name=filename, resource_type=resource_type, mime_type=file.content_type,
                                   storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
         session.add(resource)
+        session.flush([resource])
         for ordinal, item in enumerate(section_chunks(content), start=1):
             session.add(ChunkRecord(id=_id(), resource_id=resource.id, project_id=project_id, ordinal=ordinal,
                                     section=item["section"], text=item["text"], page_start=None))

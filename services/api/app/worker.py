@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 
+import yaml
+
 from sqlalchemy import select
 
 from app.database import DatasetRecord, PlanRecord, RunRecord, SessionLocal, utc_now
@@ -66,12 +68,20 @@ def process_run(run_id: str) -> None:
                 raise RuntimeError("推荐任务缺少持久化数据集")
             inventory = inspect(Path(dataset.storage_path), output_dir)
             recommendation = recommend(Path(inventory["profile"]), output_dir, question)
+            # A local workbench must be reproducible and must not silently alter
+            # its runtime during a later confirmed execution.
+            skill_config = recommendation["skill_config"]
+            runtime = skill_config.setdefault("runtime", {})
+            runtime["auto_install_missing_python_packages"] = False
+            runtime["auto_install_missing_packages"] = False
+            plan_path = Path(str(recommendation["plan_path"]))
+            plan_path.write_text(yaml.safe_dump(skill_config, allow_unicode=True, sort_keys=False), encoding="utf-8")
             with SessionLocal.begin() as session:
                 plan = session.get(PlanRecord, run.plan_id)
                 if plan is None:
                     raise RuntimeError("推荐完成后分析方案已不存在")
                 stored = json.loads(plan.config_json)
-                stored.update({"skill_plan_path": recommendation["plan_path"], "skill_config": recommendation["skill_config"], "inspect_profile_path": inventory["profile"]})
+                stored.update({"skill_plan_path": recommendation["plan_path"], "skill_config": skill_config, "inspect_profile_path": inventory["profile"]})
                 plan.config_json = json.dumps(stored, ensure_ascii=False)
             _mark(run_id, status="completed", message="已完成只读数据盘点与统计建议，等待研究者编辑并确认方案", output_path=output_dir, finished=True)
             return

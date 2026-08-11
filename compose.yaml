@@ -19,6 +19,8 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
+      storage-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -39,6 +41,8 @@ services:
       - project_data:/var/lib/medstatforge
       - /mnt/d/User/Desktop/开发/SKILLS/01medical-analysis-orchestrator:/opt/medical-skill:ro
     depends_on:
+      storage-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -71,6 +75,15 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+
+  storage-init:
+    # Named volumes are created as root.  Initialize once, then API/Worker can
+    # remain unprivileged while writing only under the private storage root.
+    image: medstatforge-api:latest
+    user: "0:0"
+    command: ["sh", "-c", "mkdir -p /var/lib/medstatforge && chown -R 10001:10001 /var/lib/medstatforge"]
+    volumes:
+      - project_data:/var/lib/medstatforge
 
   redis:
     image: redis:7.4.2-alpine
