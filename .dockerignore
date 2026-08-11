@@ -5,5 +5,7 @@ __pycache__/
 .pytest_cache/
 node_modules/
 dist/
+!apps/web/dist/
+!apps/web/dist/**
 coverage/
 data/

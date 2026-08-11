@@ -31,3 +31,8 @@
 - 真实 Redis Worker 验证：合成队列任务完成 `inspect → recommend`，持久化 8 个产物；重新推荐后确认运行时 Python/R 自动装包均为 `false`。
 - 真实 confirm 验证：人工补齐合成数据的描述性分析方案后，skill 的 `confirm_plan.py` 返回 confirmed。真实 execute 到达 R 环境检测后安全失败（当前 Worker 未含 R 4.3+）；失败运行和已产生的审计产物已持久化，未导入或伪造统计结果。
 - 隔离改造：medical-analysis skill 已作为项目内 `integrations/medical-analysis-skill` 快照复制进 Worker 镜像；容器内确认存在 `/opt/medical-skill` 且没有宿主机 skill 挂载。剔除了 Windows `.r-library` DLL，避免误把宿主二进制作为 Linux 依赖。
+- 容器内 API 回归已升级为 10 tests OK；验证镜像内含 `/opt/medical-skill`，且没有宿主机 skill 挂载。
+- 修复真实 Milvus 主键不兼容：保留业务 UUID 为 `chunk_id`，以确定性 signed-int64 作为 Milvus 主键；通过 Web 同源代理实测 `hybrid` 检索返回章节证据。
+- Web 端改为仅暴露 `127.0.0.1:5173`；Nginx 通过 Compose 私有网络转发 `/api/` 至 API，API 的 `8000` 不再暴露给宿主机。浏览器验收已确认项目列表可经同源代理加载。
+- 真实隔离链路再次验证：`recommend` 完成并持久化 8 个产物；表单映射后的 Skill 配置可以经 API 内置 skill 快照确认。一次执行预检还发现并修正了错误地将 `inspect` 放入可执行 R 模块列表的问题。
+- 新增 `services/worker/Dockerfile.r`：R 4.4、Python、医学 skill 和核心 R 包均在镜像构建期安装，运行时不使用宿主机环境。当前 Docker Hub/CRAN 仍超时，因此该完整执行镜像尚未实际构建，真实结果导入尚未完成。

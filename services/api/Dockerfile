@@ -9,7 +9,9 @@ RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --create-home ap
 COPY services/api/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 COPY services/api ./
+COPY --chown=app:app integrations/medical-analysis-skill /opt/medical-skill
 RUN chown -R app:app /app
+ENV MEDICAL_SKILL_ROOT=/opt/medical-skill
 USER app
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -12,9 +12,9 @@
 - [completed] 阶段 4：确定 MVP 验收标准与后续演进路线
 - [completed] 阶段 4.1：补充代码仓库结构、目录职责和分层技术栈
 - [completed] 阶段 5：初始化 Git、Docker 与可运行的 API/Worker 基础工程
-- [in_progress] 阶段 6：实现并验证项目→资源解析/持久化→RAG→方案确认→真实异步运行闭环
-- [pending] 阶段 7：实现 Vue 3 工作台、Milvus 混合检索与 MethodProfile 审阅体验
-- [pending] 阶段 8：Docker 全栈验收、运行说明和交付审计
+- [in_progress] 阶段 6：实现并验证项目→资源解析/持久化→RAG→方案确认→真实异步运行闭环（真实 R execute/结果导入待完整 R 镜像）
+- [in_progress] 阶段 7：实现 Vue 3 工作台、Milvus 混合检索与 MethodProfile 审阅体验（前端源码完成；待内部 Node 构建镜像恢复后重建静态产物）
+- [in_progress] 阶段 8：Docker 全栈验收、运行说明和交付审计
 
 ## 当前约束
 
@@ -44,3 +44,7 @@
 | PostgreSQL 资源/切块写入出现 FK 违反 | 在创建块前显式 flush 资源父记录；SQLite 与真实 PostgreSQL 回归均已通过。 |
 | `rocker/r-ver`、Node/Nginx 镜像拉取的 Docker Hub OAuth 令牌超时 | Python API 镜像已用缓存重建；Worker 暂复用该镜像，真实 inspect/recommend 已验证。R 4.3+ execute 仍等待外部运行时镜像/包源恢复，失败状态被真实持久化。 |
 | CRAN Worker 安装替代方案被 Debian 源 502 阻断 | 不降级 R 版本或伪造执行，改回不依赖下载的 Python Worker 以继续验证安全阶段。 |
+| Milvus 默认 collection 的 `id` 为 int64，但初版写入 UUID 字符串 | 使用稳定 SHA-256 截断 int64 作为向量主键，并把 UUID 保留在动态 `chunk_id` 字段；真实混合检索已复验。 |
+| 浏览器端旧静态产物把 API 固定为 `localhost:8000` | 改为 Nginx 同源 `/api/` 代理；为缓存中的旧产物加临时响应替换，正式 Vue 源码已默认使用相对 API 地址。 |
+| 完整执行预检把建议工具 `inspect` 当作 R 执行模块 | 表单适配只选择 registry 中的 `descriptive` 与 `logistic-regression`；后续失败才会真实反映运行时依赖。 |
+| Docker Hub Node/R 基础镜像拉取超时 | 不回退到宿主机 Node/R；保留内部多阶段 Web Dockerfile 与完整 `Dockerfile.r`，待镜像网络恢复后执行最后的容器化构建验收。 |

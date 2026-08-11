@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.main import app, storage_root
+from app.milvus_store import milvus_id
 
 
 class ApiFlowTests(unittest.TestCase):
@@ -17,6 +18,12 @@ class ApiFlowTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"service": "medstatforge-api", "status": "ok"})
+
+    def test_milvus_primary_key_is_stable_signed_int64(self) -> None:
+        key = milvus_id("8c3704d5-0a92-4705-9cf9-649f20f7bf5d")
+        self.assertEqual(key, milvus_id("8c3704d5-0a92-4705-9cf9-649f20f7bf5d"))
+        self.assertGreaterEqual(key, 0)
+        self.assertLess(key, 2 ** 63)
 
     def test_project_to_confirmed_run_flow(self) -> None:
         project = self.client.post("/api/projects", json={"name": "Diabetes cohort"})
