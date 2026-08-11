@@ -1,0 +1,36 @@
+# MedStatForge：Agent + RAG 医学研究工作台 MVP 规划
+
+## 目标
+
+在不修改 SuperMew 与医学统计 skill 的前提下，形成 MedStatForge 的 MVP 规格：以 WSL2 + Docker 为开发/部署基线，提供私有项目知识库、主研究助手、多专门 Agent/Tool、表单化分析方案和受控医学统计执行。
+
+## 阶段
+
+- [completed] 阶段 1：只读探索 SuperMew 与医学统计 skill
+- [completed] 阶段 2：确定产品边界、用户路径与 MVP 能力
+- [completed] 阶段 3：确定技术架构、领域模型和服务边界
+- [completed] 阶段 4：确定 MVP 验收标准与后续演进路线
+- [completed] 阶段 4.1：补充代码仓库结构、目录职责和分层技术栈
+- [in_progress] 阶段 5：初始化 Git、Docker 与可运行的前后端基础工程
+- [pending] 阶段 6：实现并验证项目→资源检索→数据盘点→方案确认→异步运行闭环
+- [pending] 阶段 7：整理运行说明、测试结果和后续医学 skill 完整接入点
+
+## 当前约束
+
+- 首版单研究者本地部署，知识资源仅用户私有上传。
+- 前后端分离；参考 SuperMew 的 Vue/FastAPI/LangGraph 方向。
+- RAG 是核心能力，不是统计模块的附属功能。
+- 医学统计执行必须经过 inspect/recommend/confirm/execute/report 约束。
+- 用户已授权进入业务代码开发；目标是跑通 MVP 基础闭环。
+- 首版可采用确定性本地检索与模拟统计运行验证端到端；完整 Milvus/LLM/R 执行通过可替换适配接口接入，不能伪称已完成真实统计分析。
+
+## 错误记录
+
+| 错误 | 处理 |
+|---|---|
+| 首次读取 codebase-onboarding 使用了错误的 skill 根路径 | 改用 C:\\Users\\86176\\.codex\\skills\\codebase-onboarding |
+| PowerShell 环境无 ConvertFrom-Yaml | 不依赖该命令，改用已有文本与 Python/选择性读取 |
+| 初次迁移时目标 WSL 目录已存在但为空 | 验证目录为空后仅迁移规划文档 |
+| Docker Hub 拉取 `python:3.12.10-slim-bookworm` 时 OAuth 请求超时 | 先用 WSL 本机 Python 取得有效 TDD RED/GREEN；镜像构建稍后重试，不重复相同网络失败路径 |
+| WSL 新建 venv 安装 PyPI 依赖在 120 秒内未完成 | 不依赖在线安装；检查现有 SuperMew 项目虚拟环境作为只读测试解释器 |
+| 复用解释器的首个 WSL 探测命令被 PowerShell 提前展开变量 | 改用无 shell 变量、无 here-document 的直接 Python `-c` 调用 |

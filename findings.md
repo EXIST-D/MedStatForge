@@ -1,0 +1,29 @@
+# 探索发现
+
+## 项目命名
+
+项目正式命名为 `MedStatForge`：`Med` 表示医学/临床研究，`Stat` 表示医学统计，`Forge` 表示将文献、方法和数据锻造成可执行分析，而不是停留在问答。
+
+## SuperMew
+
+- WSL2 路径：`/home/exist/workspace/SuperMew`。
+- 技术栈：FastAPI、Vue 3/Vite/TypeScript/Pinia、LangChain/LangGraph、PostgreSQL、Redis、Milvus、Docker Compose。
+- 文档链路：PDF/Word/Excel/HTML 上传，三级层级分块；叶子块写入 Milvus，父块写入 PostgreSQL/Redis。
+- 检索链路：Dense + BM25 + RRF、Rerank、Auto-merging、复杂度分类、子问题并行、证据评分、一次查询重写、HITL、SSE Trace。
+- 已有会话、JWT/RBAC、上传任务、文档引用和检索过程可视化。
+- 主要限制：文档/父块模型以 filename 为主，知识库偏全局；需要项目级租户隔离、版本化资源和更细的资源类型/章节元数据。
+
+## medical-analysis-orchestrator
+
+- 严格状态机：inspect → recommend → confirm → execute → report。
+- 模块注册表包含 20 个已就绪的常见与扩展医学统计模块。
+- 原始数据只读；清洁副本、确认清洗日志、方案 SHA-256、输入/产物哈希、运行环境和统一结果对象均可审计。
+- 结果对象包含表、图、模型、诊断、警告、局限、叙述和 session metadata；图形由 R 生成。
+- 适合作为独立统计执行内核，通过适配层接收冻结后的 analysis_config.yml；不应由主 Agent 直接修改配置或绕过确认。
+
+## 产品共识
+
+- 三个入口：数据探索；数据 + 参考资料的文献方法复现；完整自然语言 Prompt。
+- 三个入口汇聚到同一个可表单编辑、可审阅、可确认的 AnalysisPlan。
+- 知识库不局限于论文，支持指南、代码、量表手册、数据字典、SOP 等私有资源。
+- 主 Agent 负责编排；专门 Agent/Tool 返回结构化证据或建议；统计执行由独立 Worker 完成。

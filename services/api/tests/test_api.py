@@ -1,0 +1,52 @@
+import unittest
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+class ApiFlowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = TestClient(app)
+
+    def test_health_reports_service_identity(self) -> None:
+        response = self.client.get("/health")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"service": "medstatforge-api", "status": "ok"})
+
+    def test_project_to_confirmed_run_flow(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "Diabetes cohort"})
+        self.assertEqual(project.status_code, 201)
+        project_id = project.json()["id"]
+
+        resource = self.client.post(
+            f"/api/projects/{project_id}/resources/text",
+            json={
+                "name": "reference-methods.txt",
+                "resource_type": "paper",
+                "content": "Methods: We fitted multivariable logistic regression adjusted for age and sex.",
+            },
+        )
+        self.assertEqual(resource.status_code, 201)
+
+        search = self.client.get(
+            f"/api/projects/{project_id}/knowledge/search",
+            params={"q": "logistic regression"},
+        )
+        self.assertEqual(search.status_code, 200)
+        self.assertEqual(search.json()["results"][0]["resource_name"], "reference-methods.txt")
+
+        plan = self.client.post(
+            f"/api/projects/{project_id}/plans",
+            json={"research_question": "Which factors are associated with diabetes?"},
+        )
+        self.assertEqual(plan.status_code, 201)
+
+        confirmed = self.client.post(f"/api/plans/{plan.json()['id']}/confirm")
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.json()["status"], "confirmed")
+
+        run = self.client.post(f"/api/plans/{plan.json()['id']}/runs")
+        self.assertEqual(run.status_code, 202)
+        self.assertEqual(run.json()["status"], "queued")
