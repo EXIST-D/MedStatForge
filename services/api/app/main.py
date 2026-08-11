@@ -63,6 +63,11 @@ class ConfirmInput(BaseModel):
     confirmed_by: str = Field(default="local-researcher", min_length=1, max_length=120)
 
 
+class AssistantMessageInput(BaseModel):
+    message: str = Field(min_length=2, max_length=10_000)
+    dataset_id: str | None = None
+
+
 def _id() -> str:
     return str(uuid4())
 
@@ -229,6 +234,27 @@ def search_knowledge(project_id: str, q: str = "") -> dict[str, object]:
                                     "citation": {"section": chunk.section, "page": chunk.page_start}})
         results.sort(key=lambda item: (item["score"], item["resource_name"]), reverse=True)
         return {"retrieval_mode": retrieval_mode, "results": results}
+
+
+@app.post("/api/projects/{project_id}/assistant/messages")
+def research_assistant(project_id: str, payload: AssistantMessageInput) -> dict[str, object]:
+    """Main-Agent policy boundary for the MVP.
+
+    This is deliberately deterministic until an LLM gateway is configured.  It
+    demonstrates the same safety routing expected of the future LangGraph agent:
+    evidence/recommendation are allowed, execution is never a chat-side tool.
+    """
+    message = payload.message.lower()
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        dataset_ok = bool(payload.dataset_id and (dataset := session.get(DatasetRecord, payload.dataset_id)) and dataset.project_id == project_id)
+    execution_words = ("执行", "运行", "execute", "run")
+    method_words = ("logistic", "cox", "生存", "回归", "统计", "方法")
+    if any(word in message for word in execution_words):
+        return {"route": "plan_review", "message": "统计执行必须先经过数据盘点、方案编辑和明确确认；研究助手不能绕过确认门。", "next_tools": ["inspect_dataset", "recommend_analysis", "review_plan"]}
+    if dataset_ok or any(word in message for word in method_words):
+        return {"route": "recommend_analysis", "message": "我会先调用数据盘点与方法建议工具，生成可编辑方案；不会直接运行推断模型。", "next_tools": ["inspect_dataset", "recommend_analysis", "method_profile"]}
+    return {"route": "knowledge_search", "message": "我会先从当前项目私有知识库检索带章节引用的证据，再协助形成分析方案。", "next_tools": ["knowledge_search", "method_profile"]}
 
 
 @app.post("/api/resources/{resource_id}/method-profile")
