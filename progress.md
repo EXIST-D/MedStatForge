@@ -19,3 +19,10 @@
 - Docker Compose 已启动 API、Worker、PostgreSQL 和 Redis；`http://127.0.0.1:8000/health` 返回健康状态。
 - 新增隐私安全 CSV 盘点端点：仅输出行列数、变量名与缺失汇总，不返回患者级数据；3 条 API 工作流测试均通过，并已在 Docker 重建后验证健康检查。
 - 新增真实知识资源上传：文本、Markdown、CSV、R/Python 文件会保存在 Docker 项目卷的 `projects/<project_id>/resources/` 下，并进入项目范围内检索；4 条 API 测试通过。
+- 开始全量开发阶段：确认现有运行中容器为旧镜像，缺少 `pypdf` 等新依赖；后续验收将使用重建后的镜像，避免误报验证状态。
+- 已用 SQLAlchemy 建立 PostgreSQL/SQLite 兼容的持久化模型：项目、资源、章节块、MethodProfile、数据集、方案与运行状态均已脱离进程内内存。
+- 已实现 PDF/DOCX/XLSX 文本提取和章节化块；资源原文件以项目路径写入 named volume，块级引用用于 MethodProfile 和检索返回。
+- 已接入 Redis 队列、Worker 状态回写、医学 skill 子进程适配（inspect/recommend/confirm/execute）；未确认方案仍会被 skill 拒绝。
+- 已加入 Milvus 稠密检索、项目内 BM25 及 RRF 融合；服务未就绪或依赖不存在时返回 `lexical_fallback`，不伪造混合检索。
+- 已加入 Vue 3 工作台和 R 4.4 Worker Dockerfile；Milvus/etcd/MinIO 已在 Compose 内启动并且 Milvus Proxy 就绪。
+- API 回归测试在独立 SQLite 临时库通过：7 tests OK。完整 Docker API/Worker/Web 重建正在受外部 Python/Node 镜像依赖下载阻塞，旧运行容器不作为本次实现的验收依据。

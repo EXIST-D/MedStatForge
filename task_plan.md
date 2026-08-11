@@ -12,8 +12,9 @@
 - [completed] 阶段 4：确定 MVP 验收标准与后续演进路线
 - [completed] 阶段 4.1：补充代码仓库结构、目录职责和分层技术栈
 - [completed] 阶段 5：初始化 Git、Docker 与可运行的 API/Worker 基础工程
-- [in_progress] 阶段 6：实现并验证项目→资源检索→数据盘点→方案确认→异步运行闭环
-- [pending] 阶段 7：整理运行说明、测试结果和后续医学 skill 完整接入点
+- [in_progress] 阶段 6：实现并验证项目→资源解析/持久化→RAG→方案确认→真实异步运行闭环
+- [pending] 阶段 7：实现 Vue 3 工作台、Milvus 混合检索与 MethodProfile 审阅体验
+- [pending] 阶段 8：Docker 全栈验收、运行说明和交付审计
 
 ## 当前约束
 
@@ -23,6 +24,7 @@
 - 医学统计执行必须经过 inspect/recommend/confirm/execute/report 约束。
 - 用户已授权进入业务代码开发；目标是跑通 MVP 基础闭环。
 - 首版可采用确定性本地检索与模拟统计运行验证端到端；完整 Milvus/LLM/R 执行通过可替换适配接口接入，不能伪称已完成真实统计分析。
+- 2026-08-11 起，目标升级为：在 Docker 中落地 PostgreSQL 持久化、Redis Worker、真实医学 skill 调用适配、Milvus 混合检索和 Vue 3 前端；仅在运行产物已实际导入时才标注分析完成。
 
 ## 错误记录
 
@@ -35,3 +37,4 @@
 | WSL 新建 venv 安装 PyPI 依赖在 120 秒内未完成 | 不依赖在线安装；检查现有 SuperMew 项目虚拟环境作为只读测试解释器 |
 | 复用解释器的首个 WSL 探测命令被 PowerShell 提前展开变量 | 改用无 shell 变量、无 here-document 的直接 Python `-c` 调用 |
 | RED 检查点误纳入新建但未完整安装的 `.venv` | 立即停止追踪但保留本地文件，并补充 `.gitignore`；不重写 Git 历史以保留 TDD 检查点 |
+| 运行中 API 镜像尚未包含新增的文档解析依赖 | `docker compose exec api` 缺少 `pypdf`；实现完成后强制重建 API/Worker 镜像再验证，避免把旧容器当成验证结果 |
