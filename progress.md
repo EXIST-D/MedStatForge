@@ -26,3 +26,4 @@
 - 已加入 Milvus 稠密检索、项目内 BM25 及 RRF 融合；服务未就绪或依赖不存在时返回 `lexical_fallback`，不伪造混合检索。
 - 已加入 Vue 3 工作台和 R 4.4 Worker Dockerfile；Milvus/etcd/MinIO 已在 Compose 内启动并且 Milvus Proxy 就绪。
 - API 回归测试在独立 SQLite 临时库通过：7 tests OK。完整 Docker API/Worker/Web 重建正在受外部 Python/Node 镜像依赖下载阻塞，旧运行容器不作为本次实现的验收依据。
+- 已增加主研究助手的受控路由：检索、盘点和建议可由自然语言触发；任何“直接执行”请求都会路由到方案审阅，不能绕过确认。当前 API 回归为 8 tests OK。

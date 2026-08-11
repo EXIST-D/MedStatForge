@@ -38,3 +38,4 @@
 | 复用解释器的首个 WSL 探测命令被 PowerShell 提前展开变量 | 改用无 shell 变量、无 here-document 的直接 Python `-c` 调用 |
 | RED 检查点误纳入新建但未完整安装的 `.venv` | 立即停止追踪但保留本地文件，并补充 `.gitignore`；不重写 Git 历史以保留 TDD 检查点 |
 | 运行中 API 镜像尚未包含新增的文档解析依赖 | `docker compose exec api` 缺少 `pypdf`；实现完成后强制重建 API/Worker 镜像再验证，避免把旧容器当成验证结果 |
+| 全栈 `docker compose build api` 在外部依赖下载阶段持续无输出并超出 2 分钟 | 未重复盲等；已停止卡住的构建，确认 Milvus 依赖服务可独立启动。需要待 Docker/PyPI/Node 镜像网络恢复后执行最终重建与 E2E 验收。 |
