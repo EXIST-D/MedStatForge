@@ -17,7 +17,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY services/api/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt Pillow==11.1.0
 COPY services/api ./
 COPY integrations/medical-analysis-skill /opt/medical-skill
 
