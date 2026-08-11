@@ -25,6 +25,7 @@
 - 用户已授权进入业务代码开发；目标是跑通 MVP 基础闭环。
 - 首版可采用确定性本地检索与模拟统计运行验证端到端；完整 Milvus/LLM/R 执行通过可替换适配接口接入，不能伪称已完成真实统计分析。
 - 2026-08-11 起，目标升级为：在 Docker 中落地 PostgreSQL 持久化、Redis Worker、真实医学 skill 调用适配、Milvus 混合检索和 Vue 3 前端；仅在运行产物已实际导入时才标注分析完成。
+- 开发/运行时隔离：除 Docker Desktop 外，容器不能使用宿主机 Python、R、Node、skill 或 R library；医学 skill 固定为仓库内快照，R/Node 运行时必须来自镜像层。
 
 ## 错误记录
 

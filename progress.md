@@ -30,3 +30,4 @@
 - 真实 Docker API 验证：成功上传医学论文 PDF，提取 57 个章节块、生成 11 条 MethodProfile 证据，并以 `hybrid` 模式获得 9 个检索命中；DOCX 和 XLSX 也分别成功生成 2 与 1 个章节块。
 - 真实 Redis Worker 验证：合成队列任务完成 `inspect → recommend`，持久化 8 个产物；重新推荐后确认运行时 Python/R 自动装包均为 `false`。
 - 真实 confirm 验证：人工补齐合成数据的描述性分析方案后，skill 的 `confirm_plan.py` 返回 confirmed。真实 execute 到达 R 环境检测后安全失败（当前 Worker 未含 R 4.3+）；失败运行和已产生的审计产物已持久化，未导入或伪造统计结果。
+- 隔离改造：medical-analysis skill 已作为项目内 `integrations/medical-analysis-skill` 快照复制进 Worker 镜像；容器内确认存在 `/opt/medical-skill` 且没有宿主机 skill 挂载。剔除了 Windows `.r-library` DLL，避免误把宿主二进制作为 Linux 依赖。
