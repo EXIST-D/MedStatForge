@@ -11,8 +11,8 @@
 - [completed] 阶段 3：确定技术架构、领域模型和服务边界
 - [completed] 阶段 4：确定 MVP 验收标准与后续演进路线
 - [completed] 阶段 4.1：补充代码仓库结构、目录职责和分层技术栈
-- [in_progress] 阶段 5：初始化 Git、Docker 与可运行的前后端基础工程
-- [pending] 阶段 6：实现并验证项目→资源检索→数据盘点→方案确认→异步运行闭环
+- [completed] 阶段 5：初始化 Git、Docker 与可运行的 API/Worker 基础工程
+- [in_progress] 阶段 6：实现并验证项目→资源检索→数据盘点→方案确认→异步运行闭环
 - [pending] 阶段 7：整理运行说明、测试结果和后续医学 skill 完整接入点
 
 ## 当前约束

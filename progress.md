@@ -15,3 +15,5 @@
 - 开始实现阶段：规划文档已迁移到 WSL `/home/exist/workspace/MedStatForge`，Git 已在 `main` 分支初始化。
 - Docker 已拉起 PostgreSQL 与 Redis；首次 API 镜像构建受 Docker Hub OAuth 网络超时影响，改用本机 Python 先完成 TDD 验证。
 - 新建 venv 的 PyPI 安装同样超时，下一步复用现有 SuperMew 虚拟环境进行只读测试验证。
+- 已完成 RED→GREEN：`services/api/tests/test_api.py` 覆盖项目创建、私有文本资源、检索、方案确认与受控运行创建；Docker 容器内与 WSL 测试解释器均通过。
+- Docker Compose 已启动 API、Worker、PostgreSQL 和 Redis；`http://127.0.0.1:8000/health` 返回健康状态。
