@@ -50,3 +50,22 @@ class ApiFlowTests(unittest.TestCase):
         run = self.client.post(f"/api/plans/{plan.json()['id']}/runs")
         self.assertEqual(run.status_code, 202)
         self.assertEqual(run.json()["status"], "queued")
+
+    def test_csv_inspection_returns_aggregate_profile_without_rows(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "Inspection"})
+        project_id = project.json()["id"]
+
+        response = self.client.post(
+            f"/api/projects/{project_id}/datasets/csv",
+            json={
+                "name": "cohort.csv",
+                "content": "id,age,outcome\n1,32,0\n2,,1\n3,44,1\n",
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        profile = response.json()["profile"]
+        self.assertEqual(profile["rows"], 3)
+        self.assertEqual(profile["columns"], 3)
+        self.assertEqual(profile["variables"][1]["missing_n"], 1)
+        self.assertNotIn("values", profile)
