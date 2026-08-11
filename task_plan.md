@@ -34,3 +34,4 @@
 | Docker Hub 拉取 `python:3.12.10-slim-bookworm` 时 OAuth 请求超时 | 先用 WSL 本机 Python 取得有效 TDD RED/GREEN；镜像构建稍后重试，不重复相同网络失败路径 |
 | WSL 新建 venv 安装 PyPI 依赖在 120 秒内未完成 | 不依赖在线安装；检查现有 SuperMew 项目虚拟环境作为只读测试解释器 |
 | 复用解释器的首个 WSL 探测命令被 PowerShell 提前展开变量 | 改用无 shell 变量、无 here-document 的直接 Python `-c` 调用 |
+| RED 检查点误纳入新建但未完整安装的 `.venv` | 立即停止追踪但保留本地文件，并补充 `.gitignore`；不重写 Git 历史以保留 TDD 检查点 |
