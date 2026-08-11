@@ -38,6 +38,7 @@ class ApiFlowTests(unittest.TestCase):
         )
         self.assertEqual(search.status_code, 200)
         self.assertEqual(search.json()["results"][0]["resource_name"], "reference-methods.txt")
+        self.assertIn(search.json()["retrieval_mode"], {"hybrid", "lexical_fallback"})
 
         plan = self.client.post(
             f"/api/projects/{project_id}/plans",
