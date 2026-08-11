@@ -92,3 +92,26 @@ class ApiFlowTests(unittest.TestCase):
         response = self.client.post(f"/api/resources/{resource['id']}/method-profile")
         self.assertEqual(response.status_code, 200)
         self.assertIn("logistic", response.json()["methods"][0]["excerpt"].lower())
+
+    def test_knowledge_resource_has_persisted_section_chunks_and_profile(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "章节化项目"}).json()
+        resource = self.client.post(
+            f"/api/projects/{project['id']}/resources/text",
+            json={
+                "name": "methods.md",
+                "resource_type": "paper",
+                "content": "Abstract\n摘要内容。\nMethods\nStatistical analysis used logistic regression with age adjustment.\nResults\n结果内容。",
+            },
+        ).json()
+
+        listed = self.client.get(f"/api/projects/{project['id']}/resources")
+        chunks = self.client.get(f"/api/resources/{resource['id']}/chunks")
+        first_profile = self.client.post(f"/api/resources/{resource['id']}/method-profile")
+        second_profile = self.client.get(f"/api/resources/{resource['id']}/method-profile")
+
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.json()["resources"][0]["id"], resource["id"])
+        self.assertEqual(chunks.status_code, 200)
+        self.assertEqual(chunks.json()["chunks"][1]["section"].lower(), "methods")
+        self.assertEqual(first_profile.status_code, 200)
+        self.assertEqual(second_profile.json()["methods"], first_profile.json()["methods"])
