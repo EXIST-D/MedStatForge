@@ -168,6 +168,20 @@ def search_knowledge(project_id: str, q: str = "") -> dict[str, list[dict[str, o
     return {"results": results}
 
 
+@app.post("/api/resources/{resource_id}/method-profile")
+def build_method_profile(resource_id: str) -> dict[str, object]:
+    """Deterministic MVP extractor; later the Method Agent enriches the same evidence contract."""
+    resource = store.resources.get(resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="知识资源不存在")
+    keywords = ("regression", "cox", "survival", "imputation", "missing", "mixed", "anova", "logistic")
+    methods = []
+    for sentence in resource.content.replace("\n", " ").split("."):
+        if any(keyword in sentence.lower() for keyword in keywords):
+            methods.append({"label": "statistical_method", "excerpt": sentence.strip() + ".", "citation": {"resource_id": resource.id, "section": "extracted"}})
+    return {"resource_id": resource.id, "methods": methods, "status": "completed"}
+
+
 @app.post("/api/projects/{project_id}/datasets/csv", status_code=status.HTTP_201_CREATED)
 def inspect_csv_dataset(project_id: str, payload: CsvDatasetInput) -> dict[str, object]:
     """Return aggregated metadata only; raw patient-level rows never enter the profile."""

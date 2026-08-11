@@ -82,3 +82,13 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["name"], "methods.txt")
         self.assertTrue(os.path.isfile(response.json()["storage_path"]))
+
+    def test_method_profile_preserves_evidence_excerpt(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "Methods"}).json()
+        resource = self.client.post(
+            f"/api/projects/{project['id']}/resources/text",
+            json={"name": "study.md", "resource_type": "paper", "content": "Methods. Multivariable logistic regression adjusted for age and sex. Missing values used multiple imputation."},
+        ).json()
+        response = self.client.post(f"/api/resources/{resource['id']}/method-profile")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("logistic", response.json()["methods"][0]["excerpt"].lower())
