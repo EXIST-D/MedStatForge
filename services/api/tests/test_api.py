@@ -1,10 +1,11 @@
 import unittest
 import os
 import tempfile
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.main import app, storage_root
 
 
 class ApiFlowTests(unittest.TestCase):
@@ -144,3 +145,16 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["route"], "plan_review")
         self.assertIn("确认", response.json()["message"])
+
+    def test_plan_editor_writes_reviewed_skill_config_back_to_private_run_dir(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "编辑方案"}).json()
+        target = storage_root / "projects" / project["id"] / "runs" / "draft" / "analysis_plan.yml"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("status: proposed\n", encoding="utf-8")
+        config = {"skill_plan_path": str(target), "skill_config": {"status": "proposed", "decisions_required": [], "research": {"primary_question": "测试研究问题"}}}
+        plan = self.client.post(f"/api/projects/{project['id']}/plans", json={"research_question": "测试研究问题", "config": config}).json()
+
+        response = self.client.put(f"/api/plans/{plan['id']}", json={"config": config})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("primary_question: 测试研究问题", target.read_text(encoding="utf-8"))
