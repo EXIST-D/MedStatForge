@@ -5,4 +5,4 @@
 - Worker Dockerfile 将该目录复制至 `/opt/medical-skill`。
 - 容器运行时不访问宿主机的 skill 路径、Python 虚拟环境或 R library。
 - 更新时应从上游 skill 做受控同步，运行其测试，并重新构建 Worker 镜像。
-- `.r-library` 作为项目级 R 包快照保留；执行镜像仍必须提供兼容的 R 4.3+ 二进制。
+- 不包含上游 Windows `.r-library` 二进制快照；它含平台相关 DLL，不能作为 Linux 容器依赖。执行镜像必须在自身镜像层内提供兼容的 R 4.3+ 与 Linux R 包。
