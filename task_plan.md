@@ -12,9 +12,9 @@
 - [completed] 阶段 4：确定 MVP 验收标准与后续演进路线
 - [completed] 阶段 4.1：补充代码仓库结构、目录职责和分层技术栈
 - [completed] 阶段 5：初始化 Git、Docker 与可运行的 API/Worker 基础工程
-- [in_progress] 阶段 6：实现并验证项目→资源解析/持久化→RAG→方案确认→真实异步运行闭环（真实 R execute/结果导入待完整 R 镜像）
-- [in_progress] 阶段 7：实现 Vue 3 工作台、Milvus 混合检索与 MethodProfile 审阅体验（前端源码完成；待内部 Node 构建镜像恢复后重建静态产物）
-- [in_progress] 阶段 8：Docker 全栈验收、运行说明和交付审计
+- [completed] 阶段 6：实现并验证项目→资源解析/持久化→RAG→方案确认→真实异步运行闭环（R 4.4.2 execute 与统一结果对象导入已验收）
+- [completed] 阶段 7：实现 Vue 3 工作台、Milvus 混合检索与 MethodProfile 审阅体验（生产 Vue 构建、同源代理与项目运行历史已验收）
+- [completed] 阶段 8：Docker 全栈验收、运行说明和交付审计
 
 ## 当前约束
 
@@ -23,7 +23,7 @@
 - RAG 是核心能力，不是统计模块的附属功能。
 - 医学统计执行必须经过 inspect/recommend/confirm/execute/report 约束。
 - 用户已授权进入业务代码开发；目标是跑通 MVP 基础闭环。
-- 首版可采用确定性本地检索与模拟统计运行验证端到端；完整 Milvus/LLM/R 执行通过可替换适配接口接入，不能伪称已完成真实统计分析。
+- 首版使用确定性嵌入与项目内 BM25/RRF；当前 Milvus 与 R 4.4.2 已完成真实容器内验证，未来可替换嵌入模型/LLM 而不改变安全确认边界。
 - 2026-08-11 起，目标升级为：在 Docker 中落地 PostgreSQL 持久化、Redis Worker、真实医学 skill 调用适配、Milvus 混合检索和 Vue 3 前端；仅在运行产物已实际导入时才标注分析完成。
 - 开发/运行时隔离：除 Docker Desktop 外，容器不能使用宿主机 Python、R、Node、skill 或 R library；医学 skill 固定为仓库内快照，R/Node 运行时必须来自镜像层。
 

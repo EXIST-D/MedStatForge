@@ -25,9 +25,9 @@ services:
   worker:
     build:
       context: .
-      # Default is the lightweight inspection/recommendation Worker. Switch
-      # to Dockerfile.r only after its fully internal R image has built.
-      dockerfile: ${MEDSTATFORGE_WORKER_DOCKERFILE:-services/worker/Dockerfile}
+      # Full R runtime is the default. It is built from MedStatForge's local
+      # Ubuntu base image, never from a host Python/R/skill installation.
+      dockerfile: ${MEDSTATFORGE_WORKER_DOCKERFILE:-services/worker/Dockerfile.r}
     environment:
       DATABASE_URL: postgresql+psycopg://medstatforge:medstatforge@postgres:5432/medstatforge
       REDIS_URL: redis://redis:6379/0
@@ -49,7 +49,7 @@ services:
   web:
     build:
       context: .
-      dockerfile: apps/web/Dockerfile.runtime
+      dockerfile: apps/web/Dockerfile
     ports:
       - "127.0.0.1:5173:80"
     depends_on:

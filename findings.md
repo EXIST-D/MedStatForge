@@ -27,3 +27,9 @@
 - 三个入口汇聚到同一个可表单编辑、可审阅、可确认的 AnalysisPlan。
 - 知识库不局限于论文，支持指南、代码、量表手册、数据字典、SOP 等私有资源。
 - 主 Agent 负责编排；专门 Agent/Tool 返回结构化证据或建议；统计执行由独立 Worker 完成。
+
+## 实施验收结论
+
+- 资源路径保持项目级私有隔离：PDF 真实论文被解析为 57 个章节块，DOCX 与 XLSX 分别生成 2 与 1 个块；MethodProfile 从块级证据生成，Milvus 稠密向量与 BM25 经 RRF 融合后返回带章节引用的 `hybrid` 检索结果。
+- 医学统计内核以仓库快照复制到 Worker 的 `/opt/medical-skill`。真实 90 行模拟队列经 `inspect → recommend → 人工表单审阅 → confirm → execute` 完成；R 4.4.2 生成 55 个审计产物，统一结果对象导入描述性统计和 Logistic 回归结果。
+- 运行时边界不是“本机有 R 就可运行”：Worker、API 和 Vue 构建均使用 Docker 镜像内的解释器。项目内部 Ubuntu/Node 基础镜像通过 `scripts/bootstrap-internal-images.sh` 初始化并复用，宿主机只需要 Docker Desktop/WSL 的容器引擎。

@@ -1,19 +1,23 @@
-# Full, self-contained execution image.  It intentionally starts from an R
-# image instead of inheriting R from WSL or the desktop host.  Build it once
-# when Docker Hub/CRAN access is available, then retain the image locally.
-FROM rocker/r-ver:4.4.2
+# Full, self-contained execution image. It intentionally starts from the
+# project's Canonical-rootfs image rather than inheriting R from WSL, the
+# desktop host, or Docker Hub. The R binary is downloaded during image build.
+FROM medstatforge/ubuntu-noble:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PATH=/opt/venv/bin:$PATH \
+    PATH=/opt/venv/bin:/opt/R/4.4.2/bin:$PATH \
     MEDICAL_SKILL_ROOT=/opt/medical-skill
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-venv build-essential libcurl4-openssl-dev libssl-dev libxml2-dev \
+ADD https://cdn.posit.co/r/ubuntu-2404/pkgs/r-4.4.2_1_amd64.deb /tmp/r.deb
+
+RUN apt-get update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      /tmp/r.deb python3 python3-venv \
+      libfreetype6-dev libfontconfig1-dev libharfbuzz-dev libfribidi-dev libxml2-dev \
     && python3 -m venv /opt/venv \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /tmp/r.deb
 
 WORKDIR /app
 COPY services/api/requirements.txt ./requirements.txt
@@ -24,6 +28,15 @@ COPY integrations/medical-analysis-skill /opt/medical-skill
 # The first release executes common descriptive and regression workflows.
 # Packages are installed at image-build time, never dynamically in a study run.
 RUN R -q -e 'install.packages(c("yaml", "jsonlite", "digest", "openxlsx2", "ggplot2", "patchwork", "ragg", "svglite", "png"), repos="https://cloud.r-project.org")'
+
+# ragg needs image-format headers that are intentionally not pulled by the R
+# distribution.  Install it in a separate cached layer so a failed optional
+# device compilation never forces a re-download of all other R packages.
+RUN apt-get update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libpng-dev libtiff-dev libjpeg-dev libwebp-dev \
+    && R -q -e 'install.packages("ragg", repos="https://cloud.r-project.org")' \
+    && R -q -e 'stopifnot(requireNamespace("ragg", quietly=TRUE))' \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --create-home app \
     && chown -R app:app /app /opt/medical-skill

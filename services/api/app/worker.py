@@ -89,9 +89,13 @@ def process_run(run_id: str) -> None:
             plan_path = Path(str(config.get("skill_plan_path", "")))
             if not plan_path.is_file():
                 raise RuntimeError("尚无已确认的 skill 分析方案；请先完成数据盘点、建议和表单审阅")
-            output = execute(plan_path)
-            _mark(run_id, status="completed", message=output or "医学统计执行完成", output_path=plan_path.parent,
-                  results=_import_verified_results(plan_path.parent), finished=True)
+            execute(plan_path)
+            imported = _import_verified_results(plan_path.parent)
+            imported_methods = "、".join(imported) if imported else "统一结果对象"
+            artifact_count = len(artifacts(plan_path.parent))
+            _mark(run_id, status="completed",
+                  message=f"医学统计执行完成；已导入 {imported_methods}，生成 {artifact_count} 个可审计产物",
+                  output_path=plan_path.parent, results=imported, finished=True)
             return
         raise RuntimeError(f"未知任务类型：{run_type}")
     except Exception as exc:

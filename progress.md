@@ -35,4 +35,8 @@
 - 修复真实 Milvus 主键不兼容：保留业务 UUID 为 `chunk_id`，以确定性 signed-int64 作为 Milvus 主键；通过 Web 同源代理实测 `hybrid` 检索返回章节证据。
 - Web 端改为仅暴露 `127.0.0.1:5173`；Nginx 通过 Compose 私有网络转发 `/api/` 至 API，API 的 `8000` 不再暴露给宿主机。浏览器验收已确认项目列表可经同源代理加载。
 - 真实隔离链路再次验证：`recommend` 完成并持久化 8 个产物；表单映射后的 Skill 配置可以经 API 内置 skill 快照确认。一次执行预检还发现并修正了错误地将 `inspect` 放入可执行 R 模块列表的问题。
-- 新增 `services/worker/Dockerfile.r`：R 4.4、Python、医学 skill 和核心 R 包均在镜像构建期安装，运行时不使用宿主机环境。当前 Docker Hub/CRAN 仍超时，因此该完整执行镜像尚未实际构建，真实结果导入尚未完成。
+- 新增 `services/worker/Dockerfile.r`：R 4.4、Python、医学 skill 和核心 R 包均在镜像构建期安装，运行时不使用宿主机环境。完整镜像已实际构建并确认 `/opt/R/4.4.2/bin/Rscript`、`ragg` 与 `/opt/medical-skill` 可用。
+- 全链路真实执行验收：90 行模拟队列数据通过已人工审阅/确认的 `descriptive + logistic-regression` 方案，Redis Worker 完成 R 4.4.2 执行；运行 `eda38995-bd6f-4932-935f-e1aca462fea8` 导入 `descriptive` 与 `logistic-regression` 结果并登记 55 个可审计产物（含 DOCX 报告和图形 QA）。
+- 默认 Compose Worker 已切换为完整 `Dockerfile.r`。新增 `scripts/bootstrap-internal-images.sh`：首次构建项目内部 Canonical Ubuntu 与 Node 基础镜像，已存在则复用；业务运行不调用 WSL/宿主机的 Node、Python、R、skill 或 R library。
+- API 增加项目级运行历史端点；容器内 API 回归升级到 11 tests OK。Vue 工作台重开项目时会读取持久化的运行、已导入结果和产物数量，成功执行不再把 skill 原始日志作为主提示。
+- Docker 构建器在一次“强制刷新基础镜像”后对重复 Worker 构建出现无输出等待；已停止仅由本次命令产生的孤立 BuildKit 进程，现有已验证运行栈未受影响。Bootstrap 脚本已改为复用存在的内部镜像，避免日常开发触发该网络等待。

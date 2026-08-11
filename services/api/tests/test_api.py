@@ -143,6 +143,21 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(queued.json()["job_type"], "recommend")
         self.assertEqual(run.json()["status"], "queued")
 
+    def test_project_run_history_is_available_after_reopening_a_project(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "运行历史"}).json()
+        plan = self.client.post(
+            f"/api/projects/{project['id']}/plans",
+            json={"research_question": "验证项目级运行历史。"},
+        ).json()
+        self.client.post(f"/api/plans/{plan['id']}/confirm")
+        created = self.client.post(f"/api/plans/{plan['id']}/runs").json()
+
+        response = self.client.get(f"/api/projects/{project['id']}/runs")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["runs"][0]["id"], created["id"])
+        self.assertEqual(response.json()["runs"][0]["job_type"], "execute")
+
     def test_research_assistant_routes_to_review_not_direct_execution(self) -> None:
         project = self.client.post("/api/projects", json={"name": "Assistant 项目"}).json()
         response = self.client.post(

@@ -371,6 +371,12 @@ def _queue_run(session, plan: PlanRecord, job_type: str) -> RunRecord:
     return run
 
 
+def _run_dict(run: RunRecord) -> dict[str, object]:
+    return {"id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status, "message": run.message, "output_path": run.output_path,
+            "artifacts": json.loads(run.artifacts_json), "results": json.loads(run.results_json), "created_at": run.created_at.isoformat(),
+            "started_at": run.started_at.isoformat() if run.started_at else None, "finished_at": run.finished_at.isoformat() if run.finished_at else None}
+
+
 @app.post("/api/plans/{plan_id}/recommend", status_code=status.HTTP_202_ACCEPTED)
 def recommend_plan(plan_id: str) -> dict[str, object]:
     with SessionLocal.begin() as session:
@@ -419,12 +425,22 @@ def create_run(plan_id: str) -> dict[str, object]:
             "message": run.message if delivered else "任务已持久化，Redis 暂不可用，等待重投"}
 
 
+@app.get("/api/projects/{project_id}/runs")
+def list_project_runs(project_id: str) -> dict[str, list[dict[str, object]]]:
+    """Return persisted run history when a private project is reopened."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(RunRecord).join(PlanRecord, RunRecord.plan_id == PlanRecord.id)
+            .where(PlanRecord.project_id == project_id).order_by(RunRecord.created_at.desc())
+        ).all()
+        return {"runs": [_run_dict(run) for run in rows]}
+
+
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: str) -> dict[str, object]:
     with SessionLocal() as session:
         run = session.get(RunRecord, run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="运行记录不存在")
-        return {"id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status, "message": run.message, "output_path": run.output_path,
-                "artifacts": json.loads(run.artifacts_json), "results": json.loads(run.results_json), "created_at": run.created_at.isoformat(),
-                "started_at": run.started_at.isoformat() if run.started_at else None, "finished_at": run.finished_at.isoformat() if run.finished_at else None}
+        return _run_dict(run)

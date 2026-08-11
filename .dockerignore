@@ -4,6 +4,7 @@
 __pycache__/
 .pytest_cache/
 node_modules/
+/apps/web/node_modules/
 dist/
 !apps/web/dist/
 !apps/web/dist/**

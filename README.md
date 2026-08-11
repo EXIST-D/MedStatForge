@@ -18,6 +18,7 @@
 
 ```sh
 cd /home/exist/workspace/MedStatForge
+sh scripts/bootstrap-internal-images.sh
 docker compose up --build -d
 ```
 
@@ -38,22 +39,14 @@ docker compose up --build -d
 | --- | --- |
 | `web` | Vue 3/Vite 构建的浏览器工作台 |
 | `api` | FastAPI、SQLAlchemy、项目边界与查询 API |
-| `worker` | Redis 消费者、医学 skill 适配；默认镜像仅做 inspect/recommend，完整 R 执行改用 `Dockerfile.r` |
+| `worker` | Redis 消费者、全容器 R 4.4.2 医学 skill 适配与真实结果导入 |
 | `postgres` | 持久化元数据 |
 | `redis` | 运行队列 |
 | `milvus` + `etcd` + `minio` | 私有项目级向量检索 |
 
 ## 验证
 
-轻量 API 回归测试（使用 SQLite 和 Milvus 降级模式）:
-
-```sh
-cd services/api
-DATABASE_URL=sqlite:////tmp/medstatforge-test.db STORAGE_ROOT=/tmp/medstatforge-test PYTHONPATH=. \
-  /home/exist/workspace/SuperMew/.venv/bin/python -m unittest tests/test_api.py -q
-```
-
-容器内 API 回归（不使用宿主机 Python）:
+API 回归测试（仅容器内执行，使用 SQLite 和 Milvus 降级模式）:
 
 ```sh
 docker compose run --rm --no-deps \
@@ -62,11 +55,12 @@ docker compose run --rm --no-deps \
   -e MILVUS_ENABLED=false api python -m unittest tests/test_api.py -q
 ```
 
-完整 R 执行镜像在 Docker Hub/CRAN 可达后构建：
+完整 R 执行镜像是默认 Worker。若需显式重建：
 
 ```sh
-MEDSTATFORGE_WORKER_DOCKERFILE=services/worker/Dockerfile.r docker compose build worker
-MEDSTATFORGE_WORKER_DOCKERFILE=services/worker/Dockerfile.r docker compose up -d --force-recreate worker
+sh scripts/bootstrap-internal-images.sh
+docker compose build worker
+docker compose up -d --force-recreate worker
 ```
 
-构建状态和已知环境问题记录在 `progress.md` 与 `task_plan.md`。
+`bootstrap-internal-images.sh` 从 Canonical OCI Ubuntu rootfs 和官方 Node 发行包构建项目内部基础镜像；API、Worker、前端构建与 skill 运行均不会调用宿主机 Node、Python、R 或 SuperMew 环境。构建状态和验收记录在 `progress.md` 与 `task_plan.md`。
