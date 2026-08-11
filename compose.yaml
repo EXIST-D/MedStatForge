@@ -8,6 +8,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://medstatforge:medstatforge@postgres:5432/medstatforge
       REDIS_URL: redis://redis:6379/0
+      MILVUS_ENABLED: "true"
+      MILVUS_URI: http://milvus:19530
       STORAGE_ROOT: /var/lib/medstatforge
       CORS_ORIGINS: http://localhost:5173
     volumes:
@@ -23,19 +25,36 @@ services:
   worker:
     build:
       context: .
-      dockerfile: services/api/Dockerfile
-    command: ["python", "-m", "app.worker"]
+      dockerfile: services/worker/Dockerfile
     environment:
       DATABASE_URL: postgresql+psycopg://medstatforge:medstatforge@postgres:5432/medstatforge
       REDIS_URL: redis://redis:6379/0
       STORAGE_ROOT: /var/lib/medstatforge
+      MILVUS_ENABLED: "true"
+      MILVUS_URI: http://milvus:19530
+      MEDICAL_SKILL_ROOT: /opt/medical-skill
     volumes:
       - project_data:/var/lib/medstatforge
+      - /mnt/d/User/Desktop/开发/SKILLS/01medical-analysis-orchestrator:/opt/medical-skill:ro
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      milvus:
+        condition: service_started
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        VITE_API_BASE_URL: http://localhost:8000
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      api:
+        condition: service_started
 
   postgres:
     image: postgres:16.8-bookworm
@@ -62,7 +81,37 @@ services:
       timeout: 3s
       retries: 20
 
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.18
+    command: ["etcd", "--advertise-client-urls=http://127.0.0.1:2379", "--listen-client-urls=http://0.0.0.0:2379", "--data-dir=/etcd"]
+    volumes:
+      - etcd_data:/etcd
+
+  minio:
+    image: minio/minio:RELEASE.2025-01-20T14-49-07Z
+    command: ["minio", "server", "/minio_data"]
+    environment:
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+    volumes:
+      - minio_data:/minio_data
+
+  milvus:
+    image: milvusdb/milvus:v2.5.14
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+    volumes:
+      - milvus_data:/var/lib/milvus
+    depends_on:
+      - etcd
+      - minio
+
 volumes:
   postgres_data:
   redis_data:
   project_data:
+  etcd_data:
+  minio_data:
+  milvus_data:
