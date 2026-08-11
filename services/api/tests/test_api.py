@@ -134,3 +134,13 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(queued.status_code, 202)
         self.assertEqual(queued.json()["job_type"], "recommend")
         self.assertEqual(run.json()["status"], "queued")
+
+    def test_research_assistant_routes_to_review_not_direct_execution(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "Assistant 项目"}).json()
+        response = self.client.post(
+            f"/api/projects/{project['id']}/assistant/messages",
+            json={"message": "我有数据，想做 logistic regression，请直接执行。", "dataset_id": None},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["route"], "plan_review")
+        self.assertIn("确认", response.json()["message"])
