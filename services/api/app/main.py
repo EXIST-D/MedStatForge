@@ -1,73 +1,33 @@
-"""MVP API: controlled project, RAG evidence, plan confirmation and run lifecycle."""
+"""MedStatForge API: private knowledge, evidence profiles and controlled plans."""
 
 from __future__ import annotations
 
-import csv
+import hashlib
+import json
 import os
-from dataclasses import asdict, dataclass, field
-from io import StringIO
 from pathlib import Path
-from threading import Lock
-from typing import Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
-
-@dataclass
-class Project:
-    id: str
-    name: str
-
-
-@dataclass
-class Resource:
-    id: str
-    project_id: str
-    name: str
-    resource_type: str
-    content: str
-
-
-@dataclass
-class Plan:
-    id: str
-    project_id: str
-    research_question: str
-    status: str = "draft"
-
-
-@dataclass
-class Run:
-    id: str
-    plan_id: str
-    status: str = "queued"
-    message: str = "等待受控 Worker 执行"
-
-
-@dataclass
-class MemoryStore:
-    """Temporary MVP repository. Replace with SQLAlchemy repositories without changing routes."""
-
-    projects: dict[str, Project] = field(default_factory=dict)
-    resources: dict[str, Resource] = field(default_factory=dict)
-    plans: dict[str, Plan] = field(default_factory=dict)
-    runs: dict[str, Run] = field(default_factory=dict)
-    lock: Lock = field(default_factory=Lock)
-
-
-store = MemoryStore()
-storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
-app = FastAPI(title="MedStatForge API", version="0.1.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+from app.database import (
+    ChunkRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord,
+    ResourceRecord, RunRecord, SessionLocal, init_database, utc_now,
 )
+from app.document_parser import extract, section_chunks
+from app.profiles import csv_profile, method_profile
+
+
+storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
+allowed_resource_suffixes = {".txt", ".md", ".csv", ".py", ".r", ".pdf", ".docx", ".xlsx"}
+allowed_dataset_suffixes = {".csv"}
+cors_origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if item.strip()]
+app = FastAPI(title="MedStatForge API", version="0.2.0")
+app.add_middleware(CORSMiddleware, allow_origins=cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+init_database()
 
 
 class ProjectInput(BaseModel):
@@ -76,12 +36,14 @@ class ProjectInput(BaseModel):
 
 class TextResourceInput(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    resource_type: Literal["paper", "guideline", "protocol", "code", "questionnaire", "data_dictionary", "sop", "other"]
-    content: str = Field(min_length=1, max_length=200_000)
+    resource_type: str = Field(min_length=1, max_length=40)
+    content: str = Field(min_length=1, max_length=500_000)
 
 
 class PlanInput(BaseModel):
     research_question: str = Field(min_length=5, max_length=5_000)
+    dataset_id: str | None = None
+    config: dict[str, object] = Field(default_factory=dict)
 
 
 class CsvDatasetInput(BaseModel):
@@ -89,11 +51,50 @@ class CsvDatasetInput(BaseModel):
     content: str = Field(min_length=2, max_length=5_000_000)
 
 
-def project_or_404(project_id: str) -> Project:
-    project = store.projects.get(project_id)
+def _id() -> str:
+    return str(uuid4())
+
+
+def _digest(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _project_or_404(session, project_id: str) -> ProjectRecord:
+    project = session.get(ProjectRecord, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="研究项目不存在")
     return project
+
+
+def _resource_or_404(session, resource_id: str) -> ResourceRecord:
+    resource = session.get(ResourceRecord, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="知识资源不存在")
+    return resource
+
+
+def _resource_dict(resource: ResourceRecord) -> dict[str, object]:
+    return {"id": resource.id, "project_id": resource.project_id, "name": resource.name, "resource_type": resource.resource_type,
+            "mime_type": resource.mime_type, "storage_path": resource.storage_path, "content_sha256": resource.content_sha256,
+            "created_at": resource.created_at.isoformat()}
+
+
+def _chunk_dict(chunk: ChunkRecord) -> dict[str, object]:
+    return {"id": chunk.id, "resource_id": chunk.resource_id, "ordinal": chunk.ordinal, "section": chunk.section, "text": chunk.text, "page_start": chunk.page_start}
+
+
+def _create_resource(session, *, project_id: str, name: str, resource_type: str, content: str, raw: bytes, mime_type: str | None, storage_path: str | None) -> ResourceRecord:
+    resource = ResourceRecord(id=_id(), project_id=project_id, name=name, resource_type=resource_type, mime_type=mime_type,
+                              storage_path=storage_path, content_sha256=_digest(raw), extracted_text=content)
+    session.add(resource)
+    for ordinal, item in enumerate(section_chunks(content), start=1):
+        session.add(ChunkRecord(id=_id(), resource_id=resource.id, project_id=project_id, ordinal=ordinal,
+                                section=item["section"], text=item["text"], page_start=None))
+    return resource
+
+
+def _chunks_for_resource(session, resource_id: str) -> list[ChunkRecord]:
+    return list(session.scalars(select(ChunkRecord).where(ChunkRecord.resource_id == resource_id).order_by(ChunkRecord.ordinal)))
 
 
 @app.get("/health")
@@ -102,127 +103,200 @@ def health() -> dict[str, str]:
 
 
 @app.post("/api/projects", status_code=status.HTTP_201_CREATED)
-def create_project(payload: ProjectInput) -> dict[str, str]:
-    project = Project(id=str(uuid4()), name=payload.name.strip())
-    with store.lock:
-        store.projects[project.id] = project
-    return asdict(project)
+def create_project(payload: ProjectInput) -> dict[str, object]:
+    project = ProjectRecord(id=_id(), name=payload.name.strip())
+    with SessionLocal.begin() as session:
+        session.add(project)
+    return {"id": project.id, "name": project.name, "created_at": project.created_at.isoformat()}
+
+
+@app.get("/api/projects")
+def list_projects() -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        rows = session.scalars(select(ProjectRecord).order_by(ProjectRecord.created_at.desc())).all()
+        return {"projects": [{"id": item.id, "name": item.name, "created_at": item.created_at.isoformat()} for item in rows]}
 
 
 @app.post("/api/projects/{project_id}/resources/text", status_code=status.HTTP_201_CREATED)
-def add_text_resource(project_id: str, payload: TextResourceInput) -> dict[str, str]:
-    project_or_404(project_id)
-    resource = Resource(
-        id=str(uuid4()),
-        project_id=project_id,
-        name=payload.name.strip(),
-        resource_type=payload.resource_type,
-        content=payload.content.strip(),
-    )
-    with store.lock:
-        store.resources[resource.id] = resource
-    return {"id": resource.id, "name": resource.name, "resource_type": resource.resource_type}
+def add_text_resource(project_id: str, payload: TextResourceInput) -> dict[str, object]:
+    raw = payload.content.encode("utf-8")
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        resource = _create_resource(session, project_id=project_id, name=payload.name.strip(), resource_type=payload.resource_type,
+                                    content=payload.content.strip(), raw=raw, mime_type="text/plain", storage_path=None)
+    return _resource_dict(resource)
 
 
 @app.post("/api/projects/{project_id}/resources/upload", status_code=status.HTTP_201_CREATED)
-async def upload_resource(project_id: str, resource_type: str, file: UploadFile = File(...)) -> dict[str, str]:
-    """Persist only allowed text-like knowledge assets within their owning project directory."""
-    project_or_404(project_id)
+async def upload_resource(project_id: str, resource_type: str, file: UploadFile = File(...)) -> dict[str, object]:
     filename = Path(file.filename or "resource.txt").name
-    if Path(filename).suffix.lower() not in {".txt", ".md", ".csv", ".py", ".r"}:
-        raise HTTPException(status_code=415, detail="MVP 仅支持 txt/md/csv/py/r 资源")
-    content = (await file.read()).decode("utf-8", errors="replace")
-    target = storage_root / "projects" / project_id / "resources" / filename
+    if Path(filename).suffix.lower() not in allowed_resource_suffixes:
+        raise HTTPException(status_code=415, detail="不支持的知识资源类型")
+    raw = await file.read()
+    resource_id = _id()
+    target = storage_root / "projects" / project_id / "resources" / f"{resource_id}_{filename}"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    resource = Resource(id=str(uuid4()), project_id=project_id, name=filename, resource_type=resource_type, content=content)
-    with store.lock:
-        store.resources[resource.id] = resource
-    return {"id": resource.id, "name": filename, "resource_type": resource_type, "storage_path": str(target)}
+    target.write_bytes(raw)
+    try:
+        content = extract(target)
+    except Exception as exc:
+        target.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail=f"解析资源失败：{exc}") from exc
+    if not content.strip():
+        target.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail="资源未提取到可检索文本")
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        resource = ResourceRecord(id=resource_id, project_id=project_id, name=filename, resource_type=resource_type, mime_type=file.content_type,
+                                  storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
+        session.add(resource)
+        for ordinal, item in enumerate(section_chunks(content), start=1):
+            session.add(ChunkRecord(id=_id(), resource_id=resource.id, project_id=project_id, ordinal=ordinal,
+                                    section=item["section"], text=item["text"], page_start=None))
+    result = _resource_dict(resource)
+    result["chunk_count"] = len(section_chunks(content))
+    return result
+
+
+@app.get("/api/projects/{project_id}/resources")
+def list_resources(project_id: str) -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id).order_by(ResourceRecord.created_at)).all()
+        return {"resources": [_resource_dict(item) for item in rows]}
+
+
+@app.get("/api/resources/{resource_id}/chunks")
+def list_chunks(resource_id: str) -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        _resource_or_404(session, resource_id)
+        return {"chunks": [_chunk_dict(item) for item in _chunks_for_resource(session, resource_id)]}
 
 
 @app.get("/api/projects/{project_id}/knowledge/search")
 def search_knowledge(project_id: str, q: str = "") -> dict[str, list[dict[str, object]]]:
-    project_or_404(project_id)
-    terms = {term.lower() for term in q.split() if term.strip()}
+    terms = [term.lower() for term in q.split() if term.strip()]
     if not terms:
         raise HTTPException(status_code=422, detail="检索词不能为空")
-    results: list[dict[str, object]] = []
-    for resource in store.resources.values():
-        if resource.project_id != project_id:
-            continue
-        text = resource.content.lower()
-        score = sum(term in text for term in terms)
-        if score:
-            results.append(
-                {
-                    "resource_id": resource.id,
-                    "resource_name": resource.name,
-                    "resource_type": resource.resource_type,
-                    "score": score / len(terms),
-                    "excerpt": resource.content[:500],
-                    "citation": {"section": "MVP text resource", "page": None},
-                }
-            )
-    results.sort(key=lambda item: (item["score"], item["resource_name"]), reverse=True)
-    return {"results": results}
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        chunks = session.scalars(select(ChunkRecord).where(ChunkRecord.project_id == project_id)).all()
+        resources = {row.id: row for row in session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()}
+        results = []
+        for chunk in chunks:
+            score = sum(term in chunk.text.lower() for term in terms) / len(terms)
+            if score:
+                resource = resources[chunk.resource_id]
+                results.append({"resource_id": resource.id, "resource_name": resource.name, "resource_type": resource.resource_type,
+                                "chunk_id": chunk.id, "score": score, "excerpt": chunk.text[:500],
+                                "citation": {"section": chunk.section, "page": chunk.page_start}})
+        results.sort(key=lambda item: (item["score"], item["resource_name"]), reverse=True)
+        return {"results": results}
 
 
 @app.post("/api/resources/{resource_id}/method-profile")
 def build_method_profile(resource_id: str) -> dict[str, object]:
-    """Deterministic MVP extractor; later the Method Agent enriches the same evidence contract."""
-    resource = store.resources.get(resource_id)
-    if resource is None:
-        raise HTTPException(status_code=404, detail="知识资源不存在")
-    keywords = ("regression", "cox", "survival", "imputation", "missing", "mixed", "anova", "logistic")
-    methods = []
-    for sentence in resource.content.replace("\n", " ").split("."):
-        if any(keyword in sentence.lower() for keyword in keywords):
-            methods.append({"label": "statistical_method", "excerpt": sentence.strip() + ".", "citation": {"resource_id": resource.id, "section": "extracted"}})
-    return {"resource_id": resource.id, "methods": methods, "status": "completed"}
+    with SessionLocal.begin() as session:
+        _resource_or_404(session, resource_id)
+        chunks = _chunks_for_resource(session, resource_id)
+        value = method_profile(resource_id, [{**_chunk_dict(chunk), "text": chunk.text, "section": chunk.section} for chunk in chunks])
+        row = session.get(MethodProfileRecord, resource_id)
+        if row is None:
+            session.add(MethodProfileRecord(resource_id=resource_id, status="completed", profile_json=json.dumps(value, ensure_ascii=False)))
+        else:
+            row.status = "completed"
+            row.profile_json = json.dumps(value, ensure_ascii=False)
+    return value
+
+
+@app.get("/api/resources/{resource_id}/method-profile")
+def get_method_profile(resource_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _resource_or_404(session, resource_id)
+        row = session.get(MethodProfileRecord, resource_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="尚未生成统计方法摘要")
+        return json.loads(row.profile_json)
 
 
 @app.post("/api/projects/{project_id}/datasets/csv", status_code=status.HTTP_201_CREATED)
 def inspect_csv_dataset(project_id: str, payload: CsvDatasetInput) -> dict[str, object]:
-    """Return aggregated metadata only; raw patient-level rows never enter the profile."""
-    project_or_404(project_id)
-    reader = csv.DictReader(StringIO(payload.content))
-    if not reader.fieldnames:
-        raise HTTPException(status_code=422, detail="CSV 必须包含表头")
-    rows = list(reader)
-    variables = []
-    for name in reader.fieldnames:
-        missing_n = sum(not (row.get(name) or "").strip() for row in rows)
-        variables.append({"name": name, "missing_n": missing_n, "missing_pct": round(missing_n / len(rows) * 100, 2) if rows else 0})
-    return {"name": payload.name, "profile": {"rows": len(rows), "columns": len(reader.fieldnames), "variables": variables}}
+    raw = payload.content.encode("utf-8")
+    try:
+        profile = csv_profile(payload.content)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    dataset = DatasetRecord(id=_id(), project_id=project_id, name=payload.name.strip(), storage_path="", content_sha256=_digest(raw), profile_json=json.dumps(profile, ensure_ascii=False))
+    target = storage_root / "projects" / project_id / "datasets" / f"{dataset.id}_{Path(dataset.name).name}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(raw)
+    dataset.storage_path = str(target)
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        session.add(dataset)
+    return {"id": dataset.id, "name": dataset.name, "storage_path": dataset.storage_path, "profile": profile}
+
+
+@app.get("/api/projects/{project_id}/datasets")
+def list_datasets(project_id: str) -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id).order_by(DatasetRecord.created_at)).all()
+        return {"datasets": [{"id": item.id, "name": item.name, "storage_path": item.storage_path, "profile": json.loads(item.profile_json)} for item in rows]}
 
 
 @app.post("/api/projects/{project_id}/plans", status_code=status.HTTP_201_CREATED)
-def create_plan(project_id: str, payload: PlanInput) -> dict[str, str]:
-    project_or_404(project_id)
-    plan = Plan(id=str(uuid4()), project_id=project_id, research_question=payload.research_question.strip())
-    with store.lock:
-        store.plans[plan.id] = plan
-    return asdict(plan)
+def create_plan(project_id: str, payload: PlanInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        if payload.dataset_id:
+            dataset = session.get(DatasetRecord, payload.dataset_id)
+            if dataset is None or dataset.project_id != project_id:
+                raise HTTPException(status_code=422, detail="数据集不属于当前项目")
+        plan = PlanRecord(id=_id(), project_id=project_id, research_question=payload.research_question.strip(), dataset_id=payload.dataset_id,
+                          config_json=json.dumps(payload.config, ensure_ascii=False))
+        session.add(plan)
+    return {"id": plan.id, "project_id": plan.project_id, "research_question": plan.research_question, "dataset_id": plan.dataset_id, "status": plan.status, "config": payload.config}
+
+
+@app.get("/api/projects/{project_id}/plans")
+def list_plans(project_id: str) -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(select(PlanRecord).where(PlanRecord.project_id == project_id).order_by(PlanRecord.created_at.desc())).all()
+        return {"plans": [{"id": row.id, "research_question": row.research_question, "dataset_id": row.dataset_id, "status": row.status, "config": json.loads(row.config_json)} for row in rows]}
 
 
 @app.post("/api/plans/{plan_id}/confirm")
-def confirm_plan(plan_id: str) -> dict[str, str]:
-    plan = store.plans.get(plan_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="分析方案不存在")
-    plan.status = "confirmed"
-    return asdict(plan)
+def confirm_plan(plan_id: str) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        plan = session.get(PlanRecord, plan_id)
+        if plan is None:
+            raise HTTPException(status_code=404, detail="分析方案不存在")
+        plan.status = "confirmed"
+        plan.confirmed_at = utc_now()
+        return {"id": plan.id, "project_id": plan.project_id, "research_question": plan.research_question, "dataset_id": plan.dataset_id, "status": plan.status}
 
 
 @app.post("/api/plans/{plan_id}/runs", status_code=status.HTTP_202_ACCEPTED)
-def create_run(plan_id: str) -> dict[str, str]:
-    plan = store.plans.get(plan_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="分析方案不存在")
-    if plan.status != "confirmed":
-        raise HTTPException(status_code=409, detail="只有已确认的方案才可执行")
-    run = Run(id=str(uuid4()), plan_id=plan.id)
-    with store.lock:
-        store.runs[run.id] = run
-    return asdict(run)
+def create_run(plan_id: str) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        plan = session.get(PlanRecord, plan_id)
+        if plan is None:
+            raise HTTPException(status_code=404, detail="分析方案不存在")
+        if plan.status != "confirmed":
+            raise HTTPException(status_code=409, detail="只有已确认的方案才可执行")
+        run = RunRecord(id=_id(), plan_id=plan.id, status="queued", message="等待 Redis Worker 执行")
+        session.add(run)
+    return {"id": run.id, "plan_id": run.plan_id, "status": run.status, "message": run.message}
+
+
+@app.get("/api/runs/{run_id}")
+def get_run(run_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        run = session.get(RunRecord, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="运行记录不存在")
+        return {"id": run.id, "plan_id": run.plan_id, "status": run.status, "message": run.message, "output_path": run.output_path,
+                "artifacts": json.loads(run.artifacts_json), "created_at": run.created_at.isoformat(),
+                "started_at": run.started_at.isoformat() if run.started_at else None, "finished_at": run.finished_at.isoformat() if run.finished_at else None}
