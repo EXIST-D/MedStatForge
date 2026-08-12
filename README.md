@@ -64,3 +64,15 @@ docker compose up -d --force-recreate worker
 ```
 
 `bootstrap-internal-images.sh` 从 Canonical OCI Ubuntu rootfs 和官方 Node 发行包构建项目内部基础镜像；API、Worker、前端构建与 skill 运行均不会调用宿主机 Node、Python、R 或 SuperMew 环境。构建状态和验收记录在 `progress.md` 与 `task_plan.md`。
+
+## RAG 模型配置（可选）
+
+默认工作台可在没有模型凭据的情况下安全运行：上传、清洗、三级分块、项目内检索和 Trace 均可用；Trace 会标示 `hash_fallback` 与 `not_configured`，不会把降级路径伪装成模型结果。
+
+如需启用 DeepSeek 的复杂度规划、证据评分、一次改写与 HITL，请将 `.env.example` 复制为未提交的 `.env`，在其中设置 `OPENAI_API_KEY`、`FAST_MODEL` 和 `GRADE_MODEL`，然后重建 API。密钥不得写入 Compose 文件、源代码或镜像。
+
+本地 `BAAI/bge-m3` 由私有 `embedding` Docker 服务运行；其 Python/PyTorch 环境和模型权重都存于 Docker 命名卷，API 仅经 Compose 内网访问。首次启动会下载模型；服务不可用时 Trace 显示 `hash_fallback` 和原因，而不会伪装为语义向量结果。
+
+### RAG 索引升级
+
+已有项目资源可在部署新镜像后调用 `POST /api/projects/{project_id}/knowledge/reprocess`：原始私有文件不会移动，仅重建派生的 L1/L2/L3 块与完整元数据，并写入版本化 Milvus Hybrid collection。随后可调用 `POST /api/projects/{project_id}/knowledge/reindex` 重建全部 L3 叶节点索引。

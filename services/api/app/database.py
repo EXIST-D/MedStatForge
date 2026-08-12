@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -53,6 +53,12 @@ class ChunkRecord(Base):
     section: Mapped[str] = mapped_column(String(160), nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     page_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    file_type: Mapped[str] = mapped_column(String(50), nullable=False, default="")
+    chunk_level: Mapped[int] = mapped_column(Integer, nullable=False, default=3, index=True)
+    chunk_idx: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    parent_chunk_id: Mapped[str] = mapped_column(String(512), nullable=False, default="", index=True)
+    root_chunk_id: Mapped[str] = mapped_column(String(512), nullable=False, default="", index=True)
 
 
 class MethodProfileRecord(Base):
@@ -105,6 +111,19 @@ class RunRecord(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class RagTraceRecord(Base):
+    __tablename__ = "rag_traces"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="completed")
+    trace_json: Mapped[str] = mapped_column(Text, nullable=False)
+    result_chunk_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
 database_url = os.getenv("DATABASE_URL", "sqlite:////tmp/medstatforge.db")
 engine = create_engine(
     database_url,
@@ -117,3 +136,18 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 
 def init_database() -> None:
     Base.metadata.create_all(engine)
+    # Existing named volumes predate hierarchical RAG fields. Keep the MVP
+    # upgrade idempotent for PostgreSQL and SQLite without resetting projects.
+    columns = {
+        "filename": "VARCHAR(255) NOT NULL DEFAULT ''",
+        "file_type": "VARCHAR(50) NOT NULL DEFAULT ''",
+        "chunk_level": "INTEGER NOT NULL DEFAULT 3",
+        "chunk_idx": "INTEGER NOT NULL DEFAULT 0",
+        "parent_chunk_id": "VARCHAR(512) NOT NULL DEFAULT ''",
+        "root_chunk_id": "VARCHAR(512) NOT NULL DEFAULT ''",
+    }
+    with engine.begin() as connection:
+        existing = {item["name"] for item in connection.dialect.get_columns(connection, "knowledge_chunks")}
+        for name, definition in columns.items():
+            if name not in existing:
+                connection.execute(text(f"ALTER TABLE knowledge_chunks ADD COLUMN {name} {definition}"))

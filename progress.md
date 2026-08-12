@@ -46,3 +46,9 @@
 - 用户授权进行 SuperMew 等级的通用 RAG 升级：LangChain 解析/清洗/三级分块、BGE-M3、Milvus 原生稀疏检索与混合召回、Auto-merging、Rerank、模型驱动的纠错 RAG、HITL、Trace。
 - 已完成两边实际代码审计：MedStatForge 当前为固定 1200 字符块、128 维哈希向量、Python BM25 与规则 MethodProfile；SuperMew 已实现上述完整通用策略。将以独立适配层迁移，避免直接耦合 SuperMew 的用户/会话模型。
 - 已启用文件化计划、TDD 和 Docker 隔离规范。用户提供的 DeepSeek 凭据将仅在需要真实模型验收时通过运行时环境变量注入，绝不持久化。
+- 已完成通用 RAG 代码升级：PDF/DOCX/XLSX/HTML 的 LangChain Loader 优先解析与后备解析、Unicode NFC/控制字符/零宽/BOM/PUA/孤立 surrogate 清洗、L1(2400/400)→L2(1200/200)→L3(800/100) 递归块，以及文件/类型/页码/层级/父根/索引元数据。
+- 已完成版本化 Milvus collection：1024 维向量、中文 analyzer、服务端 BM25 sparse 向量、Dense+Sparse 原生 Hybrid Search、RRF、L3 召回候选池 30、两级 Auto-merging、可选 HTTP Rerank 及显式降级 Trace；真实 Milvus 插入后 Hybrid Search 已返回带页码的命中。
+- 已实现 `knowledge/reprocess` 与 `knowledge/reindex`：前者保留用户原始私有文件、仅重建派生分层块；后者只索引 L3。容器内 API 回归扩展至 22 项全部通过。
+- 已实现 FAST_MODEL/GRADE_MODEL 的复杂度判断、2–4 子问题并行召回、一次 Step-back/HyDE 改写、结构化证据评分和 HITL 恢复。使用用户提供的凭据做了一次临时容器调用，DeepSeek Flash 返回 JSON 成功；凭据未写入磁盘、日志或 Git。
+- 前端右侧知识检索面板已显示 RAG Trace（召回、层级合并、rerank、模型、置信度、耗时）与澄清/范围选择后的恢复输入。
+- 新增独立 `embedding` Docker 服务，设计为专有 bge-m3/PyTorch 镜像与 Docker named cache。两种构建路径均在外部依赖下载阶段 64 秒无输出超时；未将该服务假报为运行成功。API 在此期间安全以哈希向量回退，Trace 显式记录该状态。

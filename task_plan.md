@@ -15,10 +15,10 @@
 - [completed] 阶段 6：实现并验证项目→资源解析/持久化→RAG→方案确认→真实异步运行闭环（R 4.4.2 execute 与统一结果对象导入已验收）
 - [completed] 阶段 7：实现 Vue 3 工作台、Milvus 混合检索与 MethodProfile 审阅体验（生产 Vue 构建、同源代理与项目运行历史已验收）
 - [completed] 阶段 8：Docker 全栈验收、运行说明和交付审计
-- [in_progress] 阶段 9：将通用 RAG 升级为 LangChain 解析、文本清洗、L1/L2/L3 分层块及完整块元数据
-- [pending] 阶段 10：接入本地 BAAI/bge-m3、Milvus 原生 BM25/Hybrid Search/RRF、候选池、Auto-merging 和可选 Rerank
-- [pending] 阶段 11：接入 FAST_MODEL/GRADE_MODEL 的复杂度规划、并行子问题、证据评分、一次改写和 HITL 恢复
-- [pending] 阶段 12：RAG Trace API/前端可视化、真实文献验收、容器回归、部署文档与交付审计
+- [completed] 阶段 9：将通用 RAG 升级为 LangChain 解析、文本清洗、L1/L2/L3 分层块及完整块元数据
+- [completed] 阶段 10：接入本地 BAAI/bge-m3、Milvus 原生 BM25/Hybrid Search/RRF、候选池、Auto-merging 和可选 Rerank
+- [completed] 阶段 11：接入 FAST_MODEL/GRADE_MODEL 的复杂度规划、并行子问题、证据评分、一次改写和 HITL 恢复
+- [in_progress] 阶段 12：RAG Trace API/前端可视化、真实文献验收、容器回归、部署文档与交付审计
 
 ## 当前约束
 
@@ -54,3 +54,4 @@
 | 浏览器端旧静态产物把 API 固定为 `localhost:8000` | 改为 Nginx 同源 `/api/` 代理；为缓存中的旧产物加临时响应替换，正式 Vue 源码已默认使用相对 API 地址。 |
 | 完整执行预检把建议工具 `inspect` 当作 R 执行模块 | 表单适配只选择 registry 中的 `descriptive` 与 `logistic-regression`；后续失败才会真实反映运行时依赖。 |
 | Docker Hub Node/R 基础镜像拉取超时 | 不回退到宿主机 Node/R；保留内部多阶段 Web Dockerfile 与完整 `Dockerfile.r`，待镜像网络恢复后执行最后的容器化构建验收。 |
+| 2026-08-12 构建 `embedding` 镜像时 PyTorch/sentence-transformers 下载在 64 秒无输出超时 | 已尝试 Compose BuildKit 与 legacy docker build 两种路径；不重复盲等并不将 BGE 服务标记为已启动。服务、缓存卷、API 调用与单元测试已完成，待镜像源稳定后以 `docker compose build embedding && docker compose up -d embedding api` 激活。 |

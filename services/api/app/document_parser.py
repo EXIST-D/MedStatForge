@@ -160,22 +160,36 @@ def section_chunks(text: str, size: int | None = None, *, filename: str = "", fi
     clean = sanitize_text(text).strip()
     if not clean:
         return []
-    section = _section_for(clean, "unclassified")
-    base = {"filename": filename, "file_type": file_type, "page_number": page_number, "section": section}
+    sections: list[tuple[str, str]] = []
+    active = "unclassified"; lines: list[str] = []
+    for line in clean.splitlines():
+        candidate = line.strip()
+        if _SECTION.match(candidate):
+            if lines and "\n".join(lines).strip(): sections.append((active, "\n".join(lines)))
+            active = candidate.lstrip("#").strip(); lines = []
+        else: lines.append(line)
+    if lines and "\n".join(lines).strip(): sections.append((active, "\n".join(lines)))
+    if not sections: sections = [(_section_for(clean, "unclassified"), clean)]
+    roots: list[dict[str, Any]] = []
+    for section, section_text in sections:
+        base = {"filename": filename, "file_type": file_type, "page_number": page_number, "section": section}
+        roots.extend(_split(section_text, level=1, metadata=base))
     output: list[dict[str, Any]] = []
-    chunk_idx = 0
-    for root_index, root in enumerate(_split(clean, level=1, metadata=base)):
+    branches: list[tuple[dict[str, Any], str]] = []
+    # Persist every L1 in document order first so section browsing remains
+    # intuitive; then emit its descendants while keeping explicit lineage.
+    for root_index, root in enumerate(roots):
         root_id = f"{filename or 'inline'}::p{page_number or 0}::l1::{root_index}"
-        root_payload = {**base, "text": root["text"], "chunk_level": 1, "chunk_idx": chunk_idx, "parent_chunk_id": "", "root_chunk_id": root_id, "source_chunk_id": root_id}
-        output.append(root_payload); chunk_idx += 1
+        output.append({**root, "chunk_level": 1, "chunk_idx": len(output), "parent_chunk_id": "", "root_chunk_id": root_id, "source_chunk_id": root_id})
+        branches.append((root, root_id))
+    for root, root_id in branches:
+        base = {key: root[key] for key in ("filename", "file_type", "page_number", "section")}
         for middle_index, middle in enumerate(_split(root["text"], level=2, metadata=base)):
             middle_id = f"{root_id}::l2::{middle_index}"
-            middle_payload = {**base, "text": middle["text"], "chunk_level": 2, "chunk_idx": chunk_idx, "parent_chunk_id": root_id, "root_chunk_id": root_id, "source_chunk_id": middle_id}
-            output.append(middle_payload); chunk_idx += 1
+            output.append({**base, "text": middle["text"], "chunk_level": 2, "chunk_idx": len(output), "parent_chunk_id": root_id, "root_chunk_id": root_id, "source_chunk_id": middle_id})
             for leaf_index, leaf in enumerate(_split(middle["text"], level=3, metadata=base)):
                 leaf_id = f"{middle_id}::l3::{leaf_index}"
-                output.append({**base, "text": leaf["text"], "chunk_level": 3, "chunk_idx": chunk_idx, "parent_chunk_id": middle_id, "root_chunk_id": root_id, "source_chunk_id": leaf_id})
-                chunk_idx += 1
+                output.append({**base, "text": leaf["text"], "chunk_level": 3, "chunk_idx": len(output), "parent_chunk_id": middle_id, "root_chunk_id": root_id, "source_chunk_id": leaf_id})
     return output
 
 
