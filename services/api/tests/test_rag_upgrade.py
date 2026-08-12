@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.document_parser import sanitize_text, section_chunks
 from app.rag_types import ChunkPayload
+from app.rag_retrieval import retrieve
 from app.main import app
 from app.rag_types import ChunkPayload
 
@@ -95,3 +96,15 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["resources_reprocessed"], 1)
         self.assertTrue(any(chunk["chunk_level"] == 1 for chunk in chunks))
+
+    def test_lexical_fallback_handles_chinese_query_and_keeps_leaf_metadata(self) -> None:
+        chunks = [{
+            "id": "leaf-1", "project_id": "project", "resource_id": "resource", "text": "方法：使用 Logistic regression，并对年龄和性别进行调整。",
+            "section": "Methods", "page_number": 3, "filename": "paper.pdf", "file_type": "PDF", "chunk_level": 3,
+            "chunk_idx": 0, "parent_chunk_id": "parent", "root_chunk_id": "root",
+        }]
+
+        results, trace = retrieve("project", "年龄调整的回归方法", chunks, top_k=1)
+
+        self.assertEqual(trace["retrieval_mode"], "lexical_fallback")
+        self.assertEqual(results[0]["page_number"], 3)
