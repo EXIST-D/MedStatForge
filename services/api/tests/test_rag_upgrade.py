@@ -1,6 +1,10 @@
 import unittest
 
+from fastapi.testclient import TestClient
+
 from app.document_parser import sanitize_text, section_chunks
+from app.rag_types import ChunkPayload
+from app.main import app
 from app.rag_types import ChunkPayload
 
 
@@ -30,3 +34,64 @@ class RagUpgradeTests(unittest.TestCase):
 
         self.assertEqual(item.parent_chunk_id, "parent")
         self.assertEqual(item.root_chunk_id, "root")
+
+    def test_uploaded_resource_persists_hierarchy_and_page_metadata(self) -> None:
+        client = TestClient(app)
+        project = client.post("/api/projects", json={"name": "Hierarchy persistence"}).json()
+        resource = client.post(
+            f"/api/projects/{project['id']}/resources/text",
+            json={
+                "name": "methods.md",
+                "resource_type": "paper",
+                "content": "Methods\n" + ("A logistic regression model adjusted for age and sex. " * 100),
+            },
+        ).json()
+
+        chunks = client.get(f"/api/resources/{resource['id']}/chunks").json()["chunks"]
+        leaf = next(item for item in chunks if item["chunk_level"] == 3)
+
+        self.assertTrue(any(item["chunk_level"] == 1 for item in chunks))
+        self.assertTrue(any(item["chunk_level"] == 2 for item in chunks))
+        self.assertTrue(leaf["parent_chunk_id"])
+        self.assertTrue(leaf["root_chunk_id"])
+        self.assertEqual(leaf["filename"], "methods.md")
+
+    def test_rag_query_returns_a_complete_trace_and_project_scoped_sources(self) -> None:
+        client = TestClient(app)
+        first = client.post("/api/projects", json={"name": "Project A"}).json()
+        second = client.post("/api/projects", json={"name": "Project B"}).json()
+        client.post(f"/api/projects/{first['id']}/resources/text", json={"name": "a.md", "resource_type": "paper", "content": "Methods\nLogistic regression adjusted for age."})
+        client.post(f"/api/projects/{second['id']}/resources/text", json={"name": "b.md", "resource_type": "paper", "content": "Methods\nCox regression estimated hazard ratios."})
+
+        response = client.post(f"/api/projects/{first['id']}/rag/query", json={"question": "Which regression adjusted for age?"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["trace_id"])
+        self.assertIn("retrieval_mode", response.json()["trace"])
+        self.assertIn("embedding_mode", response.json()["trace"]["retrievals"][0])
+        self.assertTrue(all(item["resource_name"] == "a.md" for item in response.json()["results"]))
+
+    def test_project_reindex_is_safe_when_native_milvus_is_disabled(self) -> None:
+        client = TestClient(app)
+        project = client.post("/api/projects", json={"name": "Reindex"}).json()
+        client.post(f"/api/projects/{project['id']}/resources/text", json={"name": "r.md", "resource_type": "paper", "content": "Methods\nRegression."})
+
+        response = client.post(f"/api/projects/{project['id']}/knowledge/reindex")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertGreater(response.json()["leaf_chunks_indexed"], 0)
+
+    def test_project_reprocess_rebuilds_existing_resource_hierarchy(self) -> None:
+        client = TestClient(app)
+        project = client.post("/api/projects", json={"name": "Reprocess"}).json()
+        resource = client.post(
+            f"/api/projects/{project['id']}/resources/text",
+            json={"name": "legacy.md", "resource_type": "paper", "content": "Methods\n" + ("Cox regression adjusted for age. " * 100)},
+        ).json()
+
+        response = client.post(f"/api/projects/{project['id']}/knowledge/reprocess")
+        chunks = client.get(f"/api/resources/{resource['id']}/chunks").json()["chunks"]
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["resources_reprocessed"], 1)
+        self.assertTrue(any(chunk["chunk_level"] == 1 for chunk in chunks))
