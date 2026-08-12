@@ -46,7 +46,7 @@ def main() -> None:
         max_workers=1,
     ))
     _download_main_weight(model_dir)
-    os.execvp("uvicorn", ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080"])
+    os.execvp("uvicorn", ["uvicorn", "embedding_server:app", "--host", "0.0.0.0", "--port", "8080"])
 
 
 if __name__ == "__main__":
