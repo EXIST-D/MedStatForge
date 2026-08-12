@@ -168,3 +168,10 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertIn("mirrors.aliyun.com", dockerfile)
         self.assertIn("hf-mirror.com", dockerfile)
         self.assertNotIn("download.pytorch.org", requirements)
+
+    def test_embedding_service_prefers_modelscope_snapshot_cache(self) -> None:
+        app_source = Path("/repo/services/embedding/app.py").read_text(encoding="utf-8")
+        requirements = Path("/repo/services/embedding/requirements.txt").read_text(encoding="utf-8")
+
+        self.assertIn("snapshot_download", app_source)
+        self.assertIn("modelscope", requirements)
