@@ -1,33 +1,15 @@
-"""Project-scoped dense retrieval in Milvus with lexical BM25 fusion.
-
-The deterministic embedding keeps the local MVP self-contained.  Replace
-`embedding` with a versioned medical embedding provider without changing the
-metadata or retrieval contract.
-"""
+"""Project-scoped Milvus native dense+sparse Hybrid Search collection."""
 
 from __future__ import annotations
 
 import hashlib
-import math
 import os
-import re
 from typing import Any
 
-DIMENSION = 128
-COLLECTION = "medstatforge_chunks"
+from app.rag_embedding import DIMENSION, embed
 
-
-def tokens(text: str) -> list[str]:
-    return re.findall(r"[\w\u4e00-\u9fff]+", text.lower())
-
-
-def embedding(text: str) -> list[float]:
-    values = [0.0] * DIMENSION
-    for token in tokens(text):
-        slot = int(hashlib.sha256(token.encode("utf-8")).hexdigest(), 16) % DIMENSION
-        values[slot] += 1.0
-    norm = math.sqrt(sum(value * value for value in values)) or 1.0
-    return [value / norm for value in values]
+# v2 avoids silently querying the legacy 128-dimension/hash-only collection.
+COLLECTION = os.getenv("MILVUS_COLLECTION", "medstatforge_chunks_v2")
 
 
 def _client():
@@ -50,29 +32,49 @@ def milvus_id(chunk_id: str) -> int:
 def index_chunks(chunks: list[dict[str, object]]) -> None:
     if not chunks:
         return
+    from pymilvus import DataType, Function, FunctionType
     client = _client()
     if not client.has_collection(COLLECTION):
-        client.create_collection(collection_name=COLLECTION, dimension=DIMENSION, metric_type="COSINE", auto_id=False, enable_dynamic_field=True)
-    data = [{"id": milvus_id(str(item["id"])), "chunk_id": str(item["id"]), "vector": embedding(str(item["text"])), "project_id": item["project_id"], "resource_id": item["resource_id"],
-             "section": item["section"], "text": item["text"]} for item in chunks]
+        schema = client.create_schema(auto_id=False, enable_dynamic_field=True)
+        schema.add_field("id", DataType.INT64, is_primary=True)
+        schema.add_field("dense_embedding", DataType.FLOAT_VECTOR, dim=DIMENSION)
+        schema.add_field("sparse_embedding", DataType.SPARSE_FLOAT_VECTOR)
+        schema.add_field("text", DataType.VARCHAR, max_length=65535, enable_analyzer=True, analyzer_params={"type": "chinese"}, enable_match=True)
+        schema.add_field("project_id", DataType.VARCHAR, max_length=64)
+        schema.add_field("resource_id", DataType.VARCHAR, max_length=64)
+        schema.add_field("chunk_id", DataType.VARCHAR, max_length=64)
+        schema.add_field("parent_chunk_id", DataType.VARCHAR, max_length=512)
+        schema.add_field("root_chunk_id", DataType.VARCHAR, max_length=512)
+        schema.add_field("chunk_level", DataType.INT64)
+        schema.add_field("chunk_idx", DataType.INT64)
+        schema.add_field("section", DataType.VARCHAR, max_length=160)
+        schema.add_field("page_number", DataType.INT64)
+        schema.add_field("filename", DataType.VARCHAR, max_length=255)
+        schema.add_field("file_type", DataType.VARCHAR, max_length=50)
+        schema.add_function(Function(name="text_bm25", function_type=FunctionType.BM25, input_field_names=["text"], output_field_names=["sparse_embedding"]))
+        indexes = client.prepare_index_params(); indexes.add_index(field_name="dense_embedding", index_type="HNSW", metric_type="IP", params={"M": 16, "efConstruction": 256}); indexes.add_index(field_name="sparse_embedding", index_type="SPARSE_INVERTED_INDEX", metric_type="BM25", params={"drop_ratio_build": 0.2})
+        client.create_collection(collection_name=COLLECTION, schema=schema, index_params=indexes)
+    vectors, _ = embed([str(item["text"]) for item in chunks])
+    data = [{"id": milvus_id(str(item["id"])), "chunk_id": str(item["id"]), "dense_embedding": vector, "project_id": str(item["project_id"]), "resource_id": str(item["resource_id"]), "section": str(item.get("section", "unclassified")), "page_number": int(item.get("page_number") or 0), "text": str(item["text"]), "parent_chunk_id": str(item.get("parent_chunk_id", "")), "root_chunk_id": str(item.get("root_chunk_id", "")), "chunk_level": int(item.get("chunk_level", 3)), "chunk_idx": int(item.get("chunk_idx", 0)), "filename": str(item.get("filename", "")), "file_type": str(item.get("file_type", ""))} for item, vector in zip(chunks, vectors)]
     client.upsert(collection_name=COLLECTION, data=data)
+
+def native_hybrid_search(project_id: str, query: str, dense_embedding: list[float], limit: int = 30) -> list[dict[str, object]]:
+    """Native Milvus sparse BM25 + dense HNSW fusion with RRF, leaf-only."""
+    from pymilvus import AnnSearchRequest, RRFRanker
+    client = _client()
+    expr = f'project_id == "{project_id}" and chunk_level == 3'
+    fields = ["chunk_id", "resource_id", "section", "page_number", "text", "parent_chunk_id", "root_chunk_id", "chunk_level", "chunk_idx", "filename", "file_type"]
+    dense = AnnSearchRequest(data=[dense_embedding], anns_field="dense_embedding", param={"metric_type": "IP", "params": {"ef": 64}}, limit=limit, expr=expr)
+    sparse = AnnSearchRequest(data=[query], anns_field="sparse_embedding", param={"metric_type": "BM25", "params": {"drop_ratio_search": 0.2}}, limit=limit, expr=expr)
+    results = client.hybrid_search(collection_name=COLLECTION, reqs=[dense, sparse], ranker=RRFRanker(k=60), limit=limit, output_fields=fields)[0]
+    output: list[dict[str, object]] = []
+    for hit in results:
+        entity = hit.get("entity", hit)
+        output.append({"id": str(entity.get("chunk_id")), "resource_id": str(entity.get("resource_id")), "project_id": project_id, "section": entity.get("section", "unclassified"), "text": entity.get("text", ""), "page_number": entity.get("page_number") or None, "parent_chunk_id": entity.get("parent_chunk_id", ""), "root_chunk_id": entity.get("root_chunk_id", ""), "chunk_level": entity.get("chunk_level", 3), "chunk_idx": entity.get("chunk_idx", 0), "filename": entity.get("filename", ""), "file_type": entity.get("file_type", ""), "score": float(hit.get("distance", 0))})
+    return output
 
 
 def hybrid_search(project_id: str, query: str, chunks: list[dict[str, object]], limit: int = 12) -> list[dict[str, object]]:
-    """Fuse Milvus dense and project-local BM25 ranks with reciprocal rank fusion."""
-    client = _client()
-    dense = client.search(collection_name=COLLECTION, data=[embedding(query)], limit=limit, output_fields=["chunk_id", "resource_id", "section", "text"], filter=f'project_id == "{project_id}"')[0]
-    from rank_bm25 import BM25Okapi
-    lexical = BM25Okapi([tokens(str(item["text"])) for item in chunks]).get_scores(tokens(query)) if chunks else []
-    fused: dict[str, float] = {}
-    for rank, hit in enumerate(dense, start=1):
-        entity = hit.get("entity", hit)
-        key = str(entity.get("chunk_id", hit.get("chunk_id", "")))
-        if key:
-            fused[key] = fused.get(key, 0.0) + 1 / (60 + rank)
-    for rank, index in enumerate(sorted(range(len(chunks)), key=lambda item: lexical[item], reverse=True), start=1):
-        if lexical[index] > 0:
-            key = str(chunks[index]["id"])
-            fused[key] = fused.get(key, 0.0) + 1 / (60 + rank)
-    source = {str(item["id"]): item for item in chunks}
-    return [{**source[key], "score": score} for key, score in sorted(fused.items(), key=lambda item: item[1], reverse=True)[:limit] if key in source]
+    """Compatibility facade retained for older callers."""
+    vector, _ = embed([query])
+    return native_hybrid_search(project_id, query, vector[0], limit=limit)

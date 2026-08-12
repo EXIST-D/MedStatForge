@@ -6,6 +6,24 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
     environment:
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.deepseek.com}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      FAST_MODEL: ${FAST_MODEL:-}
+      GRADE_MODEL: ${GRADE_MODEL:-}
+      EMBEDDING_ENABLED: ${EMBEDDING_ENABLED:-true}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
+      DENSE_EMBEDDING_DIM: ${DENSE_EMBEDDING_DIM:-1024}
+      EMBEDDING_SERVICE_URL: ${EMBEDDING_SERVICE_URL:-http://embedding:8080}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
+      RERANK_BINDING_HOST: ${RERANK_BINDING_HOST:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+      RERANK_MODEL: ${RERANK_MODEL:-}
+      RERANK_TIMEOUT_SECONDS: ${RERANK_TIMEOUT_SECONDS:-5}
+      RERANK_MIN_SCORE: ${RERANK_MIN_SCORE:-0.0}
+      RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-8}
+      RETRIEVAL_CANDIDATE_K: ${RETRIEVAL_CANDIDATE_K:-30}
+      AUTO_MERGE_THRESHOLD: ${AUTO_MERGE_THRESHOLD:-2}
       DATABASE_URL: postgresql+psycopg://medstatforge:medstatforge@postgres:5432/medstatforge
       REDIS_URL: redis://redis:6379/0
       MILVUS_ENABLED: "true"
@@ -21,6 +39,25 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      embedding:
+        condition: service_started
+
+  embedding:
+    build:
+      context: .
+      dockerfile: services/embedding/Dockerfile
+    environment:
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
+      DENSE_EMBEDDING_DIM: ${DENSE_EMBEDDING_DIM:-1024}
+      HF_HOME: /models/huggingface
+    volumes:
+      - embedding_model_cache:/models/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
 
   worker:
     build:
@@ -124,3 +161,4 @@ volumes:
   etcd_data:
   minio_data:
   milvus_data:
+  embedding_model_cache:
