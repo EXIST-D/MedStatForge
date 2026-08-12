@@ -1,15 +1,15 @@
 # This image contains its own Python, PyTorch runtime and model cache. It never
 # mounts or imports a host Python/venv/model directory.
-FROM python:3.12.10-slim-bookworm
+FROM medstatforge-api:latest
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple \
     HF_HOME=/models/huggingface \
     TRANSFORMERS_CACHE=/models/huggingface
 
 WORKDIR /app
+USER root
 RUN groupadd --gid 10002 embedding && useradd --uid 10002 --gid 10002 --create-home embedding \
     && mkdir -p /models/huggingface && chown -R embedding:embedding /models
 COPY services/embedding/requirements.txt ./requirements.txt
