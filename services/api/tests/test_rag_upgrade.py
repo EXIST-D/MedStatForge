@@ -136,3 +136,14 @@ class RagUpgradeTests(unittest.TestCase):
 
         self.assertEqual([item["id"] for item in merged], ["root"])
         self.assertEqual(trace["auto_merge_steps"], 2)
+
+    def test_missing_evidence_enters_hitl_and_can_resume_directional_retrieval(self) -> None:
+        client = TestClient(app)
+        project = client.post("/api/projects", json={"name": "Evidence clarification"}).json()
+
+        query = client.post(f"/api/projects/{project['id']}/rag/query", json={"question": "请复现没有上传的随机对照试验方法"})
+        resumed = client.post(f"/api/projects/{project['id']}/rag/traces/{query.json()['trace_id']}/resume", json={"answer": "请只检索统计学方法章节"})
+
+        self.assertEqual(query.status_code, 200)
+        self.assertEqual(query.json()["trace"]["retrieval_status"], "clarify")
+        self.assertEqual(resumed.status_code, 200)
