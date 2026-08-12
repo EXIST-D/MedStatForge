@@ -15,6 +15,10 @@
 - [completed] 阶段 6：实现并验证项目→资源解析/持久化→RAG→方案确认→真实异步运行闭环（R 4.4.2 execute 与统一结果对象导入已验收）
 - [completed] 阶段 7：实现 Vue 3 工作台、Milvus 混合检索与 MethodProfile 审阅体验（生产 Vue 构建、同源代理与项目运行历史已验收）
 - [completed] 阶段 8：Docker 全栈验收、运行说明和交付审计
+- [in_progress] 阶段 9：将通用 RAG 升级为 LangChain 解析、文本清洗、L1/L2/L3 分层块及完整块元数据
+- [pending] 阶段 10：接入本地 BAAI/bge-m3、Milvus 原生 BM25/Hybrid Search/RRF、候选池、Auto-merging 和可选 Rerank
+- [pending] 阶段 11：接入 FAST_MODEL/GRADE_MODEL 的复杂度规划、并行子问题、证据评分、一次改写和 HITL 恢复
+- [pending] 阶段 12：RAG Trace API/前端可视化、真实文献验收、容器回归、部署文档与交付审计
 
 ## 当前约束
 
@@ -26,6 +30,8 @@
 - 首版使用确定性嵌入与项目内 BM25/RRF；当前 Milvus 与 R 4.4.2 已完成真实容器内验证，未来可替换嵌入模型/LLM 而不改变安全确认边界。
 - 2026-08-11 起，目标升级为：在 Docker 中落地 PostgreSQL 持久化、Redis Worker、真实医学 skill 调用适配、Milvus 混合检索和 Vue 3 前端；仅在运行产物已实际导入时才标注分析完成。
 - 开发/运行时隔离：除 Docker Desktop 外，容器不能使用宿主机 Python、R、Node、skill 或 R library；医学 skill 固定为仓库内快照，R/Node 运行时必须来自镜像层。
+- 2026-08-12 起，用户授权将 SuperMew 的通用 RAG 策略适配到 MedStatForge；复用思想与可迁移代码，但维持项目级私有隔离、医学统计执行确认门和独立代码命名。
+- 外部模型凭据只能从运行时环境变量读取；严禁写入源码、镜像层、Docker Compose、Git、文档、日志或测试断言。
 
 ## 错误记录
 

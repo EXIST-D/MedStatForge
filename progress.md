@@ -40,3 +40,9 @@
 - 默认 Compose Worker 已切换为完整 `Dockerfile.r`。新增 `scripts/bootstrap-internal-images.sh`：首次构建项目内部 Canonical Ubuntu 与 Node 基础镜像，已存在则复用；业务运行不调用 WSL/宿主机的 Node、Python、R、skill 或 R library。
 - API 增加项目级运行历史端点；容器内 API 回归升级到 11 tests OK。Vue 工作台重开项目时会读取持久化的运行、已导入结果和产物数量，成功执行不再把 skill 原始日志作为主提示。
 - Docker 构建器在一次“强制刷新基础镜像”后对重复 Worker 构建出现无输出等待；已停止仅由本次命令产生的孤立 BuildKit 进程，现有已验证运行栈未受影响。Bootstrap 脚本已改为复用存在的内部镜像，避免日常开发触发该网络等待。
+
+## 2026-08-12
+
+- 用户授权进行 SuperMew 等级的通用 RAG 升级：LangChain 解析/清洗/三级分块、BGE-M3、Milvus 原生稀疏检索与混合召回、Auto-merging、Rerank、模型驱动的纠错 RAG、HITL、Trace。
+- 已完成两边实际代码审计：MedStatForge 当前为固定 1200 字符块、128 维哈希向量、Python BM25 与规则 MethodProfile；SuperMew 已实现上述完整通用策略。将以独立适配层迁移，避免直接耦合 SuperMew 的用户/会话模型。
+- 已启用文件化计划、TDD 和 Docker 隔离规范。用户提供的 DeepSeek 凭据将仅在需要真实模型验收时通过运行时环境变量注入，绝不持久化。

@@ -33,3 +33,9 @@
 - 资源路径保持项目级私有隔离：PDF 真实论文被解析为 57 个章节块，DOCX 与 XLSX 分别生成 2 与 1 个块；MethodProfile 从块级证据生成，Milvus 稠密向量与 BM25 经 RRF 融合后返回带章节引用的 `hybrid` 检索结果。
 - 医学统计内核以仓库快照复制到 Worker 的 `/opt/medical-skill`。真实 90 行模拟队列经 `inspect → recommend → 人工表单审阅 → confirm → execute` 完成；R 4.4.2 生成 55 个审计产物，统一结果对象导入描述性统计和 Logistic 回归结果。
 - 运行时边界不是“本机有 R 就可运行”：Worker、API 和 Vue 构建均使用 Docker 镜像内的解释器。项目内部 Ubuntu/Node 基础镜像通过 `scripts/bootstrap-internal-images.sh` 初始化并复用，宿主机只需要 Docker Desktop/WSL 的容器引擎。
+
+## 通用 RAG 升级基线（2026-08-12）
+
+- SuperMew 已落地的可迁移能力：`DocumentLoader` 的 LangChain Loader 与 Unicode 清洗；L1/L2/L3 递归块和父子关系；BGE-M3 1024 维归一化向量；Milvus 服务器端 BM25 sparse vector、Hybrid Search、RRF；Auto-merging；可选 HTTP rerank；LangGraph 的复杂度规划、并行子问题、证据评分、一次 Step-back/HyDE 改写、HITL 恢复和 Trace。
+- MedStatForge 的迁移原则：所有 Milvus filter 必须带 `project_id`；所有块仍关联 private resource；统计执行的 confirm gate 不允许由 RAG 路由绕过；模型和 rerank 失败必须显式 trace 降级而不能伪造结果。
+- 当前 MedStatForge 数据库没有版本迁移框架。升级将采用一次性、幂等的 `init_database` schema 补列逻辑，以兼容已有 PostgreSQL named volume 与 SQLite 测试库；后续再引入 Alembic。
