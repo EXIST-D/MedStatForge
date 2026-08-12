@@ -54,3 +54,9 @@
 - 新增独立 `embedding` Docker 服务，设计为专有 bge-m3/PyTorch 镜像与 Docker named cache。两种构建路径均在外部依赖下载阶段 64 秒无输出超时；未将该服务假报为运行成功。API 在此期间安全以哈希向量回退，Trace 显式记录该状态。
 
 - 最终验收：Vue 工作台镜像重新构建并重启成功；独立容器 API 全量回归为 23 tests OK；真实 Milvus native Hybrid 检索验证已在 Compose 私有网络完成，返回 2 个命中并保留页码。当前 Git 工作区干净。
+
+## 2026-08-12：独立 Embedding 激活
+
+- 诊断确认：Docker 容器访问清华 PyPI 会 TLS EOF，但阿里云 PyPI 可在容器内读取 `torch` 索引并下载 ModelScope；因此构建源从清华改为阿里云，移除了官方 `download.pytorch.org` 依赖。
+- 已实际构建隔离依赖层并验证 `torch 2.5.1+cpu`、`sentence-transformers 3.4.1`。当前正式 `medstatforge-embedding:latest` 仅由 Docker 镜像层与命名卷组成，没有宿主机解释器、包或模型挂载。
+- 模型提供方改为 ModelScope `BAAI/bge-m3@master`；服务仅预热 SentenceTransformers 所需 10 个文件，跳过 ONNX/图片资产。正式 embedding 服务已启动并向 `medstatforge_embedding_model_cache` 写入可续传权重；截至本条记录，正在下载 2.27GB 的 `pytorch_model.bin`，健康检查按设计保持 starting，完成后会自动启动 HTTP API。

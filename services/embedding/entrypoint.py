@@ -22,7 +22,9 @@ def main() -> None:
             "tokenizer_config.json", "special_tokens_map.json", "sentencepiece.bpe.model",
             "1_Pooling/config.json", "*.txt",
         ],
-        max_workers=2,
+        # ModelScope's public endpoint is more reliable on a single connection
+        # in WSL/Docker networks; retries can resume its ``.incomplete`` file.
+        max_workers=1,
     )
     os.execvp("uvicorn", ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080"])
 
