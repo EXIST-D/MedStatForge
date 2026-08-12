@@ -182,3 +182,4 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertIn("allow_patterns", entrypoint)
         self.assertIn("pytorch_model.bin", entrypoint)
         self.assertNotIn('"onnx/*"', entrypoint)
+        self.assertIn("hf-mirror.com", entrypoint)
