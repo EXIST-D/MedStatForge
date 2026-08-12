@@ -27,7 +27,7 @@ def model() -> SentenceTransformer:
         # ModelScope is preferred in the local-China deployment profile. Its
         # snapshot lives on the Docker-owned named volume and is reused after
         # the first successful pull.
-        model_path = snapshot_download(MODEL, cache_dir=str(MODEL_CACHE.parent))
+        model_path = snapshot_download(MODEL, cache_dir=str(MODEL_CACHE.parent), local_files_only=True)
     else:
         model_path = MODEL
     return SentenceTransformer(model_path, device=os.getenv("EMBEDDING_DEVICE", "cpu"))

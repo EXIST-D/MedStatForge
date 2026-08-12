@@ -21,6 +21,7 @@ RUN groupadd --gid 10002 embedding && useradd --uid 10002 --gid 10002 --create-h
 COPY services/embedding/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir --prefer-binary -r requirements.txt
 COPY --chown=embedding:embedding services/embedding/app.py ./app.py
+COPY --chown=embedding:embedding services/embedding/entrypoint.py ./entrypoint.py
 USER embedding
 EXPOSE 8080
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["python", "entrypoint.py"]
