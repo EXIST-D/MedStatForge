@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import Mock, patch
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -159,3 +160,11 @@ class RagUpgradeTests(unittest.TestCase):
 
         client.flush.assert_called_once_with(collection_name=unittest.mock.ANY)
         client.load_collection.assert_called_once_with(collection_name=unittest.mock.ANY)
+
+    def test_embedding_image_uses_domestic_package_and_model_mirrors(self) -> None:
+        dockerfile = Path("/repo/services/embedding/Dockerfile").read_text(encoding="utf-8")
+        requirements = Path("/repo/services/embedding/requirements.txt").read_text(encoding="utf-8")
+
+        self.assertIn("pypi.tuna.tsinghua.edu.cn", dockerfile)
+        self.assertIn("hf-mirror.com", dockerfile)
+        self.assertNotIn("download.pytorch.org", requirements)
