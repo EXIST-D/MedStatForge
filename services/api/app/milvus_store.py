@@ -57,6 +57,8 @@ def index_chunks(chunks: list[dict[str, object]]) -> None:
     vectors, _ = embed([str(item["text"]) for item in chunks])
     data = [{"id": milvus_id(str(item["id"])), "chunk_id": str(item["id"]), "dense_embedding": vector, "project_id": str(item["project_id"]), "resource_id": str(item["resource_id"]), "section": str(item.get("section", "unclassified")), "page_number": int(item.get("page_number") or 0), "text": str(item["text"]), "parent_chunk_id": str(item.get("parent_chunk_id", "")), "root_chunk_id": str(item.get("root_chunk_id", "")), "chunk_level": int(item.get("chunk_level", 3)), "chunk_idx": int(item.get("chunk_idx", 0)), "filename": str(item.get("filename", "")), "file_type": str(item.get("file_type", ""))} for item, vector in zip(chunks, vectors)]
     client.upsert(collection_name=COLLECTION, data=data)
+    client.flush(collection_name=COLLECTION)
+    client.load_collection(collection_name=COLLECTION)
 
 def native_hybrid_search(project_id: str, query: str, dense_embedding: list[float], limit: int = 30) -> list[dict[str, object]]:
     """Native Milvus sparse BM25 + dense HNSW fusion with RRF, leaf-only."""
