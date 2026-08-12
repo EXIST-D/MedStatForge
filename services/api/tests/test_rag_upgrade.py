@@ -183,3 +183,4 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertIn("pytorch_model.bin", entrypoint)
         self.assertNotIn('"onnx/*"', entrypoint)
         self.assertIn("hf-mirror.com", entrypoint)
+        self.assertIn("embedding_server:app", entrypoint)
