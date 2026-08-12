@@ -1,5 +1,6 @@
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
---extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.5.1+cpu
+# Tsinghua PyPI ships the Linux CPU wheel. Avoid the official PyTorch wheel host
+# here because it is the source that timed out in the original isolated build.
+torch==2.5.1
 sentence-transformers==3.4.1
