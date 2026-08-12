@@ -45,19 +45,33 @@ def _rerank(query: str, docs: list[dict[str, Any]], top_k: int) -> tuple[list[di
         return docs[:top_k], meta
 
 
-def _auto_merge(docs: list[dict[str, Any]], all_chunks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    by_id = {str(item["id"]): item for item in all_chunks}; groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+def _merge_one_level(docs: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for doc in docs:
-        if doc.get("parent_chunk_id"): groups[str(doc["parent_chunk_id"])].append(doc)
+        parent = str(doc.get("parent_chunk_id", ""))
+        if parent:
+            groups[parent].append(doc)
     replace = {parent: children for parent, children in groups.items() if len(children) >= AUTO_MERGE_THRESHOLD and parent in by_id}
     output: list[dict[str, Any]] = []; used: set[str] = set()
     for doc in docs:
         parent = str(doc.get("parent_chunk_id", ""))
         if parent in replace:
             if parent not in used:
-                output.append({**by_id[parent], "score": max(float(child.get("score", 0)) for child in replace[parent]), "merged_from_children": True, "merged_child_count": len(replace[parent])}); used.add(parent)
-        else: output.append(doc)
-    return output, {"auto_merge_enabled": True, "auto_merge_threshold": AUTO_MERGE_THRESHOLD, "auto_merge_applied": bool(replace), "auto_merge_replaced_chunks": sum(len(value) for value in replace.values())}
+                children = replace[parent]
+                output.append({**by_id[parent], "score": max(float(child.get("score", 0)) for child in children), "merged_from_children": True, "merged_child_count": len(children)})
+                used.add(parent)
+        else:
+            output.append(doc)
+    return output, sum(len(value) for value in replace.values())
+
+
+def _auto_merge(docs: list[dict[str, Any]], all_chunks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Promote repeated sibling evidence L3→L2, then L2→L1."""
+    by_id = {str(item["id"]): item for item in all_chunks}
+    merged, l3_to_l2 = _merge_one_level(docs, by_id)
+    merged, l2_to_l1 = _merge_one_level(merged, by_id)
+    replaced = l3_to_l2 + l2_to_l1
+    return merged, {"auto_merge_enabled": True, "auto_merge_threshold": AUTO_MERGE_THRESHOLD, "auto_merge_applied": bool(replaced), "auto_merge_replaced_chunks": replaced, "auto_merge_steps": int(l3_to_l2 > 0) + int(l2_to_l1 > 0), "post_merge_candidate_count": len(merged)}
 
 
 def retrieve(project_id: str, query: str, all_chunks: list[dict[str, Any]], *, top_k: int = TOP_K) -> tuple[list[dict[str, Any]], dict[str, Any]]:
