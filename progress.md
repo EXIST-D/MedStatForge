@@ -52,3 +52,5 @@
 - 已实现 FAST_MODEL/GRADE_MODEL 的复杂度判断、2–4 子问题并行召回、一次 Step-back/HyDE 改写、结构化证据评分和 HITL 恢复。使用用户提供的凭据做了一次临时容器调用，DeepSeek Flash 返回 JSON 成功；凭据未写入磁盘、日志或 Git。
 - 前端右侧知识检索面板已显示 RAG Trace（召回、层级合并、rerank、模型、置信度、耗时）与澄清/范围选择后的恢复输入。
 - 新增独立 `embedding` Docker 服务，设计为专有 bge-m3/PyTorch 镜像与 Docker named cache。两种构建路径均在外部依赖下载阶段 64 秒无输出超时；未将该服务假报为运行成功。API 在此期间安全以哈希向量回退，Trace 显式记录该状态。
+
+- 最终验收：Vue 工作台镜像重新构建并重启成功；独立容器 API 全量回归为 23 tests OK；真实 Milvus native Hybrid 检索验证已在 Compose 私有网络完成，返回 2 个命中并保留页码。当前 Git 工作区干净。

@@ -18,7 +18,7 @@
 - [completed] 阶段 9：将通用 RAG 升级为 LangChain 解析、文本清洗、L1/L2/L3 分层块及完整块元数据
 - [completed] 阶段 10：接入本地 BAAI/bge-m3、Milvus 原生 BM25/Hybrid Search/RRF、候选池、Auto-merging 和可选 Rerank
 - [completed] 阶段 11：接入 FAST_MODEL/GRADE_MODEL 的复杂度规划、并行子问题、证据评分、一次改写和 HITL 恢复
-- [in_progress] 阶段 12：RAG Trace API/前端可视化、真实文献验收、容器回归、部署文档与交付审计
+- [completed] 阶段 12：RAG Trace API/前端可视化、真实文献验收、容器回归、部署文档与交付审计（BGE 服务镜像构建受外部依赖下载阻塞，已记录明确激活步骤）
 
 ## 当前约束
 
