@@ -1,0 +1,82 @@
+"""Private project-scoped hybrid retrieval, auto-merging and optional rerank."""
+from __future__ import annotations
+
+import os
+import re
+import time
+from collections import defaultdict
+from typing import Any
+
+import httpx
+
+from app.rag_embedding import embed
+
+TOP_K = int(os.getenv("RETRIEVAL_TOP_K", "8"))
+CANDIDATE_K = int(os.getenv("RETRIEVAL_CANDIDATE_K", "30"))
+AUTO_MERGE_THRESHOLD = int(os.getenv("AUTO_MERGE_THRESHOLD", "2"))
+
+
+def _lexical_terms(text: str) -> set[str]:
+    """Keep a dependency-free Chinese fallback useful while Milvus is unavailable."""
+    terms = set(re.findall(r"[a-z0-9_]+", text.lower()))
+    chinese = "".join(re.findall(r"[\u4e00-\u9fff]", text))
+    terms.update(chinese[index:index + 2] for index in range(max(0, len(chinese) - 1)))
+    terms.update(chinese)
+    return {term for term in terms if term}
+
+
+def _rerank(query: str, docs: list[dict[str, Any]], top_k: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    endpoint = os.getenv("RERANK_BINDING_HOST", "").strip().rstrip("/")
+    model = os.getenv("RERANK_MODEL", "").strip()
+    meta: dict[str, Any] = {"rerank_enabled": bool(endpoint and model), "rerank_applied": False, "rerank_model": model or None, "rerank_error": None, "rerank_min_score": float(os.getenv("RERANK_MIN_SCORE", "0"))}
+    if not meta["rerank_enabled"] or not docs:
+        return docs[:top_k], meta
+    url = endpoint if endpoint.endswith("/v1/rerank") else f"{endpoint}/v1/rerank"
+    try:
+        response = httpx.post(url, headers={"Authorization": f"Bearer {os.getenv('RERANK_API_KEY', '')}"}, json={"model": model, "query": query, "documents": [doc["text"] for doc in docs], "top_n": top_k}, timeout=float(os.getenv("RERANK_TIMEOUT_SECONDS", "5")))
+        response.raise_for_status(); payload = response.json(); ranked: list[dict[str, Any]] = []
+        for item in payload.get("results", []):
+            score = float(item.get("relevance_score", item.get("score", 0))); index = int(item["index"])
+            if score >= meta["rerank_min_score"] and 0 <= index < len(docs): ranked.append({**docs[index], "rerank_score": score})
+        meta["rerank_applied"] = True
+        return ranked[:top_k] or docs[:top_k], meta
+    except Exception as exc:
+        meta["rerank_error"] = type(exc).__name__
+        return docs[:top_k], meta
+
+
+def _auto_merge(docs: list[dict[str, Any]], all_chunks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    by_id = {str(item["id"]): item for item in all_chunks}; groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for doc in docs:
+        if doc.get("parent_chunk_id"): groups[str(doc["parent_chunk_id"])].append(doc)
+    replace = {parent: children for parent, children in groups.items() if len(children) >= AUTO_MERGE_THRESHOLD and parent in by_id}
+    output: list[dict[str, Any]] = []; used: set[str] = set()
+    for doc in docs:
+        parent = str(doc.get("parent_chunk_id", ""))
+        if parent in replace:
+            if parent not in used:
+                output.append({**by_id[parent], "score": max(float(child.get("score", 0)) for child in replace[parent]), "merged_from_children": True, "merged_child_count": len(replace[parent])}); used.add(parent)
+        else: output.append(doc)
+    return output, {"auto_merge_enabled": True, "auto_merge_threshold": AUTO_MERGE_THRESHOLD, "auto_merge_applied": bool(replace), "auto_merge_replaced_chunks": sum(len(value) for value in replace.values())}
+
+
+def retrieve(project_id: str, query: str, all_chunks: list[dict[str, Any]], *, top_k: int = TOP_K) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    started = time.perf_counter(); leaves = [item for item in all_chunks if int(item.get("chunk_level", 3)) == 3]
+    by_id = {str(item["id"]): item for item in all_chunks}
+    vectors, embedding_meta = embed([query]); meta: dict[str, Any] = {**embedding_meta, "retrieval_pipeline": "milvus_native_hybrid_merge_rerank", "candidate_k": max(CANDIDATE_K, top_k), "retrieval_top_k": top_k, "leaf_retrieve_level": 3, "retrieval_mode": "failed", "recall_count": 0}
+    try:
+        from app.milvus_store import native_hybrid_search
+        docs = native_hybrid_search(project_id, query, vectors[0], limit=max(CANDIDATE_K, top_k))
+        meta["retrieval_mode"] = "native_hybrid"
+    except Exception as exc:
+        # Exact lexical fallback is project-local and preserves the isolation filter.
+        terms = _lexical_terms(query)
+        docs = [{**item, "score": sum(term in str(item["text"]).lower() for term in terms)} for item in leaves]
+        docs = [item for item in docs if item["score"] > 0]
+        docs.sort(key=lambda item: item["score"], reverse=True)
+        meta["retrieval_mode"] = "lexical_fallback"; meta["retrieval_error"] = type(exc).__name__
+    # Milvus only returns indexed fields. PostgreSQL is authoritative for the
+    # complete page/lineage metadata used by citations and auto-merging.
+    docs = [{**by_id.get(str(item.get("id")), {}), **item} for item in docs]
+    meta["recall_count"] = len(docs); merged, merge_meta = _auto_merge(docs, all_chunks); ranked, rerank_meta = _rerank(query, merged, top_k); meta.update(merge_meta); meta.update(rerank_meta); meta["post_rerank_count"] = len(ranked); meta["retrieval_empty"] = not ranked; meta["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
+    return ranked, meta

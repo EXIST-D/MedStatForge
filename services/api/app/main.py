@@ -13,21 +13,22 @@ import yaml
 from fastapi import FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.database import (
-    ChunkRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord,
+    ChunkRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord, RagTraceRecord,
     ResourceRecord, RunRecord, SessionLocal, init_database, utc_now,
 )
-from app.document_parser import extract, section_chunks
+from app.document_parser import document_chunks, section_chunks
 from app.profiles import csv_profile, method_profile
 from app.queueing import enqueue
 from app.skill_adapter import confirm as confirm_skill
-from app.milvus_store import hybrid_search, index_chunks
+from app.milvus_store import index_chunks
+from app.rag_orchestrator import run_rag
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
-allowed_resource_suffixes = {".txt", ".md", ".csv", ".py", ".r", ".pdf", ".docx", ".xlsx"}
+allowed_resource_suffixes = {".txt", ".md", ".csv", ".py", ".r", ".pdf", ".docx", ".xlsx", ".xls", ".html", ".htm"}
 allowed_dataset_suffixes = {".csv"}
 cors_origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if item.strip()]
 app = FastAPI(title="MedStatForge API", version="0.2.0")
@@ -70,6 +71,15 @@ class AssistantMessageInput(BaseModel):
     dataset_id: str | None = None
 
 
+class RagQueryInput(BaseModel):
+    question: str = Field(min_length=2, max_length=10_000)
+    top_k: int = Field(default=8, ge=1, le=20)
+
+
+class RagResumeInput(BaseModel):
+    answer: str = Field(min_length=1, max_length=4_000)
+
+
 def _id() -> str:
     return str(uuid4())
 
@@ -99,7 +109,7 @@ def _resource_dict(resource: ResourceRecord) -> dict[str, object]:
 
 
 def _chunk_dict(chunk: ChunkRecord) -> dict[str, object]:
-    return {"id": chunk.id, "resource_id": chunk.resource_id, "ordinal": chunk.ordinal, "section": chunk.section, "text": chunk.text, "page_start": chunk.page_start}
+    return {"id": chunk.id, "resource_id": chunk.resource_id, "project_id": chunk.project_id, "ordinal": chunk.ordinal, "section": chunk.section, "text": chunk.text, "page_start": chunk.page_start, "page_number": chunk.page_start, "filename": chunk.filename, "file_type": chunk.file_type, "chunk_level": chunk.chunk_level, "chunk_idx": chunk.chunk_idx, "parent_chunk_id": chunk.parent_chunk_id, "root_chunk_id": chunk.root_chunk_id}
 
 
 def _write_reviewed_skill_config(config: dict[str, object]) -> None:
@@ -115,6 +125,20 @@ def _write_reviewed_skill_config(config: dict[str, object]) -> None:
     target.write_text(yaml.safe_dump(skill_config, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
+def _add_hierarchical_chunks(session, *, resource: ResourceRecord, project_id: str, chunks: list[dict[str, object]]) -> None:
+    """Persist every level, replacing parser-local lineage IDs with DB IDs."""
+    identities = {str(item["source_chunk_id"]): _id() for item in chunks}
+    for ordinal, item in enumerate(chunks, start=1):
+        session.add(ChunkRecord(
+            id=identities[str(item["source_chunk_id"])], resource_id=resource.id, project_id=project_id, ordinal=ordinal,
+            section=str(item["section"]), text=str(item["text"]), page_start=item.get("page_number"),
+            filename=str(item.get("filename", resource.name)), file_type=str(item.get("file_type", "")),
+            chunk_level=int(item.get("chunk_level", 3)), chunk_idx=int(item.get("chunk_idx", ordinal - 1)),
+            parent_chunk_id=identities.get(str(item.get("parent_chunk_id", "")), ""),
+            root_chunk_id=identities.get(str(item.get("root_chunk_id", "")), ""),
+        ))
+
+
 def _create_resource(session, *, project_id: str, name: str, resource_type: str, content: str, raw: bytes, mime_type: str | None, storage_path: str | None) -> ResourceRecord:
     resource = ResourceRecord(id=_id(), project_id=project_id, name=name, resource_type=resource_type, mime_type=mime_type,
                               storage_path=storage_path, content_sha256=_digest(raw), extracted_text=content)
@@ -122,9 +146,7 @@ def _create_resource(session, *, project_id: str, name: str, resource_type: str,
     # These records have scalar foreign keys rather than ORM relationships;
     # flush the parent explicitly so PostgreSQL can validate every chunk.
     session.flush([resource])
-    for ordinal, item in enumerate(section_chunks(content), start=1):
-        session.add(ChunkRecord(id=_id(), resource_id=resource.id, project_id=project_id, ordinal=ordinal,
-                                section=item["section"], text=item["text"], page_start=None))
+    _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=section_chunks(content, filename=name, file_type="TEXT", page_number=1))
     return resource
 
 
@@ -134,12 +156,54 @@ def _chunks_for_resource(session, resource_id: str) -> list[ChunkRecord]:
 
 def _index_resource_chunks(session, resource_id: str) -> None:
     session.flush()
-    chunks = _chunks_for_resource(session, resource_id)
+    chunks = [chunk for chunk in _chunks_for_resource(session, resource_id) if chunk.chunk_level == 3]
     try:
-        index_chunks([{"id": item.id, "resource_id": item.resource_id, "project_id": item.project_id, "section": item.section, "text": item.text} for item in chunks])
+        index_chunks([_chunk_dict(item) for item in chunks])
     except Exception:
         # Search is still safely available through PostgreSQL lexical fallback.
         pass
+
+
+def _reprocess_resource(session, resource: ResourceRecord) -> int:
+    """Rebuild parser-derived chunks for one private resource without moving it.
+
+    The uploaded source remains immutable in its project volume.  Only the
+    derived chunk rows are replaced, which lets pre-upgrade resources acquire
+    page/section/lineage metadata safely.
+    """
+    filename = Path(resource.name).name
+    suffix = Path(filename).suffix.lower().lstrip(".").upper() or "TEXT"
+    if resource.storage_path and Path(resource.storage_path).is_file():
+        content, parsed_chunks = document_chunks(Path(resource.storage_path), filename=filename, file_type=suffix)
+        resource.extracted_text = content
+    else:
+        parsed_chunks = section_chunks(resource.extracted_text, filename=filename, file_type=suffix, page_number=1)
+    session.execute(delete(ChunkRecord).where(ChunkRecord.resource_id == resource.id))
+    session.flush()
+    _add_hierarchical_chunks(session, resource=resource, project_id=resource.project_id, chunks=parsed_chunks)
+    session.flush()
+    _index_resource_chunks(session, resource.id)
+    return len(parsed_chunks)
+
+
+def _trace_status(trace: dict[str, object]) -> str:
+    route = str(trace.get("retrieval_status", ""))
+    return "awaiting_hitl" if route in {"clarify", "scope_select"} else "completed"
+
+
+def _rag_response(session, *, project_id: str, question: str, top_k: int = 8, trace_id: str | None = None) -> dict[str, object]:
+    chunks = [_chunk_dict(item) for item in session.scalars(select(ChunkRecord).where(ChunkRecord.project_id == project_id)).all()]
+    payload = run_rag(project_id, question, chunks, top_k=top_k)
+    results = [{"resource_id": item["resource_id"], "resource_name": item.get("filename") or "私有资源", "resource_type": item.get("file_type") or "unknown", "chunk_id": item["id"], "score": item.get("rerank_score", item.get("score", 0)), "excerpt": str(item["text"])[:500], "citation": {"section": item.get("section", "unclassified"), "page": item.get("page_number")}, "chunk_level": item.get("chunk_level"), "merged_from_children": bool(item.get("merged_from_children"))} for item in payload["results"]]
+    trace = payload["trace"]
+    if trace_id:
+        row = session.get(RagTraceRecord, trace_id)
+        if row is None or row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="RAG 追踪记录不存在")
+        row.question = question; row.status = _trace_status(trace); row.trace_json = json.dumps(trace, ensure_ascii=False); row.result_chunk_ids_json = json.dumps([item["chunk_id"] for item in results])
+    else:
+        trace_id = _id(); session.add(RagTraceRecord(id=trace_id, project_id=project_id, question=question, status=_trace_status(trace), trace_json=json.dumps(trace, ensure_ascii=False), result_chunk_ids_json=json.dumps([item["chunk_id"] for item in results])))
+    return {"trace_id": trace_id, "retrieval_mode": trace.get("retrieval_mode", "failed"), "results": results, "trace": trace}
 
 
 @app.get("/health")
@@ -184,7 +248,7 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(raw)
     try:
-        content = extract(target)
+        content, parsed_chunks = document_chunks(target, filename=filename, file_type=Path(filename).suffix.lower().lstrip(".").upper())
     except Exception as exc:
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=f"解析资源失败：{exc}") from exc
@@ -197,12 +261,10 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
                                   storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
         session.add(resource)
         session.flush([resource])
-        for ordinal, item in enumerate(section_chunks(content), start=1):
-            session.add(ChunkRecord(id=_id(), resource_id=resource.id, project_id=project_id, ordinal=ordinal,
-                                    section=item["section"], text=item["text"], page_start=None))
+        _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=parsed_chunks)
         _index_resource_chunks(session, resource.id)
     result = _resource_dict(resource)
-    result["chunk_count"] = len(section_chunks(content))
+    result["chunk_count"] = len(parsed_chunks)
     return result
 
 
@@ -221,38 +283,64 @@ def list_chunks(resource_id: str) -> dict[str, list[dict[str, object]]]:
         return {"chunks": [_chunk_dict(item) for item in _chunks_for_resource(session, resource_id)]}
 
 
+@app.post("/api/projects/{project_id}/knowledge/reindex")
+def reindex_project_knowledge(project_id: str) -> dict[str, object]:
+    """Index all persisted L3 chunks into the versioned native Hybrid collection."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        resources = session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()
+        indexed = 0; failures: list[str] = []
+        for resource in resources:
+            try:
+                _index_resource_chunks(session, resource.id)
+                indexed += len([chunk for chunk in _chunks_for_resource(session, resource.id) if chunk.chunk_level == 3])
+            except Exception as exc:
+                failures.append(f"{resource.name}: {type(exc).__name__}")
+        return {"project_id": project_id, "leaf_chunks_indexed": indexed, "failures": failures}
+
+
+@app.post("/api/projects/{project_id}/knowledge/reprocess")
+def reprocess_project_knowledge(project_id: str) -> dict[str, object]:
+    """Migrate existing private resources to the current hierarchical RAG schema."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        resources = session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()
+        completed = 0; chunks = 0; failures: list[str] = []
+        for resource in resources:
+            try:
+                chunks += _reprocess_resource(session, resource)
+                completed += 1
+            except Exception as exc:
+                failures.append(f"{resource.name}: {type(exc).__name__}")
+        return {"project_id": project_id, "resources_reprocessed": completed, "chunks_rebuilt": chunks, "failures": failures}
+
+
 @app.get("/api/projects/{project_id}/knowledge/search")
 def search_knowledge(project_id: str, q: str = "") -> dict[str, object]:
-    terms = [term.lower() for term in q.split() if term.strip()]
-    if not terms:
+    if not q.strip():
         raise HTTPException(status_code=422, detail="检索词不能为空")
-    with SessionLocal() as session:
+    with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
-        chunks = session.scalars(select(ChunkRecord).where(ChunkRecord.project_id == project_id)).all()
-        resources = {row.id: row for row in session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()}
-        source_chunks = [{"id": item.id, "resource_id": item.resource_id, "project_id": item.project_id, "section": item.section, "text": item.text, "page_start": item.page_start} for item in chunks]
-        retrieval_mode = "hybrid"
-        try:
-            ranked_chunks = hybrid_search(project_id, q, source_chunks)
-        except Exception:
-            retrieval_mode = "lexical_fallback"
-            ranked_chunks = []
-        results = []
-        for chunk in ranked_chunks:
-            resource = resources[str(chunk["resource_id"])]
-            results.append({"resource_id": resource.id, "resource_name": resource.name, "resource_type": resource.resource_type,
-                            "chunk_id": chunk["id"], "score": chunk["score"], "excerpt": str(chunk["text"])[:500],
-                            "citation": {"section": chunk["section"], "page": chunk["page_start"]}})
-        if retrieval_mode == "lexical_fallback":
-            for chunk in chunks:
-                score = sum(term in chunk.text.lower() for term in terms) / len(terms)
-                if score:
-                    resource = resources[chunk.resource_id]
-                    results.append({"resource_id": resource.id, "resource_name": resource.name, "resource_type": resource.resource_type,
-                                    "chunk_id": chunk.id, "score": score, "excerpt": chunk.text[:500],
-                                    "citation": {"section": chunk.section, "page": chunk.page_start}})
-        results.sort(key=lambda item: (item["score"], item["resource_name"]), reverse=True)
-        return {"retrieval_mode": retrieval_mode, "results": results}
+        return _rag_response(session, project_id=project_id, question=q)
+
+
+@app.post("/api/projects/{project_id}/rag/query")
+def query_rag(project_id: str, payload: RagQueryInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        return _rag_response(session, project_id=project_id, question=payload.question, top_k=payload.top_k)
+
+
+@app.post("/api/projects/{project_id}/rag/traces/{trace_id}/resume")
+def resume_rag(project_id: str, trace_id: str, payload: RagResumeInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        previous = session.get(RagTraceRecord, trace_id)
+        if previous is None or previous.project_id != project_id:
+            raise HTTPException(status_code=404, detail="RAG 追踪记录不存在")
+        if previous.status != "awaiting_hitl":
+            raise HTTPException(status_code=409, detail="当前 RAG 追踪不等待补充信息")
+        return _rag_response(session, project_id=project_id, question=f"{previous.question}\n\n用户补充：{payload.answer}", trace_id=trace_id)
 
 
 @app.post("/api/projects/{project_id}/assistant/messages")
