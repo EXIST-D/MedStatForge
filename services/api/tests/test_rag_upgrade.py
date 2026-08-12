@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.document_parser import sanitize_text, section_chunks
 from app.rag_types import ChunkPayload
-from app.rag_retrieval import retrieve
+from app.rag_retrieval import _auto_merge, retrieve
 from app.rag_embedding import embed
 from app.main import app
 from app.rag_types import ChunkPayload
@@ -120,3 +120,19 @@ class RagUpgradeTests(unittest.TestCase):
 
         self.assertEqual(trace["embedding_mode"], "bge_m3_service")
         self.assertAlmostEqual(sum(value * value for value in vectors[0]), 1.0)
+
+    def test_auto_merge_can_promote_sibling_leaves_through_l2_to_l1(self) -> None:
+        root = {"id": "root", "text": "Complete Methods", "chunk_level": 1, "parent_chunk_id": "", "root_chunk_id": "root"}
+        parents = [
+            {"id": "l2a", "text": "Model A", "chunk_level": 2, "parent_chunk_id": "root", "root_chunk_id": "root"},
+            {"id": "l2b", "text": "Model B", "chunk_level": 2, "parent_chunk_id": "root", "root_chunk_id": "root"},
+        ]
+        leaves = [
+            {"id": f"leaf-{parent['id']}-{index}", "text": "regression", "score": 0.8, "chunk_level": 3, "parent_chunk_id": parent["id"], "root_chunk_id": "root"}
+            for parent in parents for index in range(2)
+        ]
+
+        merged, trace = _auto_merge(leaves, [root, *parents, *leaves])
+
+        self.assertEqual([item["id"] for item in merged], ["root"])
+        self.assertEqual(trace["auto_merge_steps"], 2)
