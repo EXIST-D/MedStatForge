@@ -3,14 +3,18 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
+from pathlib import Path
 
 from fastapi import FastAPI
+from modelscope import snapshot_download
 from pydantic import BaseModel, Field
 from sentence_transformers import SentenceTransformer
 
 
 MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
 DIMENSION = int(os.getenv("DENSE_EMBEDDING_DIM", "1024"))
+MODEL_CACHE = Path(os.getenv("EMBEDDING_MODEL_CACHE", "/models/bge-m3"))
+MODEL_SOURCE = os.getenv("EMBEDDING_MODEL_SOURCE", "modelscope").lower()
 
 
 class EmbedInput(BaseModel):
@@ -19,7 +23,14 @@ class EmbedInput(BaseModel):
 
 @lru_cache(maxsize=1)
 def model() -> SentenceTransformer:
-    return SentenceTransformer(MODEL, device=os.getenv("EMBEDDING_DEVICE", "cpu"))
+    if MODEL_SOURCE == "modelscope":
+        # ModelScope is preferred in the local-China deployment profile. Its
+        # snapshot lives on the Docker-owned named volume and is reused after
+        # the first successful pull.
+        model_path = snapshot_download(MODEL, cache_dir=str(MODEL_CACHE.parent))
+    else:
+        model_path = MODEL
+    return SentenceTransformer(model_path, device=os.getenv("EMBEDDING_DEVICE", "cpu"))
 
 
 app = FastAPI(title="MedStatForge private embeddings", version="1.0.0")

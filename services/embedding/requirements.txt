@@ -4,3 +4,4 @@ uvicorn[standard]==0.34.2
 # here because it is the source that timed out in the original isolated build.
 torch==2.5.1
 sentence-transformers==3.4.1
+modelscope==1.39.1

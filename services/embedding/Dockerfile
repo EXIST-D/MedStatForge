@@ -5,12 +5,14 @@ FROM medstatforge-api:latest
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple \
     PIP_DEFAULT_TIMEOUT=120 \
     PIP_RETRIES=3 \
     HF_HOME=/models/huggingface \
     TRANSFORMERS_CACHE=/models/huggingface \
-    HF_ENDPOINT=https://hf-mirror.com
+    HF_ENDPOINT=https://hf-mirror.com \
+    EMBEDDING_MODEL_SOURCE=modelscope \
+    EMBEDDING_MODEL_CACHE=/models/bge-m3
 
 WORKDIR /app
 USER root
