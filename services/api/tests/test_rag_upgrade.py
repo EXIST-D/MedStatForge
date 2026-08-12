@@ -165,6 +165,6 @@ class RagUpgradeTests(unittest.TestCase):
         dockerfile = Path("/repo/services/embedding/Dockerfile").read_text(encoding="utf-8")
         requirements = Path("/repo/services/embedding/requirements.txt").read_text(encoding="utf-8")
 
-        self.assertIn("pypi.tuna.tsinghua.edu.cn", dockerfile)
+        self.assertIn("mirrors.aliyun.com", dockerfile)
         self.assertIn("hf-mirror.com", dockerfile)
         self.assertNotIn("download.pytorch.org", requirements)
