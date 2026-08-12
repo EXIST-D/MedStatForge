@@ -1,10 +1,12 @@
 import unittest
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
 from app.document_parser import sanitize_text, section_chunks
 from app.rag_types import ChunkPayload
 from app.rag_retrieval import retrieve
+from app.rag_embedding import embed
 from app.main import app
 from app.rag_types import ChunkPayload
 
@@ -108,3 +110,13 @@ class RagUpgradeTests(unittest.TestCase):
 
         self.assertEqual(trace["retrieval_mode"], "lexical_fallback")
         self.assertEqual(results[0]["page_number"], 3)
+
+    @patch("app.rag_embedding.httpx.post")
+    def test_embedding_uses_private_service_and_normalizes_returned_vectors(self, post: Mock) -> None:
+        post.return_value.raise_for_status.return_value = None
+        post.return_value.json.return_value = {"model": "BAAI/bge-m3", "dimension": 1024, "vectors": [[3.0, 4.0] + [0.0] * 1022]}
+        with patch.dict("os.environ", {"EMBEDDING_ENABLED": "true", "EMBEDDING_SERVICE_URL": "http://embedding:8080"}, clear=False):
+            vectors, trace = embed(["logistic regression"])
+
+        self.assertEqual(trace["embedding_mode"], "bge_m3_service")
+        self.assertAlmostEqual(sum(value * value for value in vectors[0]), 1.0)
