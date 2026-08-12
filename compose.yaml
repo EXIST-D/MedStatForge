@@ -45,6 +45,10 @@ services:
         condition: service_started
 
   embedding:
+    # `medstatforge-embedding:latest` is built by the project Dockerfile. The
+    # explicit image tag also lets a completed local build be reused without
+    # reaching any host Python/venv dependency.
+    image: medstatforge-embedding:latest
     build:
       context: .
       dockerfile: services/embedding/Dockerfile
