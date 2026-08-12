@@ -7,6 +7,7 @@ from app.document_parser import sanitize_text, section_chunks
 from app.rag_types import ChunkPayload
 from app.rag_retrieval import _auto_merge, retrieve
 from app.rag_embedding import embed
+from app.milvus_store import index_chunks
 from app.main import app
 from app.rag_types import ChunkPayload
 
@@ -147,3 +148,14 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertEqual(query.status_code, 200)
         self.assertEqual(query.json()["trace"]["retrieval_status"], "clarify")
         self.assertEqual(resumed.status_code, 200)
+
+    @patch("app.milvus_store._client")
+    @patch("app.milvus_store.embed")
+    def test_native_index_flushes_before_queryable_hybrid_retrieval(self, embedding: Mock, client_factory: Mock) -> None:
+        client = Mock(); client.has_collection.return_value = True; client_factory.return_value = client
+        embedding.return_value = ([[0.0] * 1024], {"embedding_mode": "test"})
+
+        index_chunks([{"id": "chunk", "project_id": "project", "resource_id": "resource", "text": "Methods", "section": "Methods", "page_number": 1, "filename": "paper.pdf", "file_type": "PDF", "chunk_level": 3, "chunk_idx": 0, "parent_chunk_id": "parent", "root_chunk_id": "root"}])
+
+        client.flush.assert_called_once_with(collection_name=unittest.mock.ANY)
+        client.load_collection.assert_called_once_with(collection_name=unittest.mock.ANY)
