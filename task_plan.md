@@ -18,7 +18,8 @@
 - [completed] 阶段 9：将通用 RAG 升级为 LangChain 解析、文本清洗、L1/L2/L3 分层块及完整块元数据
 - [completed] 阶段 10：接入本地 BAAI/bge-m3、Milvus 原生 BM25/Hybrid Search/RRF、候选池、Auto-merging 和可选 Rerank
 - [completed] 阶段 11：接入 FAST_MODEL/GRADE_MODEL 的复杂度规划、并行子问题、证据评分、一次改写和 HITL 恢复
-- [completed] 阶段 12：RAG Trace API/前端可视化、真实文献验收、容器回归、部署文档与交付审计（BGE 服务镜像构建受外部依赖下载阻塞，已记录明确激活步骤）
+- [completed] 阶段 12：RAG Trace API/前端可视化、真实文献验收、容器回归、部署文档与交付审计
+- [completed] 阶段 13：隔离 BGE-M3 embedding 服务激活、权重持久化及 Compose 私网 API 调用验证
 
 ## 当前约束
 
@@ -55,3 +56,6 @@
 | 完整执行预检把建议工具 `inspect` 当作 R 执行模块 | 表单适配只选择 registry 中的 `descriptive` 与 `logistic-regression`；后续失败才会真实反映运行时依赖。 |
 | Docker Hub Node/R 基础镜像拉取超时 | 不回退到宿主机 Node/R；保留内部多阶段 Web Dockerfile 与完整 `Dockerfile.r`，待镜像网络恢复后执行最后的容器化构建验收。 |
 | 2026-08-12 构建 `embedding` 镜像时 PyTorch/sentence-transformers 下载在 64 秒无输出超时 | 已尝试 Compose BuildKit 与 legacy docker build 两种路径；不重复盲等并不将 BGE 服务标记为已启动。服务、缓存卷、API 调用与单元测试已完成，待镜像源稳定后以 `docker compose build embedding && docker compose up -d embedding api` 激活。 |
+| 国内 PyPI 镜像没有可安装的 `torch==2.6.0+cpu` wheel | 通用依赖仍使用阿里云 PyPI；CPU-only PyTorch 改由官方 CPU wheel index 下载，以满足 Transformers 对 `pytorch_model.bin` 的安全版本要求。 |
+| 手工升级 PyTorch 后的本地镜像保留了临时 `pip install && tail` Cmd | 在 Compose 为 `embedding` 固定 `command: ["python", "entrypoint.py"]`，并以单元测试防回归；服务已健康启动。 |
+| 重建完整 API 镜像时 BuildKit 长时间无层级输出 | 已停止本次孤立构建，不影响已验证的 embedding 容器。用挂载当前 API 源码的隔离容器完成私网调用验证；后续网络稳定时重建 API 即可把同一已验证适配层固化进镜像。 |

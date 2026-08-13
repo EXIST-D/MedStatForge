@@ -39,3 +39,9 @@
 - SuperMew 已落地的可迁移能力：`DocumentLoader` 的 LangChain Loader 与 Unicode 清洗；L1/L2/L3 递归块和父子关系；BGE-M3 1024 维归一化向量；Milvus 服务器端 BM25 sparse vector、Hybrid Search、RRF；Auto-merging；可选 HTTP rerank；LangGraph 的复杂度规划、并行子问题、证据评分、一次 Step-back/HyDE 改写、HITL 恢复和 Trace。
 - MedStatForge 的迁移原则：所有 Milvus filter 必须带 `project_id`；所有块仍关联 private resource；统计执行的 confirm gate 不允许由 RAG 路由绕过；模型和 rerank 失败必须显式 trace 降级而不能伪造结果。
 - 当前 MedStatForge 数据库没有版本迁移框架。升级将采用一次性、幂等的 `init_database` schema 补列逻辑，以兼容已有 PostgreSQL named volume 与 SQLite 测试库；后续再引入 Alembic。
+
+## BGE-M3 隔离服务验收（2026-08-12）
+
+- BGE-M3 已作为单独的 Docker 服务运行，权重及 Python/PyTorch 运行时没有使用宿主机环境；完整模型主权重（约 2.27 GB）持久化到 Docker named volume。
+- 服务接口 `/embed` 实测返回 1024 维归一化向量；API 的 `rag_embedding` 适配层经 Compose 私有网络调用成功，Trace 模式为 `bge_m3_service`。
+- 国内网络的可靠路径为：阿里云 PyPI（通用包）+ ModelScope（模型元数据/小文件）+ PyTorch 官方 CPU wheel index（安全要求的 `torch 2.6.0+cpu`）。这不是运行时宿主机依赖，所有内容均在镜像或 Docker 卷中。

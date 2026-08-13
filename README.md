@@ -73,7 +73,7 @@ docker compose up -d --force-recreate worker
 
 本地 `BAAI/bge-m3` 由私有 `embedding` Docker 服务运行；其 Python/PyTorch 环境和模型权重都存于 Docker 命名卷，API 仅经 Compose 内网访问。首次启动会下载模型；服务不可用时 Trace 显示 `hash_fallback` 和原因，而不会伪装为语义向量结果。
 
-国内网络默认使用阿里云 PyPI 下载 Python/PyTorch 依赖、ModelScope 下载 `BAAI/bge-m3` 权重；首次权重约 2.27 GB，`embedding` 会保持 `health: starting` 直至下载完成。下载可安全续传到 `medstatforge_embedding_model_cache` 命名卷，完成后重启不会重新下载。
+国内网络默认使用阿里云 PyPI 下载通用 Python 依赖、ModelScope 下载 `BAAI/bge-m3` 的配置与分词器；CPU-only PyTorch `2.6.0+cpu` 则通过 PyTorch CPU wheel 源获取，以满足安全加载权重的最低版本要求。首次权重约 2.27 GB，下载可安全续传到 `medstatforge_embedding_model_cache` 命名卷；完成后重启不会重新下载。服务启动命令由 Compose 固定为 `python entrypoint.py`，避免本地修复镜像留下临时构建命令。
 
 ### RAG 索引升级
 

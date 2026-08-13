@@ -57,6 +57,8 @@
 
 ## 2026-08-12：独立 Embedding 激活
 
-- 诊断确认：Docker 容器访问清华 PyPI 会 TLS EOF，但阿里云 PyPI 可在容器内读取 `torch` 索引并下载 ModelScope；因此构建源从清华改为阿里云，移除了官方 `download.pytorch.org` 依赖。
-- 已实际构建隔离依赖层并验证 `torch 2.5.1+cpu`、`sentence-transformers 3.4.1`。当前正式 `medstatforge-embedding:latest` 仅由 Docker 镜像层与命名卷组成，没有宿主机解释器、包或模型挂载。
-- 模型提供方改为 ModelScope `BAAI/bge-m3@master`；服务仅预热 SentenceTransformers 所需 10 个文件，跳过 ONNX/图片资产。正式 embedding 服务已启动并向 `medstatforge_embedding_model_cache` 写入可续传权重；截至本条记录，正在下载 2.27GB 的 `pytorch_model.bin`，健康检查按设计保持 starting，完成后会自动启动 HTTP API。
+- 诊断确认：Docker 容器访问清华 PyPI 会 TLS EOF；阿里云 PyPI 可稳定下载通用依赖，ModelScope 可提供 BGE-M3 的配置/分词器。`torch==2.6.0+cpu` 在国内 PyPI 中不可用，因 Transformers 安全加载 `.bin` 权重要求 PyTorch 2.6+，最终通过 PyTorch CPU wheel 源安装。
+- 已实际构建并验证隔离依赖层：`torch 2.6.0+cpu`、`sentence-transformers 3.4.1`。正式 `medstatforge-embedding:latest` 只依赖 Docker 镜像层与 Docker named volume，没有宿主机解释器、包或模型挂载。
+- 模型提供方使用 ModelScope `BAAI/bge-m3@master`，仅缓存 SentenceTransformers 必需配置、tokenizer 与 `pytorch_model.bin`，跳过 ONNX/图片资产。`pytorch_model.bin`（2,271,145,830 bytes）已完整持久化于 `medstatforge_embedding_model_cache:/models`。
+- 已发现并修复手工升级镜像遗留临时 Cmd 的问题：Compose 现固定执行 `python entrypoint.py`。`embedding` 健康检查已通过；真实 `/embed` 返回 `BAAI/bge-m3` 的 1024 维单位范数向量，首次推理约 26 秒。
+- 已用独立 API 容器（只挂载项目源码，不挂载任何宿主 Python 环境）经 `medstatforge_default` 私网调用 embedding 服务；`app.rag_embedding.embed` 返回 `bge_m3_service` 和 1024 维单位向量。完整 API 镜像重建仍受 BuildKit 无输出等待影响，已停止该孤立构建；不影响已启动且已验证的 embedding 服务。
