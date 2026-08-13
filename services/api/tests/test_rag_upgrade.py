@@ -186,3 +186,8 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertIn("hf-mirror.com", entrypoint)
         self.assertIn("embedding_server:app", entrypoint)
         self.assertIn("_cached_model_dir", entrypoint)
+
+    def test_embedding_volume_persists_the_entire_model_cache_root(self) -> None:
+        compose = Path("/repo/compose.yaml").read_text(encoding="utf-8")
+
+        self.assertIn("embedding_model_cache:/models", compose)
