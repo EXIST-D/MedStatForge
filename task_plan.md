@@ -21,6 +21,7 @@
 - [completed] 阶段 12：RAG Trace API/前端可视化、真实文献验收、容器回归、部署文档与交付审计
 - [completed] 阶段 13：隔离 BGE-M3 embedding 服务激活、权重持久化及 Compose 私网 API 调用验证
 - [completed] 阶段 14：重建并部署完整 API/Web 容器，使默认全栈使用新版 RAG，并完成真实入库—Hybrid 检索验收
+- [in_progress] 阶段 15：构建会话型 LangChain/LangGraph 主研究 Agent、受控工具调用、持久记忆、SSE 与会话级 HITL
 
 ## 当前约束
 

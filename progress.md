@@ -71,3 +71,9 @@
 - 完整 API 回归在隔离测试容器中通过（28 tests OK）；测试只读挂载仓库以满足 Compose/Dockerfile 静态检查，不使用宿主机解释器或依赖。
 - 已用 `http://127.0.0.1:5173` 的同源 `/api` 完成真实闭环：创建项目 `bec4e963…`、入库统计方法资源、索引 34 个 L3 叶块（0 failures）、查询获得 8 条结果；Trace 为 `native_hybrid`、`bge_m3_service`、1024 维、candidate_k=30、leaf_retrieve_level=3，耗时 311ms。
 - Web 镜像已从当前 Vue 源码重新构建并强制重建容器；浏览器入口 `http://127.0.0.1:5173` 返回 200，容器内 Web→API 私网健康检查成功。新版 RAG 现为默认全栈路径。
+
+## 2026-08-13：会话型主 Agent 升级
+
+- 用户授权升级 Agent 通用策略：LangChain `create_agent` 主对话、模型驱动工具选择、会话记忆、SSE、统一 LangGraph 编排、会话级 HITL 与专业 Agent 合约。
+- 已对照 SuperMew 运行时确认其基线为 LangChain 1.2.13、LangGraph 1.1.3、LangChain OpenAI 1.1.11；MedStatForge 当前 API 镜像没有 LangGraph/OpenAI adapter，升级会将这些依赖显式纳入隔离 API 镜像。
+- 安全决策：LLM 工具集合只能读取私有证据、读取聚合数据盘点、生成 MethodProfile、创建草案和解释已导入结果。`confirm` 与 `execute` 不注册为 Agent 工具，仍由表单化人工确认与 Redis Worker 控制。
