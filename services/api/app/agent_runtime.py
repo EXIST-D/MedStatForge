@@ -43,6 +43,7 @@ class AgentReply:
     message: str
     tool_calls: list[str]
     trace: dict[str, Any] | None = None
+    sources: list[dict[str, Any]] | None = None
     pending_hitl: dict[str, Any] | None = None
     plan_draft: dict[str, Any] | None = None
 
@@ -135,7 +136,7 @@ def _offline_reply(
             return AgentReply(message=str(hitl["prompt"]), tool_calls=["search_knowledge_base"], trace=trace, pending_hitl=hitl)
         citations = [f"{doc.get('filename', '资源')} · {doc.get('section', '未分类章节')}" for doc in docs[:3]]
         suffix = f"证据来源：{'；'.join(citations)}。" if citations else "当前私有知识库未找到足够的直接证据。"
-        return AgentReply(message=f"我已完成私有知识库检索。{suffix} 如需落地分析，我可以创建可编辑统计方案草案。", tool_calls=["search_knowledge_base"], trace=trace)
+        return AgentReply(message=f"我已完成私有知识库检索。{suffix} 如需落地分析，我可以创建可编辑统计方案草案。", tool_calls=["search_knowledge_base"], trace=trace, sources=docs[:4])
     return AgentReply(message="请描述研究问题、结局、暴露与可用数据；我会按需检索文献方法、盘点数据，并生成可审阅方案。", tool_calls=[])
 
 
@@ -187,6 +188,8 @@ def _reply_events(reply: AgentReply) -> list[dict[str, Any]]:
         events.append(_events("tool_call", name=tool_name, status="completed"))
     if reply.trace:
         events.extend([_events("agent_step", label="已完成分层混合检索与证据评估", stage="rag"), _events("trace", rag_trace=reply.trace)])
+    if reply.sources:
+        events.append(_events("sources", sources=reply.sources))
     if reply.pending_hitl:
         events.append(_events("hitl_request", hitl=reply.pending_hitl))
     # A stable token event lets the UI progressively paint both deterministic
@@ -230,6 +233,7 @@ def _model_agent_reply(
 
     calls: list[str] = []
     traces: list[dict[str, Any]] = []
+    sources: list[dict[str, Any]] = []
     drafts: list[dict[str, Any]] = []
     context_data = project_context or {}
 
@@ -246,6 +250,7 @@ def _model_agent_reply(
             return _tool_observation("本轮工具调用预算已用尽，请基于已有证据给出结论。", status="warning")
         trace, docs = _tool_search(project_id, query, chunks)
         traces.append(trace)
+        sources.extend(docs[:8])
         return _tool_observation("已完成项目私有知识库检索。", next_actions=["必要时询问研究范围", "基于章节引用形成建议"], documents=docs[:8], trace=trace)
 
     @tool("inspect_dataset")
@@ -302,7 +307,7 @@ def _model_agent_reply(
     context = "\n".join(f"{item['role']}: {item['content']}" for item in history[-HISTORY_LIMIT:])
     response = agent.invoke({"messages": [SystemMessage(content=f"Persistent research note:\n{note}\n\nRecent history:\n{context}"), HumanMessage(content=message)]}, config={"recursion_limit": MAX_TOOL_CALLS * 2 + 2})
     last = response["messages"][-1]
-    return AgentReply(message=str(last.content), tool_calls=calls, trace=traces[-1] if traces else None, plan_draft=drafts[-1] if drafts else None)
+    return AgentReply(message=str(last.content), tool_calls=calls, trace=traces[-1] if traces else None, sources=sources[:4] or None, plan_draft=drafts[-1] if drafts else None)
 
 
 def respond(

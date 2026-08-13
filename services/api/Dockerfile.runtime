@@ -1,0 +1,12 @@
+# Fast local application-layer rebuild.
+#
+# The regular Dockerfile remains the reproducible dependency build.  This
+# Dockerfile is intentionally based on the already validated internal API
+# image so day-to-day source changes do not need to re-download Python wheels.
+# It still contains no host interpreter, virtualenv, Node runtime or skill
+# mount; all execution remains inside a Docker image.
+FROM medstatforge-api:latest
+USER root
+COPY services/api /app
+RUN chown -R app:app /app
+USER app

@@ -90,3 +90,7 @@
 
 - 用户授权将当前单页 MVP 重构为可维护的 Chat、知识库、Sidebar、History、Trace 组件与 Pinia Store；默认主题从暗色切换为亮色临床研究档案风格。
 - 重构同时升级后端为真实知识入库任务：前端将展示上传、旧版本处理、解析/三级分块、父级块入库、BGE-M3 + Milvus Hybrid 索引的实际阶段，而不是以模拟进度代替。
+- 阶段 16 已完成：Vue 单体 `App.vue` 已收敛为编排壳，前端按 Sidebar、Chat、知识库、数据、方案、运行记录、RAG Trace 拆分；Pinia 分为 workspace / researchChat / knowledge 状态域。默认亮色主题使用可读的中文系统字体栈，保留可选深色切换。
+- 知识库上传改为持久化入库任务：上传请求快速返回，后台线程在真实文件保存、旧版本策略、解析与 L1/L2/L3 分块、父子块和 MethodProfile 持久化、BGE-M3 + Milvus Hybrid 索引边界依次更新进度。资源列表展示页数、层级块数、Hybrid 索引状态，并可展开查看 L3 块。
+- 对话升级为统一消息骨架：研究者消息右对齐，助手消息左对齐且带身份栏、SSE 工具/检索过程、持久化来源元数据与可跳转知识资源引用；右侧 RAG 面板显示检索策略、候选池、层级、重排、模型、置信度、耗时与当前来源。
+- 验证：Docker 内 Vue 生产构建通过；知识入库异步 API 测试通过；Web 同源 `/api/projects` 代理可用。API 依赖层完整重建仍会在 Docker BuildKit 产生无输出等待，因此新增 `services/api/Dockerfile.runtime`，以已验证内部 API 镜像为基础只覆盖应用代码，并已用于重建运行中 API；不挂载或调用宿主机运行时。

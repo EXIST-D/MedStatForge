@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from threading import Thread
 from uuid import uuid4
 
 import yaml
@@ -236,11 +237,11 @@ def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionReco
         project_context=_agent_project_context(session, project_id),
         draft_creator=lambda question, dataset_id: _create_agent_plan_draft(session, project_id, question, dataset_id),
     )
-    metadata = {"tool_calls": reply.tool_calls, "rag_trace": reply.trace} if reply.trace else {"tool_calls": reply.tool_calls}
+    metadata = {"tool_calls": reply.tool_calls, "rag_trace": reply.trace, "sources": reply.sources or []}
     session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=reply.message, metadata_json=json.dumps(metadata, ensure_ascii=False)))
     record.persistent_note = update_persistent_note(record.persistent_note, message)
     record.pending_hitl_json = json.dumps(reply.pending_hitl or {}, ensure_ascii=False)
-    return {"message": reply.message, "tool_calls": reply.tool_calls, "rag_trace": reply.trace, "pending_hitl": reply.pending_hitl, "plan_draft": reply.plan_draft}
+    return {"message": reply.message, "tool_calls": reply.tool_calls, "rag_trace": reply.trace, "sources": reply.sources or [], "pending_hitl": reply.pending_hitl, "plan_draft": reply.plan_draft}
 
 
 def _write_reviewed_skill_config(config: dict[str, object]) -> None:
@@ -418,10 +419,11 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             content = next((str(item["content"]) for item in events if item["type"] == "content"), "")
             trace = next((item.get("rag_trace") for item in events if item["type"] == "trace"), None)
+            sources = next((item.get("sources") for item in events if item["type"] == "sources"), [])
             hitl = next((item.get("hitl") for item in events if item["type"] == "hitl_request"), None)
             calls = [str(item["name"]) for item in events if item["type"] == "tool_call"]
             record = _session_or_404(session, project_id, session_id)
-            session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=content, metadata_json=json.dumps({"tool_calls": calls, "rag_trace": trace}, ensure_ascii=False)))
+            session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=content, metadata_json=json.dumps({"tool_calls": calls, "rag_trace": trace, "sources": sources or []}, ensure_ascii=False)))
             record.persistent_note = update_persistent_note(record.persistent_note, message)
             record.pending_hitl_json = json.dumps(hitl or {}, ensure_ascii=False)
         # The SSE sentinel is deliberately the last record, after persistence.
@@ -487,48 +489,38 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
     return result
 
 
-@app.post("/api/projects/{project_id}/knowledge/upload-jobs", status_code=status.HTTP_202_ACCEPTED)
-async def create_knowledge_upload_job(project_id: str, resource_type: str, file: UploadFile = File(...)) -> dict[str, object]:
-    """Create and complete a traceable private ingestion job for the library UI.
+def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
+    """Run one private ingestion job outside the request lifecycle.
 
-    The current parser/indexer remains synchronous for deterministic local MVP
-    behavior, but every real stage is persisted so the client can poll it and
-    the implementation can later move unchanged to a background worker.
+    The durable job row is deliberately updated at each real parser/indexer
+    boundary.  This gives the browser observable progress now and is kept
+    independent from the statistics Redis Worker so a slow PDF cannot block
+    the request that accepted it.
     """
-    filename = Path(file.filename or "resource.txt").name
-    if Path(filename).suffix.lower() not in allowed_resource_suffixes:
-        raise HTTPException(status_code=415, detail="不支持的知识资源类型")
-    raw = await file.read()
-    job_id, resource_id = _id(), _id()
-    target = storage_root / "projects" / project_id / "resources" / f"{resource_id}_{filename}"
-    target.parent.mkdir(parents=True, exist_ok=True)
     with SessionLocal.begin() as session:
-        _project_or_404(session, project_id)
-        job = KnowledgeIngestionJobRecord(
-            id=job_id, project_id=project_id, filename=filename, resource_type=resource_type,
-            mime_type=file.content_type, storage_path=str(target), status="running", message="正在上传文件",
-            steps_json=json.dumps(_ingestion_steps(), ensure_ascii=False),
-        )
-        session.add(job)
-        _set_ingestion_step(job, "upload", status_value="running", percent=20, message="正在保存项目私有文件")
-        target.write_bytes(raw)
-        _set_ingestion_step(job, "upload", status_value="completed", percent=100, message="文件已保存")
-        _set_ingestion_step(job, "cleanup", status_value="running", percent=40, message="正在检查同名旧版本")
-        # Files remain immutable audit resources. We only report this step;
-        # no user evidence is silently deleted during an upload.
-        _set_ingestion_step(job, "cleanup", status_value="completed", percent=100, message="保留既有版本，未删除研究证据")
+        job = session.get(KnowledgeIngestionJobRecord, job_id)
+        if job is None:
+            return
+        target = Path(job.storage_path)
+        resource_id = _id()
         try:
+            _set_ingestion_step(job, "cleanup", status_value="running", percent=40, message="正在检查同名旧版本")
+            # Files remain immutable audit resources.  We report the explicit
+            # policy rather than silently deleting a researcher's evidence.
+            _set_ingestion_step(job, "cleanup", status_value="completed", percent=100, message="保留既有版本，未删除研究证据")
             _set_ingestion_step(job, "parse", status_value="running", percent=15, message="正在提取正文、页码和章节")
-            content, parsed_chunks = document_chunks(target, filename=filename, file_type=Path(filename).suffix.lower().lstrip(".").upper())
+            content, parsed_chunks = document_chunks(target, filename=job.filename, file_type=Path(job.filename).suffix.lower().lstrip(".").upper())
             if not content.strip():
                 raise ValueError("资源未提取到可检索文本")
             _set_ingestion_step(job, "parse", status_value="completed", percent=100, message=f"已生成 {len(parsed_chunks)} 个 L1/L2/L3 分层块")
             _set_ingestion_step(job, "parent_store", status_value="running", percent=30, message="正在保存块级父子关系")
-            resource = ResourceRecord(id=resource_id, project_id=project_id, name=filename, resource_type=resource_type,
-                                      mime_type=file.content_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
+            resource = ResourceRecord(id=resource_id, project_id=job.project_id, name=job.filename, resource_type=job.resource_type,
+                                      mime_type=job.mime_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
             session.add(resource); session.flush([resource])
-            _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=parsed_chunks)
+            _add_hierarchical_chunks(session, resource=resource, project_id=job.project_id, chunks=parsed_chunks)
             session.flush()
+            profile = method_profile(resource.id, [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource.id)])
+            session.add(MethodProfileRecord(resource_id=resource.id, status="completed", profile_json=json.dumps(profile, ensure_ascii=False)))
             _set_ingestion_step(job, "parent_store", status_value="completed", percent=100, message="L1/L2/L3 块与章节血缘已入库")
             _set_ingestion_step(job, "hybrid_index", status_value="running", percent=25, message="正在生成 BGE-M3 向量并写入 Hybrid 索引")
             _index_resource_chunks(session, resource.id)
@@ -542,8 +534,33 @@ async def create_knowledge_upload_job(project_id: str, resource_type: str, file:
                 if step["status"] == "running":
                     step.update({"status": "failed", "message": job.error_message})
             job.steps_json = json.dumps(steps, ensure_ascii=False)
+
+
+@app.post("/api/projects/{project_id}/knowledge/upload-jobs", status_code=status.HTTP_202_ACCEPTED)
+async def create_knowledge_upload_job(project_id: str, resource_type: str, file: UploadFile = File(...)) -> dict[str, object]:
+    """Accept an upload quickly, then expose real parser/indexer progress."""
+    filename = Path(file.filename or "resource.txt").name
+    if Path(filename).suffix.lower() not in allowed_resource_suffixes:
+        raise HTTPException(status_code=415, detail="不支持的知识资源类型")
+    raw = await file.read()
+    job_id = _id()
+    target = storage_root / "projects" / project_id / "resources" / f"{job_id}_{filename}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        job = KnowledgeIngestionJobRecord(
+            id=job_id, project_id=project_id, filename=filename, resource_type=resource_type,
+            mime_type=file.content_type, storage_path=str(target), status="running", message="正在上传文件",
+            steps_json=json.dumps(_ingestion_steps(), ensure_ascii=False),
+        )
+        session.add(job)
+        _set_ingestion_step(job, "upload", status_value="running", percent=20, message="正在保存项目私有文件")
+        target.write_bytes(raw)
+        _set_ingestion_step(job, "upload", status_value="completed", percent=100, message="文件已保存，等待解析任务")
         session.flush()
-        return _job_dict(job)
+        payload = _job_dict(job)
+    Thread(target=_run_knowledge_ingestion_job, args=(job_id, raw), daemon=True, name=f"knowledge-ingestion-{job_id[:8]}").start()
+    return payload
 
 
 @app.get("/api/projects/{project_id}/knowledge/upload-jobs/{job_id}")

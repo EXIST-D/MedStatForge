@@ -1,6 +1,7 @@
 import unittest
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -99,7 +100,13 @@ class ApiFlowTests(unittest.TestCase):
             files={"file": ("methods.txt", b"Methods: logistic regression adjusted for age.", "text/plain")},
         )
         self.assertEqual(created.status_code, 202)
-        job = self.client.get(f"/api/projects/{project['id']}/knowledge/upload-jobs/{created.json()['job_id']}")
+        job_id = created.json()["job_id"]
+        job = self.client.get(f"/api/projects/{project['id']}/knowledge/upload-jobs/{job_id}")
+        for _ in range(80):
+            if job.json()["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.05)
+            job = self.client.get(f"/api/projects/{project['id']}/knowledge/upload-jobs/{job_id}")
         resources = self.client.get(f"/api/projects/{project['id']}/resources")
 
         self.assertEqual(job.status_code, 200)
