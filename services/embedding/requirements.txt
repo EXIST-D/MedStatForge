@@ -1,8 +1,9 @@
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
 # CPU-only wheel: avoid downloading unused CUDA runtimes in the local RAG
-# container. Aliyun mirrors the PyTorch CPU wheel index for domestic builds.
---extra-index-url https://mirrors.aliyun.com/pytorch-wheels/cpu
+# container. The official CPU index is a narrowly scoped fallback; all other
+# packages remain on the domestic Aliyun PyPI source configured in Dockerfile.
+--extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.6.0+cpu
 sentence-transformers==3.4.1
 modelscope==1.39.1
