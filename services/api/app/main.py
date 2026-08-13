@@ -18,7 +18,7 @@ from sqlalchemy import delete, select
 
 from app.database import (
     ChunkRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord, RagTraceRecord,
-    ResearchMessageRecord, ResearchSessionRecord,
+    KnowledgeIngestionJobRecord, ResearchMessageRecord, ResearchSessionRecord,
     ResourceRecord, RunRecord, SessionLocal, init_database, utc_now,
 )
 from app.document_parser import document_chunks, section_chunks
@@ -118,6 +118,47 @@ def _resource_dict(resource: ResourceRecord) -> dict[str, object]:
     return {"id": resource.id, "project_id": resource.project_id, "name": resource.name, "resource_type": resource.resource_type,
             "mime_type": resource.mime_type, "storage_path": resource.storage_path, "content_sha256": resource.content_sha256,
             "created_at": resource.created_at.isoformat()}
+
+
+def _resource_summary(session, resource: ResourceRecord) -> dict[str, object]:
+    """Expose only durable ingestion metadata for the project library UI."""
+    payload = _resource_dict(resource)
+    chunks = session.scalars(select(ChunkRecord).where(ChunkRecord.resource_id == resource.id)).all()
+    payload["chunk_counts"] = {
+        "l1": sum(1 for item in chunks if item.chunk_level == 1),
+        "l2": sum(1 for item in chunks if item.chunk_level == 2),
+        "l3": sum(1 for item in chunks if item.chunk_level == 3),
+    }
+    payload["page_count"] = max((item.page_start or 1 for item in chunks), default=0)
+    payload["method_profile_status"] = "completed" if session.get(MethodProfileRecord, resource.id) else "not_generated"
+    payload["index_status"] = "indexed" if payload["chunk_counts"]["l3"] else "pending"
+    return payload
+
+
+def _ingestion_steps() -> list[dict[str, object]]:
+    return [
+        {"key": "upload", "label": "上传文件", "percent": 0, "status": "pending", "message": ""},
+        {"key": "cleanup", "label": "处理同名旧版本", "percent": 0, "status": "pending", "message": ""},
+        {"key": "parse", "label": "解析与三级分块", "percent": 0, "status": "pending", "message": ""},
+        {"key": "parent_store", "label": "父级块入库", "percent": 0, "status": "pending", "message": ""},
+        {"key": "hybrid_index", "label": "向量化与混合索引", "percent": 0, "status": "pending", "message": ""},
+    ]
+
+
+def _job_dict(job: KnowledgeIngestionJobRecord) -> dict[str, object]:
+    return {"job_id": job.id, "project_id": job.project_id, "filename": job.filename, "status": job.status,
+            "message": job.message, "steps": json.loads(job.steps_json or "[]"), "resource_id": job.resource_id,
+            "error_message": job.error_message, "created_at": job.created_at.isoformat(), "updated_at": job.updated_at.isoformat()}
+
+
+def _set_ingestion_step(job: KnowledgeIngestionJobRecord, key: str, *, status_value: str, percent: int, message: str) -> None:
+    steps = json.loads(job.steps_json or "[]")
+    for step in steps:
+        if step.get("key") == key:
+            step.update({"status": status_value, "percent": percent, "message": message})
+            break
+    job.steps_json = json.dumps(steps, ensure_ascii=False)
+    job.message = message
 
 
 def _chunk_dict(chunk: ChunkRecord) -> dict[str, object]:
@@ -446,12 +487,80 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
     return result
 
 
+@app.post("/api/projects/{project_id}/knowledge/upload-jobs", status_code=status.HTTP_202_ACCEPTED)
+async def create_knowledge_upload_job(project_id: str, resource_type: str, file: UploadFile = File(...)) -> dict[str, object]:
+    """Create and complete a traceable private ingestion job for the library UI.
+
+    The current parser/indexer remains synchronous for deterministic local MVP
+    behavior, but every real stage is persisted so the client can poll it and
+    the implementation can later move unchanged to a background worker.
+    """
+    filename = Path(file.filename or "resource.txt").name
+    if Path(filename).suffix.lower() not in allowed_resource_suffixes:
+        raise HTTPException(status_code=415, detail="不支持的知识资源类型")
+    raw = await file.read()
+    job_id, resource_id = _id(), _id()
+    target = storage_root / "projects" / project_id / "resources" / f"{resource_id}_{filename}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        job = KnowledgeIngestionJobRecord(
+            id=job_id, project_id=project_id, filename=filename, resource_type=resource_type,
+            mime_type=file.content_type, storage_path=str(target), status="running", message="正在上传文件",
+            steps_json=json.dumps(_ingestion_steps(), ensure_ascii=False),
+        )
+        session.add(job)
+        _set_ingestion_step(job, "upload", status_value="running", percent=20, message="正在保存项目私有文件")
+        target.write_bytes(raw)
+        _set_ingestion_step(job, "upload", status_value="completed", percent=100, message="文件已保存")
+        _set_ingestion_step(job, "cleanup", status_value="running", percent=40, message="正在检查同名旧版本")
+        # Files remain immutable audit resources. We only report this step;
+        # no user evidence is silently deleted during an upload.
+        _set_ingestion_step(job, "cleanup", status_value="completed", percent=100, message="保留既有版本，未删除研究证据")
+        try:
+            _set_ingestion_step(job, "parse", status_value="running", percent=15, message="正在提取正文、页码和章节")
+            content, parsed_chunks = document_chunks(target, filename=filename, file_type=Path(filename).suffix.lower().lstrip(".").upper())
+            if not content.strip():
+                raise ValueError("资源未提取到可检索文本")
+            _set_ingestion_step(job, "parse", status_value="completed", percent=100, message=f"已生成 {len(parsed_chunks)} 个 L1/L2/L3 分层块")
+            _set_ingestion_step(job, "parent_store", status_value="running", percent=30, message="正在保存块级父子关系")
+            resource = ResourceRecord(id=resource_id, project_id=project_id, name=filename, resource_type=resource_type,
+                                      mime_type=file.content_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
+            session.add(resource); session.flush([resource])
+            _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=parsed_chunks)
+            session.flush()
+            _set_ingestion_step(job, "parent_store", status_value="completed", percent=100, message="L1/L2/L3 块与章节血缘已入库")
+            _set_ingestion_step(job, "hybrid_index", status_value="running", percent=25, message="正在生成 BGE-M3 向量并写入 Hybrid 索引")
+            _index_resource_chunks(session, resource.id)
+            _set_ingestion_step(job, "hybrid_index", status_value="completed", percent=100, message="L3 叶块已写入 Dense + BM25 Hybrid 索引")
+            job.status, job.resource_id, job.message = "completed", resource.id, "知识库入库完成，可开始检索"
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            job.status, job.error_message, job.message = "failed", f"{type(exc).__name__}: {exc}", "知识库入库失败"
+            steps = json.loads(job.steps_json)
+            for step in steps:
+                if step["status"] == "running":
+                    step.update({"status": "failed", "message": job.error_message})
+            job.steps_json = json.dumps(steps, ensure_ascii=False)
+        session.flush()
+        return _job_dict(job)
+
+
+@app.get("/api/projects/{project_id}/knowledge/upload-jobs/{job_id}")
+def get_knowledge_upload_job(project_id: str, job_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        job = session.get(KnowledgeIngestionJobRecord, job_id)
+        if job is None or job.project_id != project_id:
+            raise HTTPException(status_code=404, detail="知识库入库任务不存在")
+        return _job_dict(job)
+
+
 @app.get("/api/projects/{project_id}/resources")
 def list_resources(project_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _project_or_404(session, project_id)
         rows = session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id).order_by(ResourceRecord.created_at)).all()
-        return {"resources": [_resource_dict(item) for item in rows]}
+        return {"resources": [_resource_summary(session, item) for item in rows]}
 
 
 @app.get("/api/resources/{resource_id}/chunks")

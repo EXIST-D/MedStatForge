@@ -149,6 +149,25 @@ class ResearchMessageRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class KnowledgeIngestionJobRecord(Base):
+    """Durable, project-private progress record for one uploaded knowledge file."""
+    __tablename__ = "knowledge_ingestion_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued")
+    message: Mapped[str] = mapped_column(Text, nullable=False, default="等待上传")
+    steps_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    resource_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
 database_url = os.getenv("DATABASE_URL", "sqlite:////tmp/medstatforge.db")
 engine = create_engine(
     database_url,
