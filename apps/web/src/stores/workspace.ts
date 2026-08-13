@@ -5,7 +5,7 @@ import type { Dataset, Plan, Project, Resource, Run, View } from '@/types/worksp
 export const useWorkspaceStore = defineStore('workspace', {
   state: () => ({
     projects: [] as Project[], selected: null as Project | null, resources: [] as Resource[], datasets: [] as Dataset[],
-    plans: [] as Plan[], runs: [] as Run[], active: 'assistant' as View, notice: '', theme: 'light' as 'light' | 'dark',
+    plans: [] as Plan[], runs: [] as Run[], active: 'assistant' as View, notice: '', theme: 'light' as 'light' | 'dark', historyOpen: false,
   }),
   getters: {
     projectMeta: (state) => state.selected ? `${state.resources.length} 份资源 · ${state.datasets.length} 个数据集 · 项目私有` : '创建项目以开始',

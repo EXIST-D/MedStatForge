@@ -497,37 +497,59 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
     independent from the statistics Redis Worker so a slow PDF cannot block
     the request that accepted it.
     """
-    with SessionLocal.begin() as session:
-        job = session.get(KnowledgeIngestionJobRecord, job_id)
-        if job is None:
-            return
-        target = Path(job.storage_path)
+    def update_stage(key: str, status_value: str, percent: int, message: str) -> None:
+        # A separate transaction per observable boundary is intentional: the
+        # UI polls this row while parsing/embedding is still running.
+        with SessionLocal.begin() as session:
+            job = session.get(KnowledgeIngestionJobRecord, job_id)
+            if job is not None:
+                _set_ingestion_step(job, key, status_value=status_value, percent=percent, message=message)
+
+    try:
+        with SessionLocal() as session:
+            job = session.get(KnowledgeIngestionJobRecord, job_id)
+            if job is None:
+                return
+            project_id, filename, resource_type = job.project_id, job.filename, job.resource_type
+            mime_type, target = job.mime_type, Path(job.storage_path)
+
+        update_stage("cleanup", "running", 40, "正在检查同名旧版本")
+        # Files remain immutable audit resources.  We report the explicit
+        # policy rather than silently deleting a researcher's evidence.
+        update_stage("cleanup", "completed", 100, "保留既有版本，未删除研究证据")
+        update_stage("parse", "running", 15, "正在提取正文、页码和章节")
+        content, parsed_chunks = document_chunks(target, filename=filename, file_type=Path(filename).suffix.lower().lstrip(".").upper())
+        if not content.strip():
+            raise ValueError("资源未提取到可检索文本")
+        update_stage("parse", "completed", 100, f"已生成 {len(parsed_chunks)} 个 L1/L2/L3 分层块")
+
         resource_id = _id()
-        try:
-            _set_ingestion_step(job, "cleanup", status_value="running", percent=40, message="正在检查同名旧版本")
-            # Files remain immutable audit resources.  We report the explicit
-            # policy rather than silently deleting a researcher's evidence.
-            _set_ingestion_step(job, "cleanup", status_value="completed", percent=100, message="保留既有版本，未删除研究证据")
-            _set_ingestion_step(job, "parse", status_value="running", percent=15, message="正在提取正文、页码和章节")
-            content, parsed_chunks = document_chunks(target, filename=job.filename, file_type=Path(job.filename).suffix.lower().lstrip(".").upper())
-            if not content.strip():
-                raise ValueError("资源未提取到可检索文本")
-            _set_ingestion_step(job, "parse", status_value="completed", percent=100, message=f"已生成 {len(parsed_chunks)} 个 L1/L2/L3 分层块")
-            _set_ingestion_step(job, "parent_store", status_value="running", percent=30, message="正在保存块级父子关系")
-            resource = ResourceRecord(id=resource_id, project_id=job.project_id, name=job.filename, resource_type=job.resource_type,
-                                      mime_type=job.mime_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
+        update_stage("parent_store", "running", 30, "正在保存块级父子关系")
+        with SessionLocal.begin() as session:
+            resource = ResourceRecord(id=resource_id, project_id=project_id, name=filename, resource_type=resource_type,
+                                      mime_type=mime_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
             session.add(resource); session.flush([resource])
-            _add_hierarchical_chunks(session, resource=resource, project_id=job.project_id, chunks=parsed_chunks)
+            _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=parsed_chunks)
             session.flush()
             profile = method_profile(resource.id, [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource.id)])
             session.add(MethodProfileRecord(resource_id=resource.id, status="completed", profile_json=json.dumps(profile, ensure_ascii=False)))
-            _set_ingestion_step(job, "parent_store", status_value="completed", percent=100, message="L1/L2/L3 块与章节血缘已入库")
-            _set_ingestion_step(job, "hybrid_index", status_value="running", percent=25, message="正在生成 BGE-M3 向量并写入 Hybrid 索引")
-            _index_resource_chunks(session, resource.id)
-            _set_ingestion_step(job, "hybrid_index", status_value="completed", percent=100, message="L3 叶块已写入 Dense + BM25 Hybrid 索引")
-            job.status, job.resource_id, job.message = "completed", resource.id, "知识库入库完成，可开始检索"
-        except Exception as exc:
+        update_stage("parent_store", "completed", 100, "L1/L2/L3 块与章节血缘已入库")
+
+        update_stage("hybrid_index", "running", 25, "正在生成 BGE-M3 向量并写入 Hybrid 索引")
+        with SessionLocal.begin() as session:
+            _index_resource_chunks(session, resource_id)
+            job = session.get(KnowledgeIngestionJobRecord, job_id)
+            if job is not None:
+                _set_ingestion_step(job, "hybrid_index", status_value="completed", percent=100, message="L3 叶块已写入 Dense + BM25 Hybrid 索引")
+                job.status, job.resource_id, job.message = "completed", resource_id, "知识库入库完成，可开始检索"
+    except Exception as exc:
+        target = locals().get("target")
+        if isinstance(target, Path):
             target.unlink(missing_ok=True)
+        with SessionLocal.begin() as session:
+            job = session.get(KnowledgeIngestionJobRecord, job_id)
+            if job is None:
+                return
             job.status, job.error_message, job.message = "failed", f"{type(exc).__name__}: {exc}", "知识库入库失败"
             steps = json.loads(job.steps_json)
             for step in steps:

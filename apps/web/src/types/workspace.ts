@@ -9,7 +9,7 @@ export type Resource = {
   page_count?: number; chunk_counts?: { l1: number; l2: number; l3: number }
   index_status?: 'pending' | 'indexed'; method_profile_status?: 'not_generated' | 'completed'
 }
-export type ResearchSession = { id: string; title: string; persistent_note: string; pending_hitl?: Record<string, any> }
+export type ResearchSession = { id: string; title: string; persistent_note: string; pending_hitl?: Record<string, any>; created_at?: string; updated_at?: string }
 export type ResearchMessage = { id?: string; role: 'user' | 'assistant'; content: string; metadata?: Record<string, any> }
 export type AgentEvent = { type: string; label?: string; stage?: string; name?: string; status?: string; content?: string; rag_trace?: Record<string, any>; hitl?: Record<string, any>; sources?: any[] }
 export type IngestionStep = { key: string; label: string; percent: number; status: 'pending' | 'running' | 'completed' | 'failed'; message: string }

@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useKnowledgeStore } from '@/stores/knowledge'
-import KnowledgeUpload from './KnowledgeUpload.vue'
-import IngestionProgress from './IngestionProgress.vue'
+import SuperMewUploadSection from './SuperMewUploadSection.vue'
+import DocumentItem from './DocumentItem.vue'
 import ResourceList from './ResourceList.vue'
-
-const workspace = useWorkspaceStore(); const knowledge = useKnowledgeStore(); const { selected, resources } = storeToRefs(workspace); const search = ref('')
+import type { Resource } from '@/types/workspace'
+const workspace = useWorkspaceStore(); const knowledge = useKnowledgeStore(); const { selected, resources } = storeToRefs(workspace); const query = ref(''); const inspected = ref<Resource | null>(null)
+const filtered = computed(() => resources.value.filter((resource) => resource.name.toLowerCase().includes(query.value.trim().toLowerCase())))
+const totalChunks = computed(() => resources.value.reduce((total, resource) => total + (resource.chunk_counts?.l3 || 0), 0))
 async function upload() { if (!selected.value) return; try { await knowledge.upload(selected.value.id); await workspace.refreshCurrentProject(); workspace.notice = '知识资源已完成分块、MethodProfile 与 Hybrid 索引。' } catch (error) { workspace.notice = error instanceof Error ? error.message : '入库失败' } }
-async function runSearch() { if (!selected.value || !search.value.trim()) return; await knowledge.search(selected.value.id, search.value) }
+function inspect(resource: Resource) { inspected.value = inspected.value?.id === resource.id ? null : resource; knowledge.focusedResourceId = resource.id }
+onMounted(() => { if (selected.value) void workspace.refreshCurrentProject() })
 </script>
-
-<template>
-  <section class="knowledge-workspace"><header class="knowledge-intro"><div><p class="panel-eyebrow">PRIVATE KNOWLEDGE BASE</p><h3>知识库 <span>项目私有</span></h3><p>文献、代码、问卷量表与研究规范会被解析为可追溯的分层证据，供 RAG 和研究助手使用。</p></div><div class="knowledge-stats"><span><b>{{ resources.length }}</b>资源</span><span><b>{{ resources.reduce((sum, item) => sum + (item.chunk_counts?.l3 || 0), 0) }}</b>L3 叶块</span></div></header><KnowledgeUpload :disabled="!selected" @upload="upload" /><IngestionProgress :job="knowledge.activeJob" /><section class="library-search"><input v-model="search" placeholder="在当前知识库检索统计方法、变量定义或章节证据" @keyup.enter="runSearch"><button type="button" :disabled="!search.trim()" @click="runSearch">检索</button></section><section v-if="knowledge.evidence" class="library-evidence"><p><strong>检索结果</strong><span>{{ knowledge.evidence.results?.length || 0 }} 条命中 · {{ knowledge.evidence.retrieval_mode }}</span></p><button v-for="result in knowledge.evidence.results?.slice(0, 4)" :key="result.chunk_id" type="button" @click="knowledge.focusedResourceId = result.resource_id"><b>{{ result.resource_name }}</b><span>{{ result.citation?.section }} · 页 {{ result.citation?.page || '—' }}</span><small>{{ result.excerpt }}</small></button></section><ResourceList :resources="resources" :focused-id="knowledge.focusedResourceId" /></section>
-</template>
+<template><section class="settings-panel"><header class="settings-header"><div><span class="panel-eyebrow">MEDSTATFORGE MEMORY</span><h1>知识库 <em>项目私有</em></h1><p>管理研究助手可以检索的文献、代码、量表说明、分层块和混合索引。</p></div><button type="button" class="settings-refresh-btn" @click="workspace.refreshCurrentProject">↻ 刷新数据</button></header><section class="settings-stats"><article><span>文档总数</span><strong>{{ resources.length }}</strong><small>当前研究项目</small></article><article><span>可检索片段</span><strong>{{ totalChunks.toLocaleString() }}</strong><small>Milvus L3 叶子分块</small></article><article><span>索引状态</span><strong>{{ knowledge.isUploading ? '同步中' : '正常' }}</strong><small>{{ knowledge.activeJob?.message || '服务已连接' }}</small></article><article><span>支持格式</span><strong>10+</strong><small>PDF · Word · Excel · HTML</small></article></section><div class="settings-grid"><section class="documents-section"><div class="documents-section-head"><div><h2>全部文档</h2><p>{{ filtered.length }} 份资料可供研究助手检索</p></div><label class="document-search"><span>⌕</span><input v-model="query" type="search" placeholder="搜索文档名称…"></label></div><div class="document-table-head"><span>名称</span><span>片段</span><span>状态</span><span></span></div><div v-if="!filtered.length" class="empty-documents"><span>▱</span><h3>{{ query ? '没有匹配的文档' : '知识库还是空的' }}</h3><p>{{ query ? '换一个关键词试试。' : '从右侧上传第一份资料，让 MedStatForge 开始构建证据。' }}</p></div><div v-else class="documents-list"><DocumentItem v-for="resource in filtered" :key="resource.id" :resource="resource" @inspect="inspect" /></div><ResourceList v-if="inspected" :resources="[inspected]" :focused-id="inspected.id" /></section><SuperMewUploadSection :disabled="!selected" @upload="upload" /></div></section></template>
