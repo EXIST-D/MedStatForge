@@ -116,6 +116,22 @@ class ApiFlowTests(unittest.TestCase):
         self.assertGreater(resources.json()["resources"][0]["chunk_counts"]["l3"], 0)
         self.assertEqual(resources.json()["resources"][0]["index_status"], "indexed")
 
+    def test_session_listing_includes_persisted_message_count(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "会话列表计数"}).json()
+        session = self.client.post(
+            f"/api/projects/{project['id']}/sessions",
+            json={"title": "统计讨论"},
+        ).json()
+        self.client.post(
+            f"/api/projects/{project['id']}/sessions/{session['id']}/messages",
+            json={"role": "user", "content": "请说明分析路径"},
+        )
+
+        listed = self.client.get(f"/api/projects/{project['id']}/sessions")
+
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.json()["sessions"][0]["message_count"], 1)
+
     def test_method_profile_preserves_evidence_excerpt(self) -> None:
         project = self.client.post("/api/projects", json={"name": "Methods"}).json()
         resource = self.client.post(

@@ -15,7 +15,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from app.database import (
     ChunkRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord, RagTraceRecord,
@@ -173,9 +173,10 @@ def _session_or_404(session, project_id: str, session_id: str) -> ResearchSessio
     return record
 
 
-def _session_dict(record: ResearchSessionRecord) -> dict[str, object]:
+def _session_dict(record: ResearchSessionRecord, *, message_count: int | None = None) -> dict[str, object]:
     return {"id": record.id, "project_id": record.project_id, "title": record.title, "persistent_note": record.persistent_note,
-            "pending_hitl": json.loads(record.pending_hitl_json or "{}"), "created_at": record.created_at.isoformat(), "updated_at": record.updated_at.isoformat()}
+            "pending_hitl": json.loads(record.pending_hitl_json or "{}"), "message_count": message_count,
+            "created_at": record.created_at.isoformat(), "updated_at": record.updated_at.isoformat()}
 
 
 def _message_dict(record: ResearchMessageRecord) -> dict[str, object]:
@@ -370,7 +371,12 @@ def list_research_sessions(project_id: str) -> dict[str, list[dict[str, object]]
     with SessionLocal() as session:
         _project_or_404(session, project_id)
         rows = session.scalars(select(ResearchSessionRecord).where(ResearchSessionRecord.project_id == project_id).order_by(ResearchSessionRecord.updated_at.desc())).all()
-        return {"sessions": [_session_dict(row) for row in rows]}
+        counts = dict(session.execute(
+            select(ResearchMessageRecord.session_id, func.count(ResearchMessageRecord.id))
+            .where(ResearchMessageRecord.session_id.in_([row.id for row in rows]))
+            .group_by(ResearchMessageRecord.session_id)
+        ).all()) if rows else {}
+        return {"sessions": [_session_dict(row, message_count=int(counts.get(row.id, 0))) for row in rows]}
 
 
 @app.get("/api/projects/{project_id}/sessions/{session_id}")
