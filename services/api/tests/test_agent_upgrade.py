@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.agent_runtime import build_research_graph
+from app.rag_orchestrator import build_rag_orchestration_graph
 
 
 class ResearchAgentUpgradeTests(unittest.TestCase):
@@ -80,6 +81,14 @@ class ResearchAgentUpgradeTests(unittest.TestCase):
         self.assertTrue(hasattr(graph, "invoke"))
         self.assertIn("prepare_context", graph.get_graph().nodes)
         self.assertIn("agent_turn", graph.get_graph().nodes)
+        self.assertIn("finalize", graph.get_graph().nodes)
+
+    def test_complex_rag_uses_a_langgraph_orchestration_graph(self) -> None:
+        graph = build_rag_orchestration_graph()
+
+        self.assertIn("classify_complexity", graph.get_graph().nodes)
+        self.assertIn("parallel_sub_agents", graph.get_graph().nodes)
+        self.assertIn("evidence_grade", graph.get_graph().nodes)
         self.assertIn("finalize", graph.get_graph().nodes)
 
 
