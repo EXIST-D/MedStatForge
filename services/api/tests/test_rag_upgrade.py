@@ -184,3 +184,4 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertNotIn('"onnx/*"', entrypoint)
         self.assertIn("hf-mirror.com", entrypoint)
         self.assertIn("embedding_server:app", entrypoint)
+        self.assertIn("_cached_model_dir", entrypoint)
