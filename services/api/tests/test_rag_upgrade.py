@@ -175,6 +175,7 @@ class RagUpgradeTests(unittest.TestCase):
 
         self.assertIn("snapshot_download", app_source)
         self.assertIn("modelscope", requirements)
+        self.assertIn('MODELSCOPE_CACHE', app_source)
 
     def test_embedding_entrypoint_preloads_only_sentence_transformer_artifacts(self) -> None:
         entrypoint = Path("/repo/services/embedding/entrypoint.py").read_text(encoding="utf-8")
