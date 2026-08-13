@@ -12,11 +12,13 @@ import yaml
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
 from app.database import (
     ChunkRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord, RagTraceRecord,
+    ResearchMessageRecord, ResearchSessionRecord,
     ResourceRecord, RunRecord, SessionLocal, init_database, utc_now,
 )
 from app.document_parser import document_chunks, section_chunks
@@ -25,6 +27,7 @@ from app.queueing import enqueue
 from app.skill_adapter import confirm as confirm_skill
 from app.milvus_store import index_chunks
 from app.rag_orchestrator import run_rag
+from app.agent_runtime import SPECIALIST_TOOLS, respond as agent_respond, session_title, stream_reply, update_persistent_note
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
@@ -80,6 +83,15 @@ class RagResumeInput(BaseModel):
     answer: str = Field(min_length=1, max_length=4_000)
 
 
+class SessionInput(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    message: str | None = Field(default=None, min_length=1, max_length=10_000)
+
+
+class SessionMessageInput(BaseModel):
+    message: str = Field(min_length=1, max_length=10_000)
+
+
 def _id() -> str:
     return str(uuid4())
 
@@ -110,6 +122,44 @@ def _resource_dict(resource: ResourceRecord) -> dict[str, object]:
 
 def _chunk_dict(chunk: ChunkRecord) -> dict[str, object]:
     return {"id": chunk.id, "resource_id": chunk.resource_id, "project_id": chunk.project_id, "ordinal": chunk.ordinal, "section": chunk.section, "text": chunk.text, "page_start": chunk.page_start, "page_number": chunk.page_start, "filename": chunk.filename, "file_type": chunk.file_type, "chunk_level": chunk.chunk_level, "chunk_idx": chunk.chunk_idx, "parent_chunk_id": chunk.parent_chunk_id, "root_chunk_id": chunk.root_chunk_id}
+
+
+def _session_or_404(session, project_id: str, session_id: str) -> ResearchSessionRecord:
+    record = session.get(ResearchSessionRecord, session_id)
+    if record is None or record.project_id != project_id:
+        raise HTTPException(status_code=404, detail="研究会话不存在")
+    return record
+
+
+def _session_dict(record: ResearchSessionRecord) -> dict[str, object]:
+    return {"id": record.id, "project_id": record.project_id, "title": record.title, "persistent_note": record.persistent_note,
+            "pending_hitl": json.loads(record.pending_hitl_json or "{}"), "created_at": record.created_at.isoformat(), "updated_at": record.updated_at.isoformat()}
+
+
+def _message_dict(record: ResearchMessageRecord) -> dict[str, object]:
+    return {"id": record.id, "role": record.role, "content": record.content, "metadata": json.loads(record.metadata_json or "{}"), "created_at": record.created_at.isoformat()}
+
+
+def _session_history(session, session_id: str) -> list[dict[str, str]]:
+    rows = session.scalars(select(ResearchMessageRecord).where(ResearchMessageRecord.session_id == session_id).order_by(ResearchMessageRecord.created_at)).all()
+    return [{"role": row.role, "content": row.content} for row in rows]
+
+
+def _project_chunks(session, project_id: str) -> list[dict[str, object]]:
+    return [_chunk_dict(item) for item in session.scalars(select(ChunkRecord).where(ChunkRecord.project_id == project_id)).all()]
+
+
+def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionRecord, message: str) -> dict[str, object]:
+    """Store one natural-language turn and the safe Agent response atomically."""
+    history = _session_history(session, record.id)
+    pending = json.loads(record.pending_hitl_json or "{}") or None
+    session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=message, metadata_json="{}"))
+    reply = agent_respond(project_id, message, history, record.persistent_note, _project_chunks(session, project_id), pending_hitl=pending)
+    metadata = {"tool_calls": reply.tool_calls, "rag_trace": reply.trace} if reply.trace else {"tool_calls": reply.tool_calls}
+    session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=reply.message, metadata_json=json.dumps(metadata, ensure_ascii=False)))
+    record.persistent_note = update_persistent_note(record.persistent_note, message)
+    record.pending_hitl_json = json.dumps(reply.pending_hitl or {}, ensure_ascii=False)
+    return {"message": reply.message, "tool_calls": reply.tool_calls, "rag_trace": reply.trace, "pending_hitl": reply.pending_hitl}
 
 
 def _write_reviewed_skill_config(config: dict[str, object]) -> None:
@@ -209,6 +259,81 @@ def _rag_response(session, *, project_id: str, question: str, top_k: int = 8, tr
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"service": "medstatforge-api", "status": "ok"}
+
+
+@app.get("/api/projects/{project_id}/agent/tools")
+def agent_tools(project_id: str) -> dict[str, object]:
+    """Expose the safe specialist contracts; confirmation/execution are absent."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+    return {"tools": SPECIALIST_TOOLS, "tool_budget": int(os.getenv("AGENT_MAX_TOOL_CALLS", "3")),
+            "safety": "统计方案确认和执行只能经人工审阅端点与 Redis Worker，不能由 Agent tool 调用"}
+
+
+@app.post("/api/projects/{project_id}/sessions", status_code=status.HTTP_201_CREATED)
+def create_research_session(project_id: str, payload: SessionInput = SessionInput()) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        opening = payload.message or ""
+        record = ResearchSessionRecord(id=_id(), project_id=project_id, title=(payload.title or session_title(opening)).strip())
+        session.add(record)
+        if opening:
+            _persist_agent_turn(session, project_id=project_id, record=record, message=opening)
+        session.flush()
+        return _session_dict(record)
+
+
+@app.get("/api/projects/{project_id}/sessions")
+def list_research_sessions(project_id: str) -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(select(ResearchSessionRecord).where(ResearchSessionRecord.project_id == project_id).order_by(ResearchSessionRecord.updated_at.desc())).all()
+        return {"sessions": [_session_dict(row) for row in rows]}
+
+
+@app.get("/api/projects/{project_id}/sessions/{session_id}")
+def get_research_session(project_id: str, session_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        record = _session_or_404(session, project_id, session_id)
+        return {**_session_dict(record), "messages": [_message_dict(row) for row in session.scalars(select(ResearchMessageRecord).where(ResearchMessageRecord.session_id == record.id).order_by(ResearchMessageRecord.created_at)).all()]}
+
+
+@app.post("/api/projects/{project_id}/sessions/{session_id}/messages")
+def send_research_message(project_id: str, session_id: str, payload: SessionMessageInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        record = _session_or_404(session, project_id, session_id)
+        return _persist_agent_turn(session, project_id=project_id, record=record, message=payload.message.strip())
+
+
+@app.post("/api/projects/{project_id}/sessions/{session_id}/chat/stream")
+def stream_research_message(project_id: str, session_id: str, payload: SessionMessageInput) -> StreamingResponse:
+    """Stream observable Agent steps, tool use, RAG Trace and HITL state as SSE."""
+    with SessionLocal.begin() as session:
+        record = _session_or_404(session, project_id, session_id)
+        history = _session_history(session, record.id)
+        pending = json.loads(record.pending_hitl_json or "{}") or None
+        chunks = _project_chunks(session, project_id)
+        # Persist before returning the generator, so disconnects retain the user
+        # request. The generated response is persisted after the synchronous
+        # stream planner finishes below.
+        session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=payload.message.strip(), metadata_json="{}"))
+        events = list(stream_reply(project_id, payload.message.strip(), history, record.persistent_note, chunks, pending_hitl=pending))
+        content = next((str(item["content"]) for item in events if item["type"] == "content"), "")
+        trace = next((item.get("rag_trace") for item in events if item["type"] == "trace"), None)
+        hitl = next((item.get("hitl") for item in events if item["type"] == "hitl_request"), None)
+        calls = [str(item["name"]) for item in events if item["type"] == "tool_call"]
+        session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=content, metadata_json=json.dumps({"tool_calls": calls, "rag_trace": trace}, ensure_ascii=False)))
+        record.persistent_note = update_persistent_note(record.persistent_note, payload.message)
+        record.pending_hitl_json = json.dumps(hitl or {}, ensure_ascii=False)
+
+    def generate():
+        for event in events:
+            if event["type"] == "done":
+                yield "data: [DONE]\n\n"
+            else:
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/projects", status_code=status.HTTP_201_CREATED)
