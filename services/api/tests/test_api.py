@@ -132,6 +132,21 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(listed.json()["sessions"][0]["message_count"], 1)
 
+    def test_project_resource_can_be_deleted_with_derived_chunks(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "删除知识资源"}).json()
+        resource = self.client.post(
+            f"/api/projects/{project['id']}/resources/text",
+            json={"name": "delete-me.txt", "resource_type": "paper", "content": "Methods: logistic regression."},
+        ).json()
+
+        deleted = self.client.delete(f"/api/projects/{project['id']}/resources/{resource['id']}")
+        resources = self.client.get(f"/api/projects/{project['id']}/resources")
+        chunks = self.client.get(f"/api/resources/{resource['id']}/chunks")
+
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(resources.json()["resources"], [])
+        self.assertEqual(chunks.status_code, 404)
+
     def test_method_profile_preserves_evidence_excerpt(self) -> None:
         project = self.client.post("/api/projects", json={"name": "Methods"}).json()
         resource = self.client.post(

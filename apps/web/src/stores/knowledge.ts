@@ -5,6 +5,7 @@ import type { IngestionJob } from '@/types/workspace'
 export const useKnowledgeStore = defineStore('knowledge', {
   state: () => ({ selectedFile: null as File | null, activeJob: null as IngestionJob | null, isUploading: false, evidence: null as any, focusedResourceId: '' as string, pollTimer: 0 as number | 0 }),
   actions: {
+    jobStorageKey(projectId: string) { return `medstatforge:knowledge-job:${projectId}` },
     selectFile(file: File) {
       this.selectedFile = file
       // The SuperMew-style panel needs to be informative before the request
@@ -28,7 +29,21 @@ export const useKnowledgeStore = defineStore('knowledge', {
       const form = new FormData(); form.append('file', this.selectedFile)
       const response = await fetch(`${api}/api/projects/${projectId}/knowledge/upload-jobs?resource_type=paper`, { method: 'POST', body: form })
       const body = await response.json(); if (!response.ok) { this.isUploading = false; throw new Error(body.detail || '上传失败') }
-      this.activeJob = body; await this.poll(projectId, body.job_id)
+      this.activeJob = body
+      window.localStorage.setItem(this.jobStorageKey(projectId), body.job_id)
+      await this.poll(projectId, body.job_id)
+    },
+    async resume(projectId: string) {
+      const jobId = window.localStorage.getItem(this.jobStorageKey(projectId))
+      if (!jobId) return
+      try {
+        const job = await request<IngestionJob>(`/api/projects/${projectId}/knowledge/upload-jobs/${jobId}`)
+        this.activeJob = job
+        this.isUploading = job.status === 'queued' || job.status === 'running'
+        if (this.isUploading) await this.poll(projectId, jobId)
+      } catch {
+        window.localStorage.removeItem(this.jobStorageKey(projectId))
+      }
     },
     async poll(projectId: string, jobId: string) {
       const pollOnce = async () => {

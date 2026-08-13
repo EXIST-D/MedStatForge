@@ -60,6 +60,27 @@ def index_chunks(chunks: list[dict[str, object]]) -> None:
     client.flush(collection_name=COLLECTION)
     client.load_collection(collection_name=COLLECTION)
 
+
+def delete_resource_chunks(chunk_ids: list[str]) -> None:
+    """Remove the vector copies for a resource being deleted from its project.
+
+    Database rows remain the source of truth, but deleting the corresponding
+    Milvus ids prevents stale private evidence from appearing in a later
+    project-scoped hybrid search.
+    """
+    if not chunk_ids or os.getenv("MILVUS_ENABLED", "false").lower() != "true":
+        return
+    try:
+        client = _client()
+        if not client.has_collection(COLLECTION):
+            return
+        ids = ",".join(str(milvus_id(chunk_id)) for chunk_id in chunk_ids)
+        client.delete(collection_name=COLLECTION, filter=f"id in [{ids}]")
+    except Exception:
+        # A database delete is still correct and private.  Reindexing remains
+        # available if an external vector service is temporarily unavailable.
+        return
+
 def native_hybrid_search(project_id: str, query: str, dense_embedding: list[float], limit: int = 30) -> list[dict[str, object]]:
     """Native Milvus sparse BM25 + dense HNSW fusion with RRF, leaf-only."""
     from pymilvus import AnnSearchRequest, RRFRanker

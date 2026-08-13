@@ -13,4 +13,4 @@ export type ResearchSession = { id: string; title: string; persistent_note: stri
 export type ResearchMessage = { id?: string; role: 'user' | 'assistant'; content: string; metadata?: Record<string, any> }
 export type AgentEvent = { type: string; label?: string; stage?: string; name?: string; status?: string; content?: string; rag_trace?: Record<string, any>; hitl?: Record<string, any>; sources?: any[] }
 export type IngestionStep = { key: string; label: string; percent: number; status: 'pending' | 'running' | 'completed' | 'failed'; message: string }
-export type IngestionJob = { job_id: string; filename: string; status: 'queued' | 'running' | 'completed' | 'failed'; message: string; steps: IngestionStep[]; resource_id?: string; error_message?: string }
+export type IngestionJob = { job_id: string; filename: string; status: 'queued' | 'running' | 'completed' | 'failed'; message: string; steps: IngestionStep[]; resource_id?: string; error_message?: string; updated_at?: string }

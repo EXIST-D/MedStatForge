@@ -13,7 +13,7 @@ import yaml
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
@@ -26,7 +26,7 @@ from app.document_parser import document_chunks, section_chunks
 from app.profiles import csv_profile, method_profile
 from app.queueing import enqueue
 from app.skill_adapter import confirm as confirm_skill
-from app.milvus_store import index_chunks
+from app.milvus_store import delete_resource_chunks, index_chunks
 from app.rag_orchestrator import run_rag
 from app.agent_runtime import SPECIALIST_TOOLS, respond as agent_respond, session_title, stream_reply, update_persistent_note
 
@@ -613,6 +613,29 @@ def list_chunks(resource_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _resource_or_404(session, resource_id)
         return {"chunks": [_chunk_dict(item) for item in _chunks_for_resource(session, resource_id)]}
+
+
+@app.delete("/api/projects/{project_id}/resources/{resource_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+def delete_resource(project_id: str, resource_id: str) -> Response:
+    """Delete one project-private resource and all derived evidence safely."""
+    storage_path: Path | None = None
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        resource = _resource_or_404(session, resource_id)
+        if resource.project_id != project_id:
+            raise HTTPException(status_code=404, detail="知识资源不存在")
+        chunks = _chunks_for_resource(session, resource_id)
+        delete_resource_chunks([chunk.id for chunk in chunks if chunk.chunk_level == 3])
+        storage_path = Path(resource.storage_path) if resource.storage_path else None
+        session.delete(resource)
+    if storage_path is not None:
+        try:
+            root = storage_root.resolve()
+            if root in storage_path.resolve().parents:
+                storage_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/api/projects/{project_id}/knowledge/reindex")
