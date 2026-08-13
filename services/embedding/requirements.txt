@@ -1,7 +1,7 @@
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
-# Tsinghua PyPI ships the Linux CPU wheel. Avoid the official PyTorch wheel host
+# Aliyun PyPI ships the Linux CPU wheel. Avoid the official PyTorch wheel host
 # here because it is the source that timed out in the original isolated build.
-torch==2.5.1
+torch==2.6.0
 sentence-transformers==3.4.1
 modelscope==1.39.1
