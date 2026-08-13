@@ -85,3 +85,8 @@
 - 本轮 API 镜像重建由于依赖层完整重装耗时约 7 分钟，已改为后台导出；待导出完成后强制重建 API/Web 容器，并用同源 SSE 路径做最终验收。
 - 最终容器验收完成：新 API/Web 镜像已标记为 Compose 默认 `latest` 并强制重建；Compose 中 API、Web、embedding、PostgreSQL、Redis、Milvus 全部运行。隔离 API 容器回归 34 tests OK，Vue 生产构建 OK。
 - 同源真实会话验收完成：`http://127.0.0.1:5173/api/.../chat/stream` 返回 200，包含 `agent_step`、`tool_call`、`token`、`trace`、`[DONE]`；检索实际走 `bge_m3_service`、1024 维、Milvus native hybrid。未注入或持久化外部模型密钥，因而此验收使用确定性安全回退；配置运行时密钥后同一图将启用 `create_agent`。
+
+## 2026-08-13：前端工作台重构
+
+- 用户授权将当前单页 MVP 重构为可维护的 Chat、知识库、Sidebar、History、Trace 组件与 Pinia Store；默认主题从暗色切换为亮色临床研究档案风格。
+- 重构同时升级后端为真实知识入库任务：前端将展示上传、旧版本处理、解析/三级分块、父级块入库、BGE-M3 + Milvus Hybrid 索引的实际阶段，而不是以模拟进度代替。

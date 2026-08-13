@@ -92,6 +92,23 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(response.json()["name"], "methods.txt")
         self.assertTrue(os.path.isfile(response.json()["storage_path"]))
 
+    def test_async_knowledge_ingestion_exposes_real_pipeline_steps_and_resource_counts(self) -> None:
+        project = self.client.post("/api/projects", json={"name": "知识库入库任务"}).json()
+        created = self.client.post(
+            f"/api/projects/{project['id']}/knowledge/upload-jobs?resource_type=paper",
+            files={"file": ("methods.txt", b"Methods: logistic regression adjusted for age.", "text/plain")},
+        )
+        self.assertEqual(created.status_code, 202)
+        job = self.client.get(f"/api/projects/{project['id']}/knowledge/upload-jobs/{created.json()['job_id']}")
+        resources = self.client.get(f"/api/projects/{project['id']}/resources")
+
+        self.assertEqual(job.status_code, 200)
+        self.assertEqual(job.json()["status"], "completed")
+        self.assertEqual([step["key"] for step in job.json()["steps"]], ["upload", "cleanup", "parse", "parent_store", "hybrid_index"])
+        self.assertTrue(all(step["status"] == "completed" for step in job.json()["steps"]))
+        self.assertGreater(resources.json()["resources"][0]["chunk_counts"]["l3"], 0)
+        self.assertEqual(resources.json()["resources"][0]["index_status"], "indexed")
+
     def test_method_profile_preserves_evidence_excerpt(self) -> None:
         project = self.client.post("/api/projects", json={"name": "Methods"}).json()
         resource = self.client.post(
