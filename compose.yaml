@@ -57,6 +57,9 @@ services:
       EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
       DENSE_EMBEDDING_DIM: ${DENSE_EMBEDDING_DIM:-1024}
       HF_HOME: /models/huggingface
+    # Pin the runtime command so a locally repaired/tagged image cannot retain
+    # an incidental build-time command instead of starting the embedding API.
+    command: ["python", "entrypoint.py"]
     volumes:
       - embedding_model_cache:/models
     healthcheck:

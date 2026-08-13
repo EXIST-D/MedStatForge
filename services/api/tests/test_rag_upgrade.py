@@ -193,3 +193,8 @@ class RagUpgradeTests(unittest.TestCase):
         compose = Path("/repo/compose.yaml").read_text(encoding="utf-8")
 
         self.assertIn("embedding_model_cache:/models", compose)
+
+    def test_embedding_compose_command_starts_the_service_entrypoint(self) -> None:
+        compose = Path("/repo/compose.yaml").read_text(encoding="utf-8")
+
+        self.assertIn('command: ["python", "entrypoint.py"]', compose)
