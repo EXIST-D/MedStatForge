@@ -62,3 +62,8 @@
 - 模型提供方使用 ModelScope `BAAI/bge-m3@master`，仅缓存 SentenceTransformers 必需配置、tokenizer 与 `pytorch_model.bin`，跳过 ONNX/图片资产。`pytorch_model.bin`（2,271,145,830 bytes）已完整持久化于 `medstatforge_embedding_model_cache:/models`。
 - 已发现并修复手工升级镜像遗留临时 Cmd 的问题：Compose 现固定执行 `python entrypoint.py`。`embedding` 健康检查已通过；真实 `/embed` 返回 `BAAI/bge-m3` 的 1024 维单位范数向量，首次推理约 26 秒。
 - 已用独立 API 容器（只挂载项目源码，不挂载任何宿主 Python 环境）经 `medstatforge_default` 私网调用 embedding 服务；`app.rag_embedding.embed` 返回 `bge_m3_service` 和 1024 维单位向量。完整 API 镜像重建仍受 BuildKit 无输出等待影响，已停止该孤立构建；不影响已启动且已验证的 embedding 服务。
+
+## 2026-08-13：新版 RAG 全栈部署
+
+- 用户要求完成完整 API/Web 容器重建与新版 RAG 默认链路闭环。已确认 `medstatforge-api:latest` 已于本轮开始前构建完成，镜像内包含 1024 维 BGE、L1/L2/L3 和 `medstatforge_chunks_v2` 新 collection。
+- 直接运行镜像内完整单测时，5 个 Dockerfile/Compose 静态检查因测试设计需要 `/repo` 源码目录而失败；这不是 API 业务回归。后续回归将以只读项目源码挂载的隔离测试容器运行，避免将测试路径问题误判为镜像问题。

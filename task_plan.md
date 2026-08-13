@@ -20,6 +20,7 @@
 - [completed] 阶段 11：接入 FAST_MODEL/GRADE_MODEL 的复杂度规划、并行子问题、证据评分、一次改写和 HITL 恢复
 - [completed] 阶段 12：RAG Trace API/前端可视化、真实文献验收、容器回归、部署文档与交付审计
 - [completed] 阶段 13：隔离 BGE-M3 embedding 服务激活、权重持久化及 Compose 私网 API 调用验证
+- [in_progress] 阶段 14：重建并部署完整 API/Web 容器，使默认全栈使用新版 RAG，并完成真实入库—Hybrid 检索验收
 
 ## 当前约束
 
