@@ -13,11 +13,14 @@ openpyxl==3.1.5
 PyYAML==6.0.2
 pymilvus==2.5.10
 rank-bm25==0.2.2
-langchain-community==0.3.27
-langchain-text-splitters==0.3.8
+langchain-community==0.4.1
+langchain-text-splitters==1.1.1
 beautifulsoup4==4.13.4
 # The conversation Agent is an explicit LangChain/LangGraph runtime.  It is
 # installed only inside the private API image and reads model keys at runtime.
 langchain==1.2.13
+langchain-core==1.2.20
 langchain-openai==1.1.11
 langgraph==1.1.3
+langgraph-checkpoint==4.0.1
+langgraph-prebuilt==1.0.8

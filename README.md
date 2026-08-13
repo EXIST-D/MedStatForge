@@ -69,7 +69,13 @@ docker compose up -d --force-recreate worker
 
 默认工作台可在没有模型凭据的情况下安全运行：上传、清洗、三级分块、项目内检索和 Trace 均可用；Trace 会标示 `hash_fallback` 与 `not_configured`，不会把降级路径伪装成模型结果。
 
-如需启用 DeepSeek 的复杂度规划、证据评分、一次改写与 HITL，请将 `.env.example` 复制为未提交的 `.env`，在其中设置 `OPENAI_API_KEY`、`FAST_MODEL` 和 `GRADE_MODEL`，然后重建 API。密钥不得写入 Compose 文件、源代码或镜像。
+如需启用 DeepSeek 的复杂度规划、证据评分、一次改写、会话型主 Agent 与 HITL，请将 `.env.example` 复制为未提交的 `.env`，在其中设置 `OPENAI_API_KEY`、`FAST_MODEL`、`GRADE_MODEL` 和 `AGENT_MODEL`，然后重建 API。密钥不得写入 Compose 文件、源代码或镜像。
+
+## 会话型研究 Agent
+
+研究助手默认按项目保存会话、消息、有限历史摘要和待恢复的 HITL 状态。每轮都经过统一的 LangGraph 主图，并可按需使用五类项目私有工具：知识库检索、聚合数据盘点、MethodProfile 摘要、统计方案草案和已导入结果解释。浏览器通过同源 SSE 接收 `agent_step`、`tool_call`、`token`、`trace`、`hitl_request` 与完成事件。
+
+`confirm` 和 `execute` 不属于 Agent 工具；它们只能在表单化方案审阅后，经过既有确认端点与 Redis Worker 执行。若未配置模型，系统保留相同的私有 RAG、会话、Trace 与确认门，但使用确定性安全回退。
 
 本地 `BAAI/bge-m3` 由私有 `embedding` Docker 服务运行；其 Python/PyTorch 环境和模型权重都存于 Docker 命名卷，API 仅经 Compose 内网访问。首次启动会下载模型；服务不可用时 Trace 显示 `hash_fallback` 和原因，而不会伪装为语义向量结果。
 

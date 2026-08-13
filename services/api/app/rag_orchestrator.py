@@ -10,7 +10,7 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 import httpx
 
@@ -68,7 +68,124 @@ def _rewrite(query: str) -> tuple[str, dict[str, Any]]:
     return str(result["query"]), {**meta, "rewrite_applied": True, "rewrite_method": result.get("method", "step_back")}
 
 
+class RagGraphState(TypedDict):
+    """State for one observable RAG run; all evidence stays project-scoped."""
+
+    project_id: str
+    query: str
+    chunks: list[dict[str, Any]]
+    top_k: int
+    started: float
+    plan: NotRequired[dict[str, Any]]
+    plan_meta: NotRequired[dict[str, Any]]
+    questions: NotRequired[list[str]]
+    initial: NotRequired[list[tuple[str, list[dict[str, Any]], dict[str, Any]]]]
+    docs: NotRequired[list[dict[str, Any]]]
+    grade: NotRequired[dict[str, Any]]
+    grade_meta: NotRequired[dict[str, Any]]
+    rewrite_meta: NotRequired[dict[str, Any]]
+    result: NotRequired[dict[str, Any]]
+
+
+def _parallel_retrieve(state: RagGraphState) -> dict[str, Any]:
+    """Parallel specialist retrieval node; each sub-question remains in one project."""
+    questions = state["questions"]
+    with ThreadPoolExecutor(max_workers=min(4, len(questions))) as executor:
+        initial = list(executor.map(
+            lambda question: (question, *retrieve(state["project_id"], question, state["chunks"], top_k=state["top_k"])),
+            questions,
+        ))
+    docs_by_id: dict[str, dict[str, Any]] = {}
+    for _, docs, _ in initial:
+        for doc in docs:
+            docs_by_id.setdefault(str(doc["id"]), doc)
+    return {"initial": initial, "docs": list(docs_by_id.values())[:state["top_k"]]}
+
+
+def _assemble_result(state: RagGraphState) -> dict[str, Any]:
+    plan = state["plan"]
+    initial = state["initial"]
+    grade = state["grade"]
+    retrieval_metas = [item[2] for item in initial]
+    rewrite_meta = state.get("rewrite_meta", {"rewrite_applied": False, "rewrite_method": None})
+    trace = {
+        "query": state["query"], "complexity": plan["complexity"], "complexity_reason": plan["reason"],
+        "sub_questions": plan["sub_questions"], "sub_agent_count": max(0, len(state["questions"]) - 1),
+        "retrieval_stage": "rewritten" if rewrite_meta["rewrite_applied"] else "initial",
+        "retrievals": retrieval_metas,
+        "retrieval_mode": retrieval_metas[-1].get("retrieval_mode") if retrieval_metas else "failed",
+        "recall_count": sum(int(meta.get("recall_count", 0)) for meta in retrieval_metas),
+        "evidence_relevance": grade.get("relevance"), "evidence_answerability": grade.get("answerability"),
+        "evidence_ambiguity": grade.get("ambiguity"), "evidence_confidence": grade.get("confidence"),
+        "retrieval_status": grade.get("route"), "hitl_prompt": grade.get("hitl_prompt", ""),
+        "hitl_options": grade.get("hitl_options", []), "evidence_reason": grade.get("reason", ""),
+        **state["plan_meta"], **state["grade_meta"], **rewrite_meta,
+        "elapsed_ms": round((time.perf_counter() - state["started"]) * 1000),
+    }
+    return {"result": {"results": state["docs"], "trace": trace}}
+
+
+def build_rag_orchestration_graph():
+    """LangGraph RAG graph: classify → fan-out retrieval → grade → rewrite once.
+
+    ``parallel_sub_agents`` executes up to four independent retrieval workers in
+    parallel. This keeps the graph inspectable while avoiding LLM-controlled
+    database scope or unbounded sub-agent fan-out.
+    """
+    from langgraph.graph import END, START, StateGraph
+
+    def classify_complexity(state: RagGraphState) -> dict[str, Any]:
+        plan, plan_meta = _plan_complexity(state["query"])
+        return {"plan": plan, "plan_meta": plan_meta, "questions": plan["sub_questions"] or [state["query"]]}
+
+    def evidence_grade(state: RagGraphState) -> dict[str, Any]:
+        grade, grade_meta = _grade(state["query"], state["docs"])
+        return {"grade": grade, "grade_meta": grade_meta, "rewrite_meta": {"rewrite_applied": False, "rewrite_method": None}}
+
+    def rewrite_once(state: RagGraphState) -> dict[str, Any]:
+        rewritten, rewrite_meta = _rewrite(state["query"])
+        if not rewrite_meta["rewrite_applied"]:
+            return {"rewrite_meta": rewrite_meta}
+        docs, retry_meta = retrieve(state["project_id"], rewritten, state["chunks"], top_k=state["top_k"])
+        grade, retry_grade_meta = _grade(state["query"], docs)
+        return {
+            "docs": docs,
+            "initial": [*state["initial"], (rewritten, docs, retry_meta)],
+            "grade": grade,
+            "grade_meta": {**state["grade_meta"], **{f"rewrite_{key}": value for key, value in retry_grade_meta.items()}},
+            "rewrite_meta": rewrite_meta,
+        }
+
+    def route_after_grade(state: RagGraphState) -> str:
+        return "rewrite_once" if state["grade"].get("route") == "rewrite" else "finalize"
+
+    graph = StateGraph(RagGraphState)
+    graph.add_node("classify_complexity", classify_complexity)
+    graph.add_node("parallel_sub_agents", _parallel_retrieve)
+    graph.add_node("evidence_grade", evidence_grade)
+    graph.add_node("rewrite_once", rewrite_once)
+    graph.add_node("finalize", _assemble_result)
+    graph.add_edge(START, "classify_complexity")
+    graph.add_edge("classify_complexity", "parallel_sub_agents")
+    graph.add_edge("parallel_sub_agents", "evidence_grade")
+    graph.add_conditional_edges("evidence_grade", route_after_grade, {"rewrite_once": "rewrite_once", "finalize": "finalize"})
+    graph.add_edge("rewrite_once", "finalize")
+    graph.add_edge("finalize", END)
+    return graph.compile()
+
+
 def run_rag(project_id: str, query: str, chunks: list[dict[str, Any]], *, top_k: int | None = None) -> dict[str, Any]:
+    """Run the bounded, traceable LangGraph retrieval pipeline for one project."""
+    graph = build_rag_orchestration_graph()
+    state = graph.invoke({
+        "project_id": project_id, "query": query, "chunks": chunks,
+        "top_k": top_k or int(os.getenv("RETRIEVAL_TOP_K", "8")), "started": time.perf_counter(),
+    })
+    return state["result"]
+
+
+def _legacy_run_rag(project_id: str, query: str, chunks: list[dict[str, Any]], *, top_k: int | None = None) -> dict[str, Any]:
+    """Historical linear implementation retained only as a source-level reference."""
     started = time.perf_counter(); plan, plan_meta = _plan_complexity(query); questions = plan["sub_questions"] or [query]
     with ThreadPoolExecutor(max_workers=min(4, len(questions))) as executor:
         initial = list(executor.map(lambda question: (question, *retrieve(project_id, question, chunks, top_k=top_k or int(os.getenv("RETRIEVAL_TOP_K", "8")))), questions))

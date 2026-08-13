@@ -149,17 +149,57 @@ def _project_chunks(session, project_id: str) -> list[dict[str, object]]:
     return [_chunk_dict(item) for item in session.scalars(select(ChunkRecord).where(ChunkRecord.project_id == project_id)).all()]
 
 
+def _plan_dict(plan: PlanRecord) -> dict[str, object]:
+    return {"id": plan.id, "project_id": plan.project_id, "research_question": plan.research_question,
+            "dataset_id": plan.dataset_id, "status": plan.status, "config": json.loads(plan.config_json)}
+
+
+def _agent_project_context(session, project_id: str) -> dict[str, object]:
+    """Build a project-scoped, aggregate-only observation for Agent tools."""
+    datasets = session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id)).all()
+    resources = {item.id: item.name for item in session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()}
+    profiles = session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()
+    runs = session.scalars(
+        select(RunRecord).join(PlanRecord, RunRecord.plan_id == PlanRecord.id).where(PlanRecord.project_id == project_id)
+        .order_by(RunRecord.created_at.desc()).limit(12)
+    ).all()
+    return {
+        "datasets": [{"id": item.id, "name": item.name, "profile": json.loads(item.profile_json)} for item in datasets],
+        "method_profiles": [{"resource_id": item.resource_id, "resource_name": resources.get(item.resource_id, "私有资源"), "profile": json.loads(item.profile_json)} for item in profiles],
+        "runs": [_run_dict(item) for item in runs],
+    }
+
+
+def _create_agent_plan_draft(session, project_id: str, research_question: str, dataset_id: str | None) -> dict[str, object]:
+    """Persist only a draft; confirmation and execution remain separate endpoints."""
+    if dataset_id:
+        dataset = session.get(DatasetRecord, dataset_id)
+        if dataset is None or dataset.project_id != project_id:
+            raise ValueError("指定数据集不属于当前项目")
+    plan = PlanRecord(
+        id=_id(), project_id=project_id, research_question=research_question.strip()[:5_000], dataset_id=dataset_id,
+        config_json=json.dumps({"created_by": "research_agent", "review_state": "needs_human_review"}, ensure_ascii=False),
+    )
+    session.add(plan)
+    session.flush([plan])
+    return _plan_dict(plan)
+
+
 def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionRecord, message: str) -> dict[str, object]:
     """Store one natural-language turn and the safe Agent response atomically."""
     history = _session_history(session, record.id)
     pending = json.loads(record.pending_hitl_json or "{}") or None
     session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=message, metadata_json="{}"))
-    reply = agent_respond(project_id, message, history, record.persistent_note, _project_chunks(session, project_id), pending_hitl=pending)
+    reply = agent_respond(
+        project_id, message, history, record.persistent_note, _project_chunks(session, project_id), pending_hitl=pending,
+        project_context=_agent_project_context(session, project_id),
+        draft_creator=lambda question, dataset_id: _create_agent_plan_draft(session, project_id, question, dataset_id),
+    )
     metadata = {"tool_calls": reply.tool_calls, "rag_trace": reply.trace} if reply.trace else {"tool_calls": reply.tool_calls}
     session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=reply.message, metadata_json=json.dumps(metadata, ensure_ascii=False)))
     record.persistent_note = update_persistent_note(record.persistent_note, message)
     record.pending_hitl_json = json.dumps(reply.pending_hitl or {}, ensure_ascii=False)
-    return {"message": reply.message, "tool_calls": reply.tool_calls, "rag_trace": reply.trace, "pending_hitl": reply.pending_hitl}
+    return {"message": reply.message, "tool_calls": reply.tool_calls, "rag_trace": reply.trace, "pending_hitl": reply.pending_hitl, "plan_draft": reply.plan_draft}
 
 
 def _write_reviewed_skill_config(config: dict[str, object]) -> None:
@@ -308,6 +348,7 @@ def send_research_message(project_id: str, session_id: str, payload: SessionMess
 @app.post("/api/projects/{project_id}/sessions/{session_id}/chat/stream")
 def stream_research_message(project_id: str, session_id: str, payload: SessionMessageInput) -> StreamingResponse:
     """Stream observable Agent steps, tool use, RAG Trace and HITL state as SSE."""
+    message = payload.message.strip()
     with SessionLocal.begin() as session:
         record = _session_or_404(session, project_id, session_id)
         history = _session_history(session, record.id)
@@ -316,22 +357,34 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
         # Persist before returning the generator, so disconnects retain the user
         # request. The generated response is persisted after the synchronous
         # stream planner finishes below.
-        session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=payload.message.strip(), metadata_json="{}"))
-        events = list(stream_reply(project_id, payload.message.strip(), history, record.persistent_note, chunks, pending_hitl=pending))
-        content = next((str(item["content"]) for item in events if item["type"] == "content"), "")
-        trace = next((item.get("rag_trace") for item in events if item["type"] == "trace"), None)
-        hitl = next((item.get("hitl") for item in events if item["type"] == "hitl_request"), None)
-        calls = [str(item["name"]) for item in events if item["type"] == "tool_call"]
-        session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=content, metadata_json=json.dumps({"tool_calls": calls, "rag_trace": trace}, ensure_ascii=False)))
-        record.persistent_note = update_persistent_note(record.persistent_note, payload.message)
-        record.pending_hitl_json = json.dumps(hitl or {}, ensure_ascii=False)
+        note = record.persistent_note
+        project_context = _agent_project_context(session, project_id)
+        session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=message, metadata_json="{}"))
 
     def generate():
-        for event in events:
-            if event["type"] == "done":
-                yield "data: [DONE]\n\n"
-            else:
+        events: list[dict[str, object]] = []
+        with SessionLocal.begin() as session:
+            def draft_creator(question: str, dataset_id: str | None) -> dict[str, object]:
+                return _create_agent_plan_draft(session, project_id, question, dataset_id)
+
+            for event in stream_reply(
+                project_id, message, history, note, chunks, pending_hitl=pending, project_context=project_context,
+                draft_creator=draft_creator,
+            ):
+                events.append(event)
+                if event["type"] == "done":
+                    continue
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            content = next((str(item["content"]) for item in events if item["type"] == "content"), "")
+            trace = next((item.get("rag_trace") for item in events if item["type"] == "trace"), None)
+            hitl = next((item.get("hitl") for item in events if item["type"] == "hitl_request"), None)
+            calls = [str(item["name"]) for item in events if item["type"] == "tool_call"]
+            record = _session_or_404(session, project_id, session_id)
+            session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=content, metadata_json=json.dumps({"tool_calls": calls, "rag_trace": trace}, ensure_ascii=False)))
+            record.persistent_note = update_persistent_note(record.persistent_note, message)
+            record.pending_hitl_json = json.dumps(hitl or {}, ensure_ascii=False)
+        # The SSE sentinel is deliberately the last record, after persistence.
+        yield "data: [DONE]\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

@@ -77,3 +77,11 @@
 - 用户授权升级 Agent 通用策略：LangChain `create_agent` 主对话、模型驱动工具选择、会话记忆、SSE、统一 LangGraph 编排、会话级 HITL 与专业 Agent 合约。
 - 已对照 SuperMew 运行时确认其基线为 LangChain 1.2.13、LangGraph 1.1.3、LangChain OpenAI 1.1.11；MedStatForge 当前 API 镜像没有 LangGraph/OpenAI adapter，升级会将这些依赖显式纳入隔离 API 镜像。
 - 安全决策：LLM 工具集合只能读取私有证据、读取聚合数据盘点、生成 MethodProfile、创建草案和解释已导入结果。`confirm` 与 `execute` 不注册为 Agent 工具，仍由表单化人工确认与 Redis Worker 控制。
+- 已实现并单测：`research_sessions` / `research_messages` 持久表、自动会话标题、有限历史与研究笔记、会话级 pending HITL；主 `StateGraph` 的 `prepare_context → agent_turn → finalize` 节点统一承载每轮对话。
+- Agent 启用时由 LangChain `create_agent` 注册五个受限工具：私有知识检索、聚合数据盘点、MethodProfile、方案草案、已导入结果解释；工具返回固定 `status/summary/next_actions/artifacts` 合约，单轮默认最多三次调用。确认与执行严格不在工具集内。
+- 通用 RAG 已重构为 LangGraph：`classify_complexity → parallel_sub_agents(最多4) → evidence_grade → rewrite_once(最多1次) → finalize`；现有 RAG Trace 字段保持兼容。
+- SSE 端点现按主图节点生成 `agent_step`、`tool_call`、`trace`、`hitl_request`、`content`、`[DONE]` 事件，并在完成后持久化助手消息与 pending state；Vue 工作台已接入会话加载、消息恢复、SSE 实时过程和会话级 HITL。
+- 已在新隔离 API 镜像中验证兼容锁定组合：`langchain 1.2.13`、`langchain-core 1.2.20`、`langgraph 1.1.3`、`langgraph-checkpoint 4.0.1`、`langgraph-prebuilt 1.0.8`，`create_agent` 与两张 LangGraph 图均能加载；完整 34 项 API/RAG 回归通过。Vue 生产构建通过。
+- 本轮 API 镜像重建由于依赖层完整重装耗时约 7 分钟，已改为后台导出；待导出完成后强制重建 API/Web 容器，并用同源 SSE 路径做最终验收。
+- 最终容器验收完成：新 API/Web 镜像已标记为 Compose 默认 `latest` 并强制重建；Compose 中 API、Web、embedding、PostgreSQL、Redis、Milvus 全部运行。隔离 API 容器回归 34 tests OK，Vue 生产构建 OK。
+- 同源真实会话验收完成：`http://127.0.0.1:5173/api/.../chat/stream` 返回 200，包含 `agent_step`、`tool_call`、`token`、`trace`、`[DONE]`；检索实际走 `bge_m3_service`、1024 维、Milvus native hybrid。未注入或持久化外部模型密钥，因而此验收使用确定性安全回退；配置运行时密钥后同一图将启用 `create_agent`。
