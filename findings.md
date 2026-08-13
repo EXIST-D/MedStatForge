@@ -45,3 +45,9 @@
 - BGE-M3 已作为单独的 Docker 服务运行，权重及 Python/PyTorch 运行时没有使用宿主机环境；完整模型主权重（约 2.27 GB）持久化到 Docker named volume。
 - 服务接口 `/embed` 实测返回 1024 维归一化向量；API 的 `rag_embedding` 适配层经 Compose 私有网络调用成功，Trace 模式为 `bge_m3_service`。
 - 国内网络的可靠路径为：阿里云 PyPI（通用包）+ ModelScope（模型元数据/小文件）+ PyTorch 官方 CPU wheel index（安全要求的 `torch 2.6.0+cpu`）。这不是运行时宿主机依赖，所有内容均在镜像或 Docker 卷中。
+
+## 新版 RAG 全栈闭环（2026-08-13）
+
+- `medstatforge-api:latest` 和 `medstatforge-web:latest` 已从当前项目源码构建并作为 Compose 默认服务运行；Web 仅暴露 `127.0.0.1:5173`，通过 Nginx 同源 `/api` 私网转发到 API。
+- 真实验收资源在项目 `bec4e963-aeac-403e-bc8d-3dd1299fb7d4`：34 个 L3 叶块已成功写入新版 Milvus collection，查询返回 `native_hybrid`、`bge_m3_service`、1024 维向量和 8 个带层级/章节引用的结果。
+- 构建后的 API 镜像内具备新版解析、分块、Milvus 与编排模块；完整测试使用只读源代码挂载来覆盖 Compose/Dockerfile 静态断言，业务依赖始终来自容器镜像。

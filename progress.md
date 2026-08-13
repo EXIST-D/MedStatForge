@@ -67,3 +67,7 @@
 
 - 用户要求完成完整 API/Web 容器重建与新版 RAG 默认链路闭环。已确认 `medstatforge-api:latest` 已于本轮开始前构建完成，镜像内包含 1024 维 BGE、L1/L2/L3 和 `medstatforge_chunks_v2` 新 collection。
 - 直接运行镜像内完整单测时，5 个 Dockerfile/Compose 静态检查因测试设计需要 `/repo` 源码目录而失败；这不是 API 业务回归。后续回归将以只读项目源码挂载的隔离测试容器运行，避免将测试路径问题误判为镜像问题。
+- 已以 `--no-build --force-recreate` 启动 PostgreSQL、Redis、etcd、MinIO、Milvus、embedding、API 和 Web；API 镜像 digest 为 `sha256:fd83fa0d…`，内部确认具有 1024 维、L1/L2/L3 与 `medstatforge_chunks_v2` 实现。
+- 完整 API 回归在隔离测试容器中通过（28 tests OK）；测试只读挂载仓库以满足 Compose/Dockerfile 静态检查，不使用宿主机解释器或依赖。
+- 已用 `http://127.0.0.1:5173` 的同源 `/api` 完成真实闭环：创建项目 `bec4e963…`、入库统计方法资源、索引 34 个 L3 叶块（0 failures）、查询获得 8 条结果；Trace 为 `native_hybrid`、`bge_m3_service`、1024 维、candidate_k=30、leaf_retrieve_level=3，耗时 311ms。
+- Web 镜像已从当前 Vue 源码重新构建并强制重建容器；浏览器入口 `http://127.0.0.1:5173` 返回 200，容器内 Web→API 私网健康检查成功。新版 RAG 现为默认全栈路径。
