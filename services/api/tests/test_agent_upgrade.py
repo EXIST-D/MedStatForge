@@ -7,6 +7,7 @@ import unittest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.agent_runtime import build_research_graph
 
 
 class ResearchAgentUpgradeTests(unittest.TestCase):
@@ -72,6 +73,14 @@ class ResearchAgentUpgradeTests(unittest.TestCase):
         self.assertTrue({"search_knowledge_base", "inspect_dataset", "summarize_statistical_methods", "create_analysis_plan_draft", "explain_analysis_results"}.issubset(names))
         self.assertNotIn("confirm_plan", names)
         self.assertNotIn("execute_analysis", names)
+
+    def test_unified_langgraph_main_agent_graph_exposes_prepare_agent_and_finalize_nodes(self) -> None:
+        graph = build_research_graph()
+
+        self.assertTrue(hasattr(graph, "invoke"))
+        self.assertIn("prepare_context", graph.get_graph().nodes)
+        self.assertIn("agent_turn", graph.get_graph().nodes)
+        self.assertIn("finalize", graph.get_graph().nodes)
 
 
 if __name__ == "__main__":
