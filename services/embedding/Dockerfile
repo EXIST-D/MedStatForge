@@ -12,7 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TRANSFORMERS_CACHE=/models/huggingface \
     HF_ENDPOINT=https://hf-mirror.com \
     EMBEDDING_MODEL_SOURCE=modelscope \
-    EMBEDDING_MODEL_CACHE=/models/bge-m3
+    MODELSCOPE_CACHE=/models/modelscope
 
 WORKDIR /app
 USER root

@@ -13,7 +13,7 @@ from sentence_transformers import SentenceTransformer
 
 MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
 DIMENSION = int(os.getenv("DENSE_EMBEDDING_DIM", "1024"))
-MODEL_CACHE = Path(os.getenv("EMBEDDING_MODEL_CACHE", "/models/bge-m3"))
+MODELSCOPE_CACHE = Path(os.getenv("MODELSCOPE_CACHE", "/models/modelscope"))
 MODEL_SOURCE = os.getenv("EMBEDDING_MODEL_SOURCE", "modelscope").lower()
 
 
@@ -27,7 +27,7 @@ def model() -> SentenceTransformer:
         # ModelScope is preferred in the local-China deployment profile. Its
         # snapshot lives on the Docker-owned named volume and is reused after
         # the first successful pull.
-        model_path = snapshot_download(MODEL, cache_dir=str(MODEL_CACHE.parent), local_files_only=True)
+        model_path = snapshot_download(MODEL, cache_dir=str(MODELSCOPE_CACHE), local_files_only=True)
     else:
         model_path = MODEL
     return SentenceTransformer(model_path, device=os.getenv("EMBEDDING_DEVICE", "cpu"))
