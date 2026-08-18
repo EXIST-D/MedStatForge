@@ -1,7 +1,6 @@
 # 项目代码框架与技术栈说明
 
-> 这是后续实现的建议仓库结构，不代表当前已经创建了这些业务目录。  
-> 目标：前后端分离、Agent 与 RAG 解耦、统计执行隔离，并为后续多用户/云端迁移保留边界。
+> 本文同时保留目标结构和当前实现映射。首版将 API、编排和 RAG 同部署于 Docker API 容器，代码仍按模块边界拆分；统计执行固定在独立 Worker 容器。
 
 ## 1. 顶层仓库结构
 
@@ -95,6 +94,67 @@ services/api/app/
 ```
 
 技术栈：Python 3.12、FastAPI、Pydantic v2、SQLAlchemy 2、Alembic、`httpx`、`python-multipart`。API 只负责鉴权、校验、创建任务、读取状态和返回文件，禁止在请求线程中执行 R、embedding 或大型解析。
+
+### 当前 Agent 迁移映射（Phase 3/5）
+
+当前仓库仍采用单 API 容器部署，但已建立后续 `services/orchestrator` 的代码边界：
+
+```text
+services/api/app/
+├─ contracts/                 # Phase 1：Pydantic 研究 Contract 与兼容适配器
+├─ specialist_agents/         # Phase 2：Methodology/Data Explorer/Planning
+│  ├─ base.py                 # AgentTask、WorkingState、模型回退与 AgentResult
+│  ├─ methodology.py          # MethodProfile Specialist
+│  ├─ data_explorer.py        # DatasetProfile Specialist
+│  ├─ planning.py             # AnalysisPlanDraft Specialist
+│  ├─ result_interpretation.py # Phase 5：只读验证后结果包，输出解释与推断边界
+│  ├─ scientific_writing.py   # Phase 5：只从 EvidenceMap 生成可审阅草稿
+│  └─ registry.py             # bounded Specialist 注册与调度
+├─ request_router.py          # Phase 3：规则 + typed RequestRoute，不开放 Tool 权限
+├─ research_workflow.py       # Phase 3：Parent LangGraph 的路由、并行 join、规划与校验
+├─ plan_validation.py         # Phase 4：deterministic validator、ApprovalPayload 与 plan hash
+├─ scientific_outputs.py      # Phase 5：结果包、Result QA、EvidenceMap、Manuscript QA
+├─ agent_evaluations.py       # Phase 6：版本化安全/路由/Contract 回归评测
+├─ workflow_replay.py         # Phase 6：不执行模型的工作流 Contract 回放校验
+├─ agent_runtime.py           # 当前主 Agent；通过 delegation Tool 调度 Specialist
+├─ database.py                # Project、Plan、Run、Workflow、结果解读、EvidenceMap、草稿记录
+└─ rag_orchestrator.py        # 共享 LangGraph RAG 基础设施，不改造成常驻 Agent
+```
+
+复杂研究请求已通过 Parent LangGraph 运行；简单聊天仍复用主 Agent。当前 API 与编排仍同容器部署，后续只在需要独立扩缩容时再迁移为独立 orchestrator 服务。
+
+### 已实现的结果与写作产物链路
+
+```text
+Redis Worker 导入的 analysis_results.json
+  -> 已完成运行 + 项目归属 + 数据集归属 + plan hash 安全门
+  -> AnalysisResultBundle
+  -> Result Interpretation Agent + Result QA
+  -> 持久化 ResultInterpretation
+  -> EvidenceMap + EvidenceMap QA
+  -> Scientific Writing Agent + Manuscript QA
+  -> 持久化 ScientificDraft（等待研究者审阅）
+```
+
+这里的所有箭头传递 Pydantic Contract 或其持久化 JSON，不传递原始数据行；写作端只能使用 EvidenceMap 中可定位到运行、方案、表格或文献的声明。
+
+### Phase 6 评测与可观测性
+
+```text
+Session / SSE / Parent Workflow
+  -> AgentTraceRecord（不含 token、正文、原始行或文献摘录）
+  -> 项目级 Trace API
+
+ResearchWorkflowRecord
+  -> deterministic validation replay
+  -> WorkflowReplayRecord（状态 SHA-256、Contract、观察到的工具）
+
+Agent regression catalog
+  -> permission / routing / contract / grounding checks
+  -> EvaluationRunRecord
+```
+
+技术栈保持为 FastAPI、Pydantic、SQLAlchemy 与 PostgreSQL；评测基线不调用模型，因此可在离线 Docker 回归中稳定运行。后续模型质量评测将使用单独 fixture 与显式开关，不能混入生产会话。
 
 ## 4. 主 Agent 与编排 `services/orchestrator`
 

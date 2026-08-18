@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import Any
+from typing import Any, Callable
 
 from app.rag_embedding import DIMENSION, embed
 
@@ -29,12 +29,18 @@ def milvus_id(chunk_id: str) -> int:
     return int.from_bytes(hashlib.sha256(chunk_id.encode("utf-8")).digest()[:8], byteorder="big") & ((1 << 63) - 1)
 
 
-def index_chunks(chunks: list[dict[str, object]]) -> None:
+def index_chunks(
+    chunks: list[dict[str, object]],
+    *,
+    progress: Callable[[int, str], None] | None = None,
+) -> None:
     if not chunks:
         return
     from pymilvus import DataType, Function, FunctionType
     client = _client()
     if not client.has_collection(COLLECTION):
+        if progress is not None:
+            progress(5, "正在初始化 Milvus Dense + BM25 Hybrid 集合")
         schema = client.create_schema(auto_id=False, enable_dynamic_field=True)
         schema.add_field("id", DataType.INT64, is_primary=True)
         schema.add_field("dense_embedding", DataType.FLOAT_VECTOR, dim=DIMENSION)
@@ -54,11 +60,23 @@ def index_chunks(chunks: list[dict[str, object]]) -> None:
         schema.add_function(Function(name="text_bm25", function_type=FunctionType.BM25, input_field_names=["text"], output_field_names=["sparse_embedding"]))
         indexes = client.prepare_index_params(); indexes.add_index(field_name="dense_embedding", index_type="HNSW", metric_type="IP", params={"M": 16, "efConstruction": 256}); indexes.add_index(field_name="sparse_embedding", index_type="SPARSE_INVERTED_INDEX", metric_type="BM25", params={"drop_ratio_build": 0.2})
         client.create_collection(collection_name=COLLECTION, schema=schema, index_params=indexes)
-    vectors, _ = embed([str(item["text"]) for item in chunks])
-    data = [{"id": milvus_id(str(item["id"])), "chunk_id": str(item["id"]), "dense_embedding": vector, "project_id": str(item["project_id"]), "resource_id": str(item["resource_id"]), "section": str(item.get("section", "unclassified")), "page_number": int(item.get("page_number") or 0), "text": str(item["text"]), "parent_chunk_id": str(item.get("parent_chunk_id", "")), "root_chunk_id": str(item.get("root_chunk_id", "")), "chunk_level": int(item.get("chunk_level", 3)), "chunk_idx": int(item.get("chunk_idx", 0)), "filename": str(item.get("filename", "")), "file_type": str(item.get("file_type", ""))} for item, vector in zip(chunks, vectors)]
-    client.upsert(collection_name=COLLECTION, data=data)
+    batch_size = 24
+    total = len(chunks)
+    for start in range(0, total, batch_size):
+        batch = chunks[start:start + batch_size]
+        if progress is not None:
+            progress(10 + round(start / total * 72), f"正在为第 {start + 1}–{min(start + len(batch), total)} / {total} 个叶块生成 BGE-M3 向量")
+        vectors, _ = embed([str(item["text"]) for item in batch])
+        data = [{"id": milvus_id(str(item["id"])), "chunk_id": str(item["id"]), "dense_embedding": vector, "project_id": str(item["project_id"]), "resource_id": str(item["resource_id"]), "section": str(item.get("section", "unclassified")), "page_number": int(item.get("page_number") or 0), "text": str(item["text"]), "parent_chunk_id": str(item.get("parent_chunk_id", "")), "root_chunk_id": str(item.get("root_chunk_id", "")), "chunk_level": int(item.get("chunk_level", 3)), "chunk_idx": int(item.get("chunk_idx", 0)), "filename": str(item.get("filename", "")), "file_type": str(item.get("file_type", ""))} for item, vector in zip(batch, vectors)]
+        client.upsert(collection_name=COLLECTION, data=data)
+        if progress is not None:
+            progress(10 + round(min(start + len(batch), total) / total * 72), f"已写入 {min(start + len(batch), total)} / {total} 个叶块的 Dense + BM25 索引")
+    if progress is not None:
+        progress(90, "正在刷新 Milvus 倒排索引与向量索引")
     client.flush(collection_name=COLLECTION)
     client.load_collection(collection_name=COLLECTION)
+    if progress is not None:
+        progress(100, "Milvus Hybrid 索引已就绪")
 
 
 def delete_resource_chunks(chunk_ids: list[str]) -> None:

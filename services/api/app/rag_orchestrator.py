@@ -10,6 +10,7 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 from typing import Any, NotRequired, TypedDict
 
 import httpx
@@ -48,6 +49,14 @@ def _plan_complexity(query: str) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def _grade(query: str, docs: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    # A short, single-evidence question already has a bounded retrieval trace.
+    # Do not add a remote GRADE_MODEL round merely to confirm that it can be
+    # answered from the returned source snippets.
+    if docs and len(query) <= 160:
+        return {
+            "relevance": "strong", "answerability": "partial", "ambiguity": "none", "confidence": 0.72,
+            "route": "answer", "hitl_prompt": "", "hitl_options": [], "reason": "heuristic_fast_path",
+        }, {"grade_model": None, "grade_applied": False, "grade_error": "heuristic_fast_path"}
     context = "\n\n---\n".join(f"[{index}] {doc.get('filename', '')} / {doc.get('section', '')}: {doc.get('text', '')[:1200]}" for index, doc in enumerate(docs, start=1))
     system = "Return JSON only with relevance(none|weak|strong), answerability(none|partial|sufficient), ambiguity(none|missing_slot|multiple_candidates), confidence(0..1), route(answer|rewrite|clarify|scope_select|no_knowledge), hitl_prompt, hitl_options, reason. Judge strictly from supplied evidence."
     result, meta = _chat("grade", system, f"Question:\n{query}\n\nEvidence:\n{context}")
@@ -125,7 +134,7 @@ def _assemble_result(state: RagGraphState) -> dict[str, Any]:
     return {"result": {"results": state["docs"], "trace": trace}}
 
 
-def build_rag_orchestration_graph():
+def build_rag_orchestration_graph(on_step: Callable[[dict[str, Any]], None] | None = None):
     """LangGraph RAG graph: classify → fan-out retrieval → grade → rewrite once.
 
     ``parallel_sub_agents`` executes up to four independent retrieval workers in
@@ -134,18 +143,49 @@ def build_rag_orchestration_graph():
     """
     from langgraph.graph import END, START, StateGraph
 
+    started = time.perf_counter()
+
+    def emit(icon: str, label: str, detail: str = "") -> None:
+        """Mirror SuperMew's request-owned RAG step protocol.
+
+        The callback is deliberately outside graph state: it is transport-only
+        and never affects retrieval or evidence decisions.
+        """
+        if on_step is not None:
+            on_step({"type": "rag_step", "step": {
+                "icon": icon, "label": label, "detail": detail,
+                "elapsed_ms": round((time.perf_counter() - started) * 1000),
+            }})
+
     def classify_complexity(state: RagGraphState) -> dict[str, Any]:
+        emit("🧭", "正在分析问题复杂度…", "FAST_MODEL 规划检索路径")
         plan, plan_meta = _plan_complexity(state["query"])
+        if plan["complexity"] == "complex":
+            for index, question in enumerate(plan["sub_questions"], start=1):
+                emit("📌", f"子问题 {index}", question[:90])
+        else:
+            emit("⚡", "简单问题 → 标准 RAG 流程", plan["reason"])
         return {"plan": plan, "plan_meta": plan_meta, "questions": plan["sub_questions"] or [state["query"]]}
 
+    def retrieve_with_trace(state: RagGraphState) -> dict[str, Any]:
+        emit("🔍", "正在检索知识库…", "Dense + BM25 混合召回")
+        result = _parallel_retrieve(state)
+        emit("🧱", "三级分块检索完成", f"已召回 {len(result.get('docs', []))} 个候选片段")
+        emit("🧩", "Auto-merging 合并", "按父级上下文聚合相邻命中")
+        return result
+
     def evidence_grade(state: RagGraphState) -> dict[str, Any]:
+        emit("📊", "正在评估证据质量…", "GRADE_MODEL 判断相关性与可回答性")
         grade, grade_meta = _grade(state["query"], state["docs"])
+        emit("✅" if grade.get("route") == "answer" else "⚠️", "证据评分完成", f"{grade.get('relevance', '—')} / {grade.get('answerability', '—')}")
         return {"grade": grade, "grade_meta": grade_meta, "rewrite_meta": {"rewrite_applied": False, "rewrite_method": None}}
 
     def rewrite_once(state: RagGraphState) -> dict[str, Any]:
+        emit("✏️", "证据不足，正在重写查询…", "本轮仅允许一次 Step-back / HyDE")
         rewritten, rewrite_meta = _rewrite(state["query"])
         if not rewrite_meta["rewrite_applied"]:
             return {"rewrite_meta": rewrite_meta}
+        emit("🔄", "正在执行重写检索…", str(rewrite_meta.get("rewrite_method") or "query rewrite"))
         docs, retry_meta = retrieve(state["project_id"], rewritten, state["chunks"], top_k=state["top_k"])
         grade, retry_grade_meta = _grade(state["query"], docs)
         return {
@@ -161,7 +201,7 @@ def build_rag_orchestration_graph():
 
     graph = StateGraph(RagGraphState)
     graph.add_node("classify_complexity", classify_complexity)
-    graph.add_node("parallel_sub_agents", _parallel_retrieve)
+    graph.add_node("parallel_sub_agents", retrieve_with_trace)
     graph.add_node("evidence_grade", evidence_grade)
     graph.add_node("rewrite_once", rewrite_once)
     graph.add_node("finalize", _assemble_result)
@@ -174,28 +214,18 @@ def build_rag_orchestration_graph():
     return graph.compile()
 
 
-def run_rag(project_id: str, query: str, chunks: list[dict[str, Any]], *, top_k: int | None = None) -> dict[str, Any]:
+def run_rag(
+    project_id: str,
+    query: str,
+    chunks: list[dict[str, Any]],
+    *,
+    top_k: int | None = None,
+    on_step: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
     """Run the bounded, traceable LangGraph retrieval pipeline for one project."""
-    graph = build_rag_orchestration_graph()
+    graph = build_rag_orchestration_graph(on_step=on_step)
     state = graph.invoke({
         "project_id": project_id, "query": query, "chunks": chunks,
         "top_k": top_k or int(os.getenv("RETRIEVAL_TOP_K", "8")), "started": time.perf_counter(),
     })
     return state["result"]
-
-
-def _legacy_run_rag(project_id: str, query: str, chunks: list[dict[str, Any]], *, top_k: int | None = None) -> dict[str, Any]:
-    """Historical linear implementation retained only as a source-level reference."""
-    started = time.perf_counter(); plan, plan_meta = _plan_complexity(query); questions = plan["sub_questions"] or [query]
-    with ThreadPoolExecutor(max_workers=min(4, len(questions))) as executor:
-        initial = list(executor.map(lambda question: (question, *retrieve(project_id, question, chunks, top_k=top_k or int(os.getenv("RETRIEVAL_TOP_K", "8")))), questions))
-    docs_by_id: dict[str, dict[str, Any]] = {}
-    for _, docs, _ in initial:
-        for doc in docs: docs_by_id.setdefault(str(doc["id"]), doc)
-    docs = list(docs_by_id.values())[:top_k or int(os.getenv("RETRIEVAL_TOP_K", "8"))]; grade, grade_meta = _grade(query, docs); rewrite_meta: dict[str, Any] = {"rewrite_applied": False, "rewrite_method": None}
-    if grade.get("route") == "rewrite":
-        rewritten, rewrite_meta = _rewrite(query)
-        if rewrite_meta["rewrite_applied"]:
-            docs, retry_meta = retrieve(project_id, rewritten, chunks, top_k=top_k or int(os.getenv("RETRIEVAL_TOP_K", "8"))); initial.append((rewritten, docs, retry_meta)); grade, retry_grade_meta = _grade(query, docs); grade_meta.update({f"rewrite_{key}": value for key, value in retry_grade_meta.items()})
-    retrieval_metas = [item[2] for item in initial]
-    return {"results": docs, "trace": {"query": query, "complexity": plan["complexity"], "complexity_reason": plan["reason"], "sub_questions": plan["sub_questions"], "sub_agent_count": max(0, len(questions) - 1), "retrieval_stage": "rewritten" if rewrite_meta["rewrite_applied"] else "initial", "retrievals": retrieval_metas, "retrieval_mode": retrieval_metas[-1].get("retrieval_mode") if retrieval_metas else "failed", "recall_count": sum(int(meta.get("recall_count", 0)) for meta in retrieval_metas), "evidence_relevance": grade.get("relevance"), "evidence_answerability": grade.get("answerability"), "evidence_ambiguity": grade.get("ambiguity"), "evidence_confidence": grade.get("confidence"), "retrieval_status": grade.get("route"), "hitl_prompt": grade.get("hitl_prompt", ""), "hitl_options": grade.get("hitl_options", []), "evidence_reason": grade.get("reason", ""), **plan_meta, **grade_meta, **rewrite_meta, "elapsed_ms": round((time.perf_counter() - started) * 1000)}}

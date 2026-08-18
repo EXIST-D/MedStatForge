@@ -4,18 +4,119 @@ from __future__ import annotations
 
 import json
 import os
+import csv
 from pathlib import Path
+from collections.abc import Mapping
 
 import yaml
 
 from sqlalchemy import select
 
+from app.contracts.adapters import dataset_profile_from_legacy
 from app.database import DatasetRecord, PlanRecord, RunRecord, SessionLocal, utc_now
+from app.plan_validation import plan_contract_from_record, plan_hash, validate_plan
 from app.queueing import QUEUE_KEY, client
 from app.skill_adapter import artifacts, execute, inspect, recommend
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
+
+
+def _read_result_table(output_dir: Path, relative_path: object) -> list[dict[str, str]]:
+    """Read a small, declared result table without touching source data files."""
+    if not isinstance(relative_path, str) or not relative_path.lower().endswith(".csv"):
+        return []
+    root = output_dir.resolve()
+    target = (root / relative_path).resolve()
+    if root not in target.parents or not target.is_file() or target.stat().st_size > 2_000_000:
+        return []
+    try:
+        with target.open("r", encoding="utf-8-sig", newline="") as handle:
+            return [dict(row) for _, row in zip(range(2_000), csv.DictReader(handle))]
+    except (OSError, UnicodeError, csv.Error):
+        return []
+
+
+def _normalise_result_modules(payload: dict[str, object], output_dir: Path) -> dict[str, object]:
+    """Create the Phase 5 result envelope from skill-generated audit artifacts.
+
+    This is an import adapter, not a statistical computation: values are copied
+    only from the skill's verified `analysis_results.json` and declared result
+    CSVs. Source data folders are never read.
+    """
+    sample_modules: dict[str, object] = {}
+    model_results: list[dict[str, object]] = []
+    effects: list[dict[str, object]] = []
+    diagnostics: list[dict[str, object]] = []
+    sensitivity: list[dict[str, object]] = []
+    tables: list[str] = []
+    figures: list[str] = []
+    warnings: list[str] = []
+    sample_n: int | None = None
+    for module_id, value in payload.items():
+        if not isinstance(value, Mapping):
+            continue
+        module = dict(value)
+        sample = module.get("sample")
+        if isinstance(sample, Mapping):
+            sample_modules[str(module_id)] = dict(sample)
+            if sample_n is None:
+                for key in ("n_complete", "n_input", "n"):
+                    try:
+                        sample_n = int(sample[key])
+                        break
+                    except (KeyError, TypeError, ValueError):
+                        continue
+        model_results.append({
+            "model_id": str(module.get("module_id") or module_id),
+            "method": str(module.get("method_id") or module_id),
+            "status": str(module.get("status") or "unknown"),
+        })
+        for item in module.get("diagnostics") or []:
+            if isinstance(item, Mapping):
+                diagnostics.append({"model_id": str(module_id), **dict(item)})
+        for item in module.get("sensitivity_results") or []:
+            if isinstance(item, Mapping):
+                sensitivity.append({"model_id": str(module_id), **dict(item)})
+        warnings.extend(str(item) for item in (module.get("warnings") or []) if item)
+        warnings.extend(str(item) for item in (module.get("limitations") or []) if item)
+        for table in module.get("tables") or []:
+            if not isinstance(table, Mapping):
+                continue
+            table_id = str(table.get("table_id") or table.get("title") or "result-table")
+            tables.append(table_id)
+            for row in _read_result_table(output_dir, table.get("csv_path")):
+                term = row.get("term") or row.get("variable")
+                if not term:
+                    continue
+                estimate = row.get("odds_ratio") or row.get("hazard_ratio") or row.get("risk_ratio") or row.get("estimate")
+                if estimate in (None, ""):
+                    continue
+                effect_type = "OR" if row.get("odds_ratio") not in (None, "") else "HR" if row.get("hazard_ratio") not in (None, "") else "RR" if row.get("risk_ratio") not in (None, "") else "estimate"
+                effects.append({
+                    "model_id": str(module.get("module_id") or module_id), "term": str(term), "estimate": estimate,
+                    "ci_low": row.get("or_conf_low") or row.get("hr_conf_low") or row.get("rr_conf_low") or row.get("conf_low"),
+                    "ci_high": row.get("or_conf_high") or row.get("hr_conf_high") or row.get("rr_conf_high") or row.get("conf_high"),
+                    "p_value": row.get("p_value") or row.get("p"), "effect_type": effect_type,
+                    "source_table": table_id,
+                })
+        for figure in module.get("figures") or []:
+            if isinstance(figure, Mapping):
+                figures.append(str(figure.get("figure_id") or figure.get("title") or "result-figure"))
+    sample_summary: dict[str, object] = {"modules": sample_modules}
+    if sample_n is not None:
+        sample_summary["n"] = sample_n
+    return {
+        "sample_summary": sample_summary,
+        "model_results": model_results,
+        "effect_estimates": effects,
+        "diagnostics": diagnostics,
+        "sensitivity_results": sensitivity,
+        "tables": tables,
+        "figures": figures,
+        "warnings": warnings,
+        "runtime_manifest": "runtime/environment_manifest.json",
+    }
 
 
 def _import_verified_results(output_dir: Path) -> dict[str, object]:
@@ -28,6 +129,9 @@ def _import_verified_results(output_dir: Path) -> dict[str, object]:
     payload = json.loads(result_file.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise RuntimeError("统一结果对象格式无效")
+    # Retain the complete skill payload for existing results pages, while the
+    # canonical sub-object gives Agents one stable, result-only Contract.
+    payload["_medstatforge_result_bundle"] = _normalise_result_modules(payload, output_dir)
     return payload
 
 
@@ -56,6 +160,34 @@ def process_run(run_id: str) -> None:
         if plan is None:
             run.status, run.message, run.finished_at = "failed", "关联分析方案不存在", utc_now()
             return
+        if run.job_type == "execute":
+            contract = plan_contract_from_record(
+                plan_id=plan.id,
+                project_id=plan.project_id,
+                research_question=plan.research_question,
+                dataset_id=plan.dataset_id,
+                status=plan.status,
+                config_json=plan.config_json,
+            )
+            dataset = session.get(DatasetRecord, plan.dataset_id) if plan.dataset_id else None
+            dataset_profile = None
+            if dataset is not None and dataset.project_id == plan.project_id:
+                dataset_profile = dataset_profile_from_legacy(
+                    json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
+                )
+            validation = validate_plan(contract, dataset_profile)
+            current_hash = plan_hash(contract)
+            if (
+                plan.status != "confirmed"
+                or not validation.valid
+                or not plan.approved_hash
+                or plan.approved_hash != current_hash
+                or plan.plan_hash != current_hash
+            ):
+                run.status = "failed"
+                run.message = "执行被安全门拒绝：方案未确认、未通过校验或审批哈希已失效"
+                run.finished_at = utc_now()
+                return
         run.status, run.message, run.started_at = "running", "医学统计 skill 正在执行", utc_now()
         run_type, project_id, question, dataset_id = run.job_type, plan.project_id, plan.research_question, plan.dataset_id
         config = json.loads(plan.config_json)

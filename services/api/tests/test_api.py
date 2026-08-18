@@ -49,9 +49,23 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(search.json()["results"][0]["resource_name"], "reference-methods.txt")
         self.assertIn(search.json()["retrieval_mode"], {"hybrid", "lexical_fallback"})
 
+        dataset = self.client.post(
+            f"/api/projects/{project_id}/datasets/csv",
+            json={"name": "cohort.csv", "content": "id,age,outcome\n1,44,0\n2,58,1\n"},
+        ).json()
         plan = self.client.post(
             f"/api/projects/{project_id}/plans",
-            json={"research_question": "Which factors are associated with diabetes?"},
+            json={
+                "research_question": "Which factors are associated with diabetes?",
+                "dataset_id": dataset["id"],
+                "config": {"analysis_plan": {
+                    "plan_id": "ignored", "project_id": project_id,
+                    "research_question": "Which factors are associated with diabetes?",
+                    "dataset_id": dataset["id"], "primary_outcomes": ["outcome"],
+                    "analysis_steps": [{"step_id": "main", "method": "logistic-regression", "outcome": ["outcome"]}],
+                    "missing_data_strategy": "complete-case analysis",
+                }},
+            },
         )
         self.assertEqual(plan.status_code, 201)
 
@@ -122,15 +136,16 @@ class ApiFlowTests(unittest.TestCase):
             f"/api/projects/{project['id']}/sessions",
             json={"title": "统计讨论"},
         ).json()
-        self.client.post(
+        sent = self.client.post(
             f"/api/projects/{project['id']}/sessions/{session['id']}/messages",
-            json={"role": "user", "content": "请说明分析路径"},
+            json={"message": "请说明分析路径"},
         )
 
         listed = self.client.get(f"/api/projects/{project['id']}/sessions")
 
         self.assertEqual(listed.status_code, 200)
-        self.assertEqual(listed.json()["sessions"][0]["message_count"], 1)
+        self.assertEqual(sent.status_code, 200)
+        self.assertEqual(listed.json()["sessions"][0]["message_count"], 2)
 
     def test_project_resource_can_be_deleted_with_derived_chunks(self) -> None:
         project = self.client.post("/api/projects", json={"name": "删除知识资源"}).json()
@@ -200,9 +215,21 @@ class ApiFlowTests(unittest.TestCase):
 
     def test_project_run_history_is_available_after_reopening_a_project(self) -> None:
         project = self.client.post("/api/projects", json={"name": "运行历史"}).json()
+        dataset = self.client.post(
+            f"/api/projects/{project['id']}/datasets/csv",
+            json={"name": "history.csv", "content": "id,outcome\n1,0\n2,1\n"},
+        ).json()
         plan = self.client.post(
             f"/api/projects/{project['id']}/plans",
-            json={"research_question": "验证项目级运行历史。"},
+            json={
+                "research_question": "验证项目级运行历史。", "dataset_id": dataset["id"],
+                "config": {"analysis_plan": {
+                    "plan_id": "ignored", "project_id": project["id"], "research_question": "验证项目级运行历史。",
+                    "dataset_id": dataset["id"], "primary_outcomes": ["outcome"],
+                    "analysis_steps": [{"step_id": "main", "method": "logistic-regression", "outcome": ["outcome"]}],
+                    "missing_data_strategy": "complete-case analysis",
+                }},
+            },
         ).json()
         self.client.post(f"/api/plans/{plan['id']}/confirm")
         created = self.client.post(f"/api/plans/{plan['id']}/runs").json()

@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, text
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -91,6 +91,10 @@ class PlanRecord(Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
     dataset_id: Mapped[str | None] = mapped_column(ForeignKey("datasets.id", ondelete="SET NULL"), nullable=True)
     config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    validation_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    approval_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    plan_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -109,6 +113,112 @@ class RunRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ResultInterpretationRecord(Base):
+    """A reviewable interpretation of one validated execution result."""
+    __tablename__ = "result_interpretations"
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("analysis_runs.id", ondelete="CASCADE"), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    interpretation_json: Mapped[str] = mapped_column(Text, nullable=False)
+    quality_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class EvidenceMapRecord(Base):
+    """Scientific claims and their bounded evidence references."""
+    __tablename__ = "evidence_maps"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("analysis_runs.id", ondelete="SET NULL"), nullable=True, index=True)
+    map_json: Mapped[str] = mapped_column(Text, nullable=False)
+    quality_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ScientificDraftRecord(Base):
+    """Versioned manuscript fragment generated from an EvidenceMap."""
+    __tablename__ = "scientific_drafts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("analysis_runs.id", ondelete="CASCADE"), index=True)
+    evidence_map_id: Mapped[str] = mapped_column(ForeignKey("evidence_maps.id", ondelete="RESTRICT"), index=True)
+    requirements_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    draft_json: Mapped[str] = mapped_column(Text, nullable=False)
+    quality_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class AgentTraceRecord(Base):
+    """Sanitized Agent lifecycle trace; token and document content are excluded."""
+    __tablename__ = "agent_traces"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("research_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    workflow_id: Mapped[str | None] = mapped_column(ForeignKey("research_workflows.id", ondelete="SET NULL"), nullable=True, index=True)
+    trace_kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="completed")
+    events_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    summary_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class WorkflowReplayRecord(Base):
+    """A deterministic validation replay, never a re-execution of an Agent graph."""
+    __tablename__ = "workflow_replays"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(ForeignKey("research_workflows.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    replay_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class EvaluationRunRecord(Base):
+    """Versioned local Agent regression suite report for one private project."""
+    __tablename__ = "agent_evaluations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    suite_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    report_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ArtifactVersionRecord(Base):
+    """Append-only index for durable research artifacts and their revisions."""
+    __tablename__ = "artifact_versions"
+    __table_args__ = (UniqueConstraint("project_id", "artifact_type", "artifact_id", "version", name="uq_artifact_version"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    artifact_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    artifact_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    parent_version_id: Mapped[str | None] = mapped_column(ForeignKey("artifact_versions.id", ondelete="SET NULL"), nullable=True)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ResearchWorkflowRecord(Base):
+    """Durable Parent Graph state, storing references and contracts only."""
+    __tablename__ = "research_workflows"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("research_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    request_message: Mapped[str] = mapped_column(Text, nullable=False)
+    route_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    state_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="running")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
 
 class RagTraceRecord(Base):
@@ -179,19 +289,7 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 
 
 def init_database() -> None:
-    Base.metadata.create_all(engine)
-    # Existing named volumes predate hierarchical RAG fields. Keep the MVP
-    # upgrade idempotent for PostgreSQL and SQLite without resetting projects.
-    columns = {
-        "filename": "VARCHAR(255) NOT NULL DEFAULT ''",
-        "file_type": "VARCHAR(50) NOT NULL DEFAULT ''",
-        "chunk_level": "INTEGER NOT NULL DEFAULT 3",
-        "chunk_idx": "INTEGER NOT NULL DEFAULT 0",
-        "parent_chunk_id": "VARCHAR(512) NOT NULL DEFAULT ''",
-        "root_chunk_id": "VARCHAR(512) NOT NULL DEFAULT ''",
-    }
-    with engine.begin() as connection:
-        existing = {item["name"] for item in connection.dialect.get_columns(connection, "knowledge_chunks")}
-        for name, definition in columns.items():
-            if name not in existing:
-                connection.execute(text(f"ALTER TABLE knowledge_chunks ADD COLUMN {name} {definition}"))
+    """Upgrade schema through Alembic; application startup never calls create_all."""
+    from app.db_migrations import upgrade_database
+
+    upgrade_database()

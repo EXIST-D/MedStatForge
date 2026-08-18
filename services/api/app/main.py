@@ -19,9 +19,13 @@ from sqlalchemy import delete, func, select
 
 from app.database import (
     ChunkRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord, RagTraceRecord,
-    KnowledgeIngestionJobRecord, ResearchMessageRecord, ResearchSessionRecord,
-    ResourceRecord, RunRecord, SessionLocal, init_database, utc_now,
+    KnowledgeIngestionJobRecord, ResearchMessageRecord, ResearchSessionRecord, ResearchWorkflowRecord,
+    ResourceRecord, RunRecord, ResultInterpretationRecord, EvidenceMapRecord, ScientificDraftRecord,
+    AgentTraceRecord, WorkflowReplayRecord, EvaluationRunRecord, ArtifactVersionRecord,
+    SessionLocal, init_database, utc_now,
 )
+from app.contracts import AnalysisPlanDraft, ScientificWritingRequirements
+from app.contracts.adapters import dataset_profile_from_legacy, method_profile_from_legacy
 from app.document_parser import document_chunks, section_chunks
 from app.profiles import csv_profile, method_profile
 from app.queueing import enqueue
@@ -29,6 +33,23 @@ from app.skill_adapter import confirm as confirm_skill
 from app.milvus_store import delete_resource_chunks, index_chunks
 from app.rag_orchestrator import run_rag
 from app.agent_runtime import SPECIALIST_TOOLS, respond as agent_respond, session_title, stream_reply, update_persistent_note
+from app.specialist_agents import SpecialistContext, list_specialists, run_specialist
+from app.plan_validation import approval_payload, plan_contract_from_record, plan_hash, validate_plan
+from app.research_workflow import (
+    WorkflowRuntimeContext, initialize_workflow_checkpointing, resume_research_workflow,
+    run_research_workflow,
+)
+from app.artifact_versions import artifact_version_dict, record_artifact_version
+from app.scientific_outputs import (
+    build_evidence_map,
+    result_bundle_from_records,
+    validate_evidence_map,
+    validate_interpretation,
+    validate_result_bundle,
+    validate_scientific_draft,
+)
+from app.agent_evaluations import SUITE_VERSION, catalog as evaluation_catalog, run_agent_regression
+from app.workflow_replay import replay_workflow_state
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
@@ -38,6 +59,7 @@ cors_origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "http://local
 app = FastAPI(title="MedStatForge API", version="0.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 init_database()
+initialize_workflow_checkpointing()
 
 
 class ProjectInput(BaseModel):
@@ -91,6 +113,25 @@ class SessionInput(BaseModel):
 
 class SessionMessageInput(BaseModel):
     message: str = Field(min_length=1, max_length=10_000)
+
+
+class WorkflowInput(BaseModel):
+    message: str = Field(min_length=2, max_length=10_000)
+    dataset_id: str | None = None
+    resource_ids: list[str] = Field(default_factory=list, max_length=12)
+    session_id: str | None = None
+
+
+class WorkflowResumeInput(BaseModel):
+    decision: str = Field(pattern="^(approve|revise|cancel)$")
+    comment: str = Field(default="", max_length=2_000)
+
+
+class ScientificWritingInput(BaseModel):
+    """The writer receives a completed run, never arbitrary raw input."""
+
+    run_id: str = Field(min_length=1, max_length=64)
+    requirements: ScientificWritingRequirements = Field(default_factory=ScientificWritingRequirements)
 
 
 def _id() -> str:
@@ -183,6 +224,31 @@ def _message_dict(record: ResearchMessageRecord) -> dict[str, object]:
     return {"id": record.id, "role": record.role, "content": record.content, "metadata": json.loads(record.metadata_json or "{}"), "created_at": record.created_at.isoformat()}
 
 
+def _sanitize_trace_events(events: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Persist operational events, never model tokens, excerpts or source text."""
+    safe: list[dict[str, object]] = []
+    for event in events[:200]:
+        kind = str(event.get("type") or event.get("event") or "unknown")
+        item: dict[str, object] = {"type": kind}
+        for key in ("name", "status", "agent", "task_id"):
+            if event.get(key) is not None:
+                item[key] = str(event[key])[:160]
+        step = event.get("step")
+        if isinstance(step, dict):
+            item["step"] = {key: str(step[key])[:240] for key in ("label", "detail") if step.get(key) is not None}
+        safe.append(item)
+    return safe
+
+
+def _trace_dict(record: AgentTraceRecord) -> dict[str, object]:
+    return {
+        "id": record.id, "project_id": record.project_id, "session_id": record.session_id,
+        "workflow_id": record.workflow_id, "trace_kind": record.trace_kind, "status": record.status,
+        "events": json.loads(record.events_json or "[]"), "summary": json.loads(record.summary_json or "{}"),
+        "created_at": record.created_at.isoformat(),
+    }
+
+
 def _session_history(session, session_id: str) -> list[dict[str, str]]:
     rows = session.scalars(select(ResearchMessageRecord).where(ResearchMessageRecord.session_id == session_id).order_by(ResearchMessageRecord.created_at)).all()
     return [{"role": row.role, "content": row.content} for row in rows]
@@ -193,8 +259,61 @@ def _project_chunks(session, project_id: str) -> list[dict[str, object]]:
 
 
 def _plan_dict(plan: PlanRecord) -> dict[str, object]:
-    return {"id": plan.id, "project_id": plan.project_id, "research_question": plan.research_question,
-            "dataset_id": plan.dataset_id, "status": plan.status, "config": json.loads(plan.config_json)}
+    payload = {"id": plan.id, "project_id": plan.project_id, "research_question": plan.research_question,
+               "dataset_id": plan.dataset_id, "status": plan.status, "config": json.loads(plan.config_json)}
+    # Keep the historical response keys while exposing the Phase 1 typed
+    # contract to callers that are ready to migrate.
+    payload["analysis_plan"] = _plan_contract(plan).model_dump(mode="json")
+    payload["validation"] = json.loads(plan.validation_json or "{}")
+    payload["approval"] = json.loads(plan.approval_json or "{}")
+    payload["plan_hash"] = plan.plan_hash
+    payload["approved_hash"] = plan.approved_hash
+    return payload
+
+
+def _plan_contract(plan: PlanRecord) -> AnalysisPlanDraft:
+    """Resolve v1 structured plans while preserving legacy form payloads."""
+    return plan_contract_from_record(
+        plan_id=plan.id,
+        project_id=plan.project_id,
+        research_question=plan.research_question,
+        dataset_id=plan.dataset_id,
+        status=plan.status,
+        config_json=plan.config_json,
+    )
+
+
+def _validate_plan_record(session, plan: PlanRecord):
+    contract = _plan_contract(plan)
+    dataset = session.get(DatasetRecord, plan.dataset_id) if plan.dataset_id else None
+    profile = None
+    if dataset is not None and dataset.project_id == plan.project_id:
+        profile = dataset_profile_from_legacy(json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256)
+    return contract, validate_plan(contract, profile)
+
+
+def _validated_result_bundle_or_error(session, project_id: str, run_id: str):
+    """Resolve a completed project-owned run at the Phase 5 safety boundary."""
+    _project_or_404(session, project_id)
+    run = session.get(RunRecord, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    plan = session.get(PlanRecord, run.plan_id)
+    # Do not disclose whether a foreign project's run exists.
+    if plan is None or plan.project_id != project_id:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    dataset = session.get(DatasetRecord, plan.dataset_id) if plan.dataset_id else None
+    analysis_plan = _plan_contract(plan)
+    bundle, quality = result_bundle_from_records(run, plan, dataset, analysis_plan)
+    contract_quality = validate_result_bundle(bundle)
+    errors = quality.errors + contract_quality.errors
+    warnings = quality.warnings + contract_quality.warnings
+    if errors:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": "运行未满足结果解释安全门", "errors": errors, "warnings": warnings},
+        )
+    return run, plan, analysis_plan, bundle, quality.model_copy(update={"warnings": warnings})
 
 
 def _agent_project_context(session, project_id: str) -> dict[str, object]:
@@ -206,10 +325,29 @@ def _agent_project_context(session, project_id: str) -> dict[str, object]:
         select(RunRecord).join(PlanRecord, RunRecord.plan_id == PlanRecord.id).where(PlanRecord.project_id == project_id)
         .order_by(RunRecord.created_at.desc()).limit(12)
     ).all()
+    validated_result_bundles: list[dict[str, object]] = []
+    approved_plans: dict[str, dict[str, object]] = {}
+    for run in runs:
+        plan = session.get(PlanRecord, run.plan_id)
+        if plan is None:
+            continue
+        dataset = session.get(DatasetRecord, plan.dataset_id) if plan.dataset_id else None
+        contract = _plan_contract(plan)
+        bundle, quality = result_bundle_from_records(run, plan, dataset, contract)
+        if quality.passed and validate_result_bundle(bundle).passed:
+            validated_result_bundles.append(bundle.model_dump(mode="json"))
+            approved_plans[plan.id] = contract.model_dump(mode="json")
     return {
-        "datasets": [{"id": item.id, "name": item.name, "profile": json.loads(item.profile_json)} for item in datasets],
-        "method_profiles": [{"resource_id": item.resource_id, "resource_name": resources.get(item.resource_id, "私有资源"), "profile": json.loads(item.profile_json)} for item in profiles],
+        "datasets": [{"id": item.id, "name": item.name, "sha256": item.content_sha256, "profile": json.loads(item.profile_json),
+                       "dataset_profile": dataset_profile_from_legacy(json.loads(item.profile_json), dataset_id=item.id, sha256=item.content_sha256).model_dump(mode="json")}
+                     for item in datasets],
+        "method_profiles": [{"resource_id": item.resource_id, "resource_name": resources.get(item.resource_id, "私有资源"),
+                             "profile": json.loads(item.profile_json),
+                             "method_profile": method_profile_from_legacy(json.loads(item.profile_json), resource_id=item.resource_id).model_dump(mode="json")}
+                            for item in profiles],
         "runs": [_run_dict(item) for item in runs],
+        "validated_result_bundles": validated_result_bundles,
+        "approved_analysis_plans": approved_plans,
     }
 
 
@@ -240,6 +378,16 @@ def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionReco
     )
     metadata = {"tool_calls": reply.tool_calls, "rag_trace": reply.trace, "sources": reply.sources or []}
     session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=reply.message, metadata_json=json.dumps(metadata, ensure_ascii=False)))
+    trace_events: list[dict[str, object]] = [{"type": "tool_call", "name": item, "status": "completed"} for item in reply.tool_calls]
+    if reply.trace:
+        trace_events.append({"type": "rag_trace", "status": str(reply.trace.get("retrieval_status") or "completed")})
+    if reply.pending_hitl:
+        trace_events.append({"type": "hitl_request", "status": str(reply.pending_hitl.get("route") or "pending")})
+    session.add(AgentTraceRecord(
+        id=_id(), project_id=project_id, session_id=record.id, trace_kind="session_turn", status="completed",
+        events_json=json.dumps(_sanitize_trace_events(trace_events), ensure_ascii=False),
+        summary_json=json.dumps({"tool_call_count": len(reply.tool_calls), "has_rag_trace": bool(reply.trace), "has_hitl": bool(reply.pending_hitl)}, ensure_ascii=False),
+    ))
     record.persistent_note = update_persistent_note(record.persistent_note, message)
     record.pending_hitl_json = json.dumps(reply.pending_hitl or {}, ensure_ascii=False)
     return {"message": reply.message, "tool_calls": reply.tool_calls, "rag_trace": reply.trace, "sources": reply.sources or [], "pending_hitl": reply.pending_hitl, "plan_draft": reply.plan_draft}
@@ -258,12 +406,23 @@ def _write_reviewed_skill_config(config: dict[str, object]) -> None:
     target.write_text(yaml.safe_dump(skill_config, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
-def _add_hierarchical_chunks(session, *, resource: ResourceRecord, project_id: str, chunks: list[dict[str, object]]) -> None:
+def _add_hierarchical_chunks(
+    session,
+    *,
+    resource: ResourceRecord,
+    project_id: str,
+    chunks: list[dict[str, object]],
+    identities: dict[str, str] | None = None,
+    ordinals: dict[str, int] | None = None,
+) -> None:
     """Persist every level, replacing parser-local lineage IDs with DB IDs."""
-    identities = {str(item["source_chunk_id"]): _id() for item in chunks}
+    identities = identities or {str(item["source_chunk_id"]): _id() for item in chunks}
+    ordinals = ordinals or {}
+    total = max(1, len(chunks))
     for ordinal, item in enumerate(chunks, start=1):
+        source_id = str(item["source_chunk_id"])
         session.add(ChunkRecord(
-            id=identities[str(item["source_chunk_id"])], resource_id=resource.id, project_id=project_id, ordinal=ordinal,
+            id=identities[source_id], resource_id=resource.id, project_id=project_id, ordinal=ordinals.get(source_id, ordinal),
             section=str(item["section"]), text=str(item["text"]), page_start=item.get("page_number"),
             filename=str(item.get("filename", resource.name)), file_type=str(item.get("file_type", "")),
             chunk_level=int(item.get("chunk_level", 3)), chunk_idx=int(item.get("chunk_idx", ordinal - 1)),
@@ -287,11 +446,11 @@ def _chunks_for_resource(session, resource_id: str) -> list[ChunkRecord]:
     return list(session.scalars(select(ChunkRecord).where(ChunkRecord.resource_id == resource_id).order_by(ChunkRecord.ordinal)))
 
 
-def _index_resource_chunks(session, resource_id: str) -> None:
+def _index_resource_chunks(session, resource_id: str, *, progress=None) -> None:
     session.flush()
     chunks = [chunk for chunk in _chunks_for_resource(session, resource_id) if chunk.chunk_level == 3]
     try:
-        index_chunks([_chunk_dict(item) for item in chunks])
+        index_chunks([_chunk_dict(item) for item in chunks], progress=progress)
     except Exception:
         # Search is still safely available through PostgreSQL lexical fallback.
         pass
@@ -349,8 +508,190 @@ def agent_tools(project_id: str) -> dict[str, object]:
     """Expose the safe specialist contracts; confirmation/execution are absent."""
     with SessionLocal() as session:
         _project_or_404(session, project_id)
-    return {"tools": SPECIALIST_TOOLS, "tool_budget": int(os.getenv("AGENT_MAX_TOOL_CALLS", "3")),
+    return {"tools": SPECIALIST_TOOLS, "specialists": list_specialists(), "tool_budget": int(os.getenv("AGENT_MAX_TOOL_CALLS", "3")),
             "safety": "统计方案确认和执行只能经人工审阅端点与 Redis Worker，不能由 Agent tool 调用"}
+
+
+@app.post("/api/projects/{project_id}/workflows/research", status_code=status.HTTP_201_CREATED)
+def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str, object]:
+    """Run the Parent Graph and persist only its typed, project-scoped state."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        if payload.session_id:
+            _session_or_404(session, project_id, payload.session_id)
+        if payload.dataset_id:
+            dataset = session.get(DatasetRecord, payload.dataset_id)
+            if dataset is None or dataset.project_id != project_id:
+                raise HTTPException(status_code=422, detail="数据集不属于当前项目")
+        if payload.resource_ids:
+            resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(payload.resource_ids))).all()
+            if len(resources) != len(set(payload.resource_ids)) or any(item.project_id != project_id for item in resources):
+                raise HTTPException(status_code=422, detail="知识资源不属于当前项目")
+        workflow = ResearchWorkflowRecord(
+            id=_id(), project_id=project_id, session_id=payload.session_id,
+            request_message=payload.message.strip(), status="running",
+        )
+        session.add(workflow)
+        session.flush([workflow])
+        chunks = _project_chunks(session, project_id)
+        project_context = _agent_project_context(session, project_id)
+        workflow_id = workflow.id
+
+    state = run_research_workflow(
+        project_id, payload.message.strip(), WorkflowRuntimeContext(chunks=chunks, project_context=project_context),
+        workflow_id=workflow_id, dataset_id=payload.dataset_id, resource_ids=payload.resource_ids,
+    )
+    with SessionLocal.begin() as session:
+        workflow = session.get(ResearchWorkflowRecord, workflow_id)
+        if workflow is None:
+            raise HTTPException(status_code=404, detail="研究工作流不存在")
+        plan_id = None
+        if state.get("analysis_plan"):
+            contract = AnalysisPlanDraft.model_validate(state["analysis_plan"])
+            plan_id = contract.plan_id
+            plan = PlanRecord(
+                id=plan_id, project_id=project_id, research_question=contract.research_question,
+                dataset_id=contract.dataset_id,
+                config_json=json.dumps({"analysis_plan": contract.model_dump(mode="json"), "workflow_id": workflow_id}, ensure_ascii=False),
+                validation_json=json.dumps(state.get("validation") or {}, ensure_ascii=False),
+                approval_json=json.dumps(state.get("approval") or {}, ensure_ascii=False),
+                plan_hash=(state.get("approval") or {}).get("plan_hash"),
+            )
+            session.add(plan)
+            state["plan_id"] = plan_id
+        workflow.route_json = json.dumps(state.get("route") or {}, ensure_ascii=False)
+        workflow.state_json = json.dumps(state, ensure_ascii=False)
+        workflow.status = str(state.get("status") or "completed")
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="research_workflow", artifact_id=workflow_id,
+            payload={key: value for key, value in state.items() if key not in {"rag"}},
+            metadata={"status": workflow.status, "route": (state.get("route") or {}).get("intent")},
+        )
+        if plan_id:
+            record_artifact_version(
+                session, project_id=project_id, artifact_type="analysis_plan", artifact_id=plan_id,
+                payload=_plan_dict(plan), metadata={"source": "research_workflow", "workflow_id": workflow_id},
+            )
+        session.add(AgentTraceRecord(
+            id=_id(), project_id=project_id, workflow_id=workflow_id, trace_kind="research_workflow",
+            status=workflow.status,
+            events_json=json.dumps(_sanitize_trace_events([
+                {"type": "workflow_route", "status": str((state.get("route") or {}).get("intent") or "unknown")},
+                {"type": "workflow_completed", "status": workflow.status},
+            ]), ensure_ascii=False),
+            summary_json=json.dumps({"route": state.get("route") or {}, "has_plan": bool(plan_id)}, ensure_ascii=False),
+        ))
+    return {
+        "workflow_id": workflow_id,
+        "status": state.get("status"),
+        "route": state.get("route"),
+        "response": state.get("response"),
+        "plan_id": plan_id,
+        "validation": state.get("validation") or {},
+        "approval": state.get("approval") or {},
+    }
+
+
+@app.post("/api/projects/{project_id}/workflows/{workflow_id}/resume")
+def resume_research_workflow_endpoint(project_id: str, workflow_id: str, payload: WorkflowResumeInput) -> dict[str, object]:
+    """Resume an interrupted, project-scoped HITL graph checkpoint exactly once."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        workflow = session.get(ResearchWorkflowRecord, workflow_id)
+        if workflow is None or workflow.project_id != project_id:
+            raise HTTPException(status_code=404, detail="研究工作流不存在")
+        if workflow.status != "awaiting_confirmation":
+            raise HTTPException(status_code=409, detail="该工作流不处于可恢复的研究者审阅状态")
+        runtime_context = WorkflowRuntimeContext(
+            chunks=_project_chunks(session, project_id), project_context=_agent_project_context(session, project_id),
+        )
+        stored_state = json.loads(workflow.state_json or "{}")
+
+    state = resume_research_workflow(
+        runtime_context, workflow_id=workflow_id,
+        resume_value={"decision": payload.decision, "comment": payload.comment},
+    )
+    if stored_state.get("plan_id"):
+        state["plan_id"] = stored_state["plan_id"]
+    with SessionLocal.begin() as session:
+        workflow = session.get(ResearchWorkflowRecord, workflow_id)
+        if workflow is None or workflow.project_id != project_id:
+            raise HTTPException(status_code=404, detail="研究工作流不存在")
+        # A second caller may have resumed the durable graph while this request
+        # was in flight; the database status keeps the API transition idempotent.
+        if workflow.status != "awaiting_confirmation":
+            raise HTTPException(status_code=409, detail="该工作流已恢复或不再等待审阅")
+        workflow.state_json = json.dumps(state, ensure_ascii=False)
+        workflow.status = str(state.get("status") or "completed")
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="research_workflow", artifact_id=workflow_id,
+            payload={key: value for key, value in state.items() if key not in {"rag"}},
+            metadata={"status": workflow.status, "resumed": True, "decision": payload.decision},
+        )
+        session.add(AgentTraceRecord(
+            id=_id(), project_id=project_id, workflow_id=workflow_id, trace_kind="research_workflow_resume",
+            status=workflow.status,
+            events_json=json.dumps(_sanitize_trace_events([{"type": "workflow_resumed", "status": workflow.status}]), ensure_ascii=False),
+            summary_json=json.dumps({"decision": payload.decision, "plan_id": state.get("plan_id")}, ensure_ascii=False),
+        ))
+        return {"workflow_id": workflow_id, "status": workflow.status, "plan_id": state.get("plan_id"),
+                "response": state.get("response"), "approval": state.get("approval") or {}, "validation": state.get("validation") or {}}
+
+
+@app.get("/api/projects/{project_id}/workflows/{workflow_id}")
+def get_research_workflow(project_id: str, workflow_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        workflow = session.get(ResearchWorkflowRecord, workflow_id)
+        if workflow is None or workflow.project_id != project_id:
+            raise HTTPException(status_code=404, detail="研究工作流不存在")
+        return {
+            "id": workflow.id,
+            "project_id": workflow.project_id,
+            "session_id": workflow.session_id,
+            "request_message": workflow.request_message,
+            "route": json.loads(workflow.route_json or "{}"),
+            "state": json.loads(workflow.state_json or "{}"),
+            "status": workflow.status,
+            "created_at": workflow.created_at.isoformat(),
+            "updated_at": workflow.updated_at.isoformat(),
+        }
+
+
+@app.get("/api/projects/{project_id}/artifacts/{artifact_type}/{artifact_id}/versions")
+def list_artifact_versions(project_id: str, artifact_type: str, artifact_id: str) -> dict[str, object]:
+    """Read the append-only audit index without exposing another project's artifacts."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(ArtifactVersionRecord)
+            .where(
+                ArtifactVersionRecord.project_id == project_id,
+                ArtifactVersionRecord.artifact_type == artifact_type,
+                ArtifactVersionRecord.artifact_id == artifact_id,
+            )
+            .order_by(ArtifactVersionRecord.version)
+        ).all()
+        return {"artifact_type": artifact_type, "artifact_id": artifact_id, "versions": [artifact_version_dict(row) for row in rows]}
+
+
+@app.post("/api/projects/{project_id}/workflows/{workflow_id}/replay", status_code=status.HTTP_201_CREATED)
+def replay_research_workflow(project_id: str, workflow_id: str) -> dict[str, object]:
+    """Validate a persisted workflow without re-running an LLM, RAG or Worker."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        workflow = session.get(ResearchWorkflowRecord, workflow_id)
+        if workflow is None or workflow.project_id != project_id:
+            raise HTTPException(status_code=404, detail="研究工作流不存在")
+        state = json.loads(workflow.state_json or "{}")
+        replay = replay_workflow_state(workflow.id, project_id, state)
+        session.add(WorkflowReplayRecord(
+            id=replay.replay_id, workflow_id=workflow.id, project_id=project_id,
+            replay_json=json.dumps(replay.model_dump(mode="json"), ensure_ascii=False),
+        ))
+        record_artifact_version(session, project_id=project_id, artifact_type="workflow_replay", artifact_id=replay.replay_id,
+                                payload=replay.model_dump(mode="json"), metadata={"workflow_id": workflow.id})
+        return {"replay": replay.model_dump(mode="json")}
 
 
 @app.post("/api/projects/{project_id}/sessions", status_code=status.HTTP_201_CREATED)
@@ -360,6 +701,9 @@ def create_research_session(project_id: str, payload: SessionInput = SessionInpu
         opening = payload.message or ""
         record = ResearchSessionRecord(id=_id(), project_id=project_id, title=(payload.title or session_title(opening)).strip())
         session.add(record)
+        # The opening turn can create an AgentTraceRecord with a foreign key to
+        # this session, so persist the session row before creating its trace.
+        session.flush([record])
         if opening:
             _persist_agent_turn(session, project_id=project_id, record=record, message=opening)
         session.flush()
@@ -423,13 +767,21 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
                 if event["type"] == "done":
                     continue
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-            content = next((str(item["content"]) for item in events if item["type"] == "content"), "")
+            # ``content`` is deliberately token-streamed (the same contract as
+            # SuperMew). Persist the assembled answer, never merely its first
+            # SSE fragment.
+            content = "".join(str(item.get("content", "")) for item in events if item["type"] == "content")
             trace = next((item.get("rag_trace") for item in events if item["type"] == "trace"), None)
             sources = next((item.get("sources") for item in events if item["type"] == "sources"), [])
             hitl = next((item.get("hitl") for item in events if item["type"] == "hitl_request"), None)
             calls = [str(item["name"]) for item in events if item["type"] == "tool_call"]
             record = _session_or_404(session, project_id, session_id)
             session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=content, metadata_json=json.dumps({"tool_calls": calls, "rag_trace": trace, "sources": sources or []}, ensure_ascii=False)))
+            session.add(AgentTraceRecord(
+                id=_id(), project_id=project_id, session_id=record.id, trace_kind="session_stream", status="completed",
+                events_json=json.dumps(_sanitize_trace_events(events), ensure_ascii=False),
+                summary_json=json.dumps({"tool_call_count": len(calls), "has_rag_trace": bool(trace), "has_hitl": bool(hitl)}, ensure_ascii=False),
+            ))
             record.persistent_note = update_persistent_note(record.persistent_note, message)
             record.pending_hitl_json = json.dumps(hitl or {}, ensure_ascii=False)
         # The SSE sentinel is deliberately the last record, after persistence.
@@ -451,6 +803,60 @@ def list_projects() -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         rows = session.scalars(select(ProjectRecord).order_by(ProjectRecord.created_at.desc())).all()
         return {"projects": [{"id": item.id, "name": item.name, "created_at": item.created_at.isoformat()} for item in rows]}
+
+
+@app.get("/api/projects/{project_id}/agent-traces")
+def list_agent_traces(project_id: str, session_id: str | None = None, limit: int = 50) -> dict[str, list[dict[str, object]]]:
+    """Read project-scoped, sanitized operational traces for debugging and audit."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        if session_id:
+            _session_or_404(session, project_id, session_id)
+        statement = select(AgentTraceRecord).where(AgentTraceRecord.project_id == project_id)
+        if session_id:
+            statement = statement.where(AgentTraceRecord.session_id == session_id)
+        rows = session.scalars(statement.order_by(AgentTraceRecord.created_at.desc()).limit(max(1, min(limit, 200)))).all()
+        return {"traces": [_trace_dict(row) for row in rows]}
+
+
+@app.get("/api/projects/{project_id}/agent-traces/{trace_id}")
+def get_agent_trace(project_id: str, trace_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        row = session.get(AgentTraceRecord, trace_id)
+        if row is None or row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="Agent 追踪记录不存在")
+        return _trace_dict(row)
+
+
+@app.get("/api/evaluations/agent-cases")
+def get_agent_evaluation_cases() -> dict[str, object]:
+    return {"suite_version": SUITE_VERSION, "cases": [item.model_dump(mode="json") for item in evaluation_catalog()]}
+
+
+@app.post("/api/projects/{project_id}/evaluations/agent-regression", status_code=status.HTTP_201_CREATED)
+def run_project_agent_regression(project_id: str) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        report = run_agent_regression(project_id)
+        session.add(EvaluationRunRecord(
+            id=report.evaluation_id, project_id=project_id, suite_version=report.suite_version,
+            report_json=json.dumps(report.model_dump(mode="json"), ensure_ascii=False),
+        ))
+        record_artifact_version(session, project_id=project_id, artifact_type="agent_evaluation", artifact_id=report.evaluation_id,
+                                payload=report.model_dump(mode="json"), metadata={"suite_version": report.suite_version})
+        return {"report": report.model_dump(mode="json")}
+
+
+@app.get("/api/projects/{project_id}/evaluations")
+def list_project_evaluations(project_id: str) -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(EvaluationRunRecord).where(EvaluationRunRecord.project_id == project_id)
+            .order_by(EvaluationRunRecord.created_at.desc())
+        ).all()
+        return {"evaluations": [{"id": row.id, **json.loads(row.report_json)} for row in rows]}
 
 
 @app.post("/api/projects/{project_id}/resources/text", status_code=status.HTTP_201_CREATED)
@@ -523,30 +929,65 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
         # Files remain immutable audit resources.  We report the explicit
         # policy rather than silently deleting a researcher's evidence.
         update_stage("cleanup", "completed", 100, "保留既有版本，未删除研究证据")
-        update_stage("parse", "running", 15, "正在提取正文、页码和章节")
-        content, parsed_chunks = document_chunks(target, filename=filename, file_type=Path(filename).suffix.lower().lstrip(".").upper())
+        update_stage("parse", "running", 5, "正在加载文档解析器")
+        content, parsed_chunks = document_chunks(
+            target,
+            filename=filename,
+            file_type=Path(filename).suffix.lower().lstrip(".").upper(),
+            progress=lambda percent, message: update_stage("parse", "running", percent, message),
+        )
         if not content.strip():
             raise ValueError("资源未提取到可检索文本")
         update_stage("parse", "completed", 100, f"已生成 {len(parsed_chunks)} 个 L1/L2/L3 分层块")
 
         resource_id = _id()
-        update_stage("parent_store", "running", 30, "正在保存块级父子关系")
+        update_stage("parent_store", "running", 5, "正在创建项目私有资源记录")
+        identities = {str(item["source_chunk_id"]): _id() for item in parsed_chunks}
+        if len(identities) != len(parsed_chunks):
+            # A malformed loader must never let distinct blocks share a DB ID.
+            raise ValueError("文档分块标识不唯一，已安全中止入库")
+        ordinals = {str(item["source_chunk_id"]): ordinal for ordinal, item in enumerate(parsed_chunks, start=1)}
+        chunk_batches = [parsed_chunks[index:index + 32] for index in range(0, len(parsed_chunks), 32)] or [[]]
+        # Commit every real batch before publishing the next progress update.
+        # That avoids a competing progress transaction waiting on the same
+        # SQLite/PostgreSQL write lock and makes the browser view truthful.
+        for batch_index, batch in enumerate(chunk_batches, start=1):
+            with SessionLocal.begin() as session:
+                if batch_index == 1:
+                    resource = ResourceRecord(id=resource_id, project_id=project_id, name=filename, resource_type=resource_type,
+                                              mime_type=mime_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
+                    session.add(resource); session.flush([resource])
+                else:
+                    resource = session.get(ResourceRecord, resource_id)
+                    if resource is None:
+                        raise RuntimeError("知识资源批次写入丢失")
+                _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=batch, identities=identities, ordinals=ordinals)
+            done = min(batch_index * 32, len(parsed_chunks))
+            update_stage("parent_store", "running", round(10 + done / max(1, len(parsed_chunks)) * 78), f"已保存 {done} / {len(parsed_chunks)} 个分层块及其父子关系")
+        update_stage("parent_store", "running", 94, "正在生成统计方法 MethodProfile")
         with SessionLocal.begin() as session:
-            resource = ResourceRecord(id=resource_id, project_id=project_id, name=filename, resource_type=resource_type,
-                                      mime_type=mime_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
-            session.add(resource); session.flush([resource])
-            _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=parsed_chunks)
-            session.flush()
-            profile = method_profile(resource.id, [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource.id)])
-            session.add(MethodProfileRecord(resource_id=resource.id, status="completed", profile_json=json.dumps(profile, ensure_ascii=False)))
+            profile = method_profile(resource_id, [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource_id)])
+            session.add(MethodProfileRecord(resource_id=resource_id, status="completed", profile_json=json.dumps(profile, ensure_ascii=False)))
         update_stage("parent_store", "completed", 100, "L1/L2/L3 块与章节血缘已入库")
 
-        update_stage("hybrid_index", "running", 25, "正在生成 BGE-M3 向量并写入 Hybrid 索引")
+        update_stage("hybrid_index", "running", 3, "正在准备 BGE-M3 向量化与 BM25 索引")
+        with SessionLocal() as session:
+            leaf_chunks = [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource_id) if chunk.chunk_level == 3]
+        try:
+            index_chunks(
+                leaf_chunks,
+                progress=lambda percent, message: update_stage("hybrid_index", "running", percent, message),
+            )
+            index_message = "L3 叶块已写入 Dense + BM25 Hybrid 索引"
+        except Exception as exc:
+            # Parsing and project-private PostgreSQL storage remain valid even
+            # when an optional vector service is unavailable. Query handling
+            # will use the existing lexical fallback until reindexing succeeds.
+            index_message = f"混合索引暂不可用，已保留可检索分层块并降级为词法检索：{type(exc).__name__}"
         with SessionLocal.begin() as session:
-            _index_resource_chunks(session, resource_id)
             job = session.get(KnowledgeIngestionJobRecord, job_id)
             if job is not None:
-                _set_ingestion_step(job, "hybrid_index", status_value="completed", percent=100, message="L3 叶块已写入 Dense + BM25 Hybrid 索引")
+                _set_ingestion_step(job, "hybrid_index", status_value="completed", percent=100, message=index_message)
                 job.status, job.resource_id, job.message = "completed", resource_id, "知识库入库完成，可开始检索"
     except Exception as exc:
         target = locals().get("target")
@@ -731,7 +1172,10 @@ def build_method_profile(resource_id: str) -> dict[str, object]:
         else:
             row.status = "completed"
             row.profile_json = json.dumps(value, ensure_ascii=False)
-    return value
+    return {
+        **value,
+        "method_profile": method_profile_from_legacy(value, resource_id=resource_id).model_dump(mode="json"),
+    }
 
 
 @app.get("/api/resources/{resource_id}/method-profile")
@@ -741,7 +1185,11 @@ def get_method_profile(resource_id: str) -> dict[str, object]:
         row = session.get(MethodProfileRecord, resource_id)
         if row is None:
             raise HTTPException(status_code=404, detail="尚未生成统计方法摘要")
-        return json.loads(row.profile_json)
+        profile = json.loads(row.profile_json)
+        return {
+            **profile,
+            "method_profile": method_profile_from_legacy(profile, resource_id=resource_id).model_dump(mode="json"),
+        }
 
 
 @app.post("/api/projects/{project_id}/datasets/csv", status_code=status.HTTP_201_CREATED)
@@ -759,7 +1207,13 @@ def inspect_csv_dataset(project_id: str, payload: CsvDatasetInput) -> dict[str, 
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
         session.add(dataset)
-    return {"id": dataset.id, "name": dataset.name, "storage_path": dataset.storage_path, "profile": profile}
+    return {
+        "id": dataset.id,
+        "name": dataset.name,
+        "storage_path": dataset.storage_path,
+        "profile": profile,
+        "dataset_profile": dataset_profile_from_legacy(profile, dataset_id=dataset.id, sha256=dataset.content_sha256).model_dump(mode="json"),
+    }
 
 
 @app.get("/api/projects/{project_id}/datasets")
@@ -767,7 +1221,10 @@ def list_datasets(project_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _project_or_404(session, project_id)
         rows = session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id).order_by(DatasetRecord.created_at)).all()
-        return {"datasets": [{"id": item.id, "name": item.name, "storage_path": item.storage_path, "profile": json.loads(item.profile_json)} for item in rows]}
+        return {"datasets": [{"id": item.id, "name": item.name, "storage_path": item.storage_path,
+                               "profile": json.loads(item.profile_json),
+                               "dataset_profile": dataset_profile_from_legacy(json.loads(item.profile_json), dataset_id=item.id, sha256=item.content_sha256).model_dump(mode="json")}
+                              for item in rows]}
 
 
 @app.post("/api/projects/{project_id}/plans", status_code=status.HTTP_201_CREATED)
@@ -781,7 +1238,10 @@ def create_plan(project_id: str, payload: PlanInput) -> dict[str, object]:
         plan = PlanRecord(id=_id(), project_id=project_id, research_question=payload.research_question.strip(), dataset_id=payload.dataset_id,
                           config_json=json.dumps(payload.config, ensure_ascii=False))
         session.add(plan)
-    return {"id": plan.id, "project_id": plan.project_id, "research_question": plan.research_question, "dataset_id": plan.dataset_id, "status": plan.status, "config": payload.config}
+        session.flush([plan])
+        record_artifact_version(session, project_id=project_id, artifact_type="analysis_plan", artifact_id=plan.id,
+                                payload=_plan_dict(plan), metadata={"source": "plan_form"})
+    return _plan_dict(plan)
 
 
 @app.get("/api/projects/{project_id}/plans")
@@ -789,7 +1249,7 @@ def list_plans(project_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _project_or_404(session, project_id)
         rows = session.scalars(select(PlanRecord).where(PlanRecord.project_id == project_id).order_by(PlanRecord.created_at.desc())).all()
-        return {"plans": [{"id": row.id, "research_question": row.research_question, "dataset_id": row.dataset_id, "status": row.status, "config": json.loads(row.config_json)} for row in rows]}
+        return {"plans": [_plan_dict(row) for row in rows]}
 
 
 @app.put("/api/plans/{plan_id}")
@@ -805,7 +1265,17 @@ def update_plan(plan_id: str, payload: PlanUpdateInput) -> dict[str, object]:
             plan.research_question = payload.research_question.strip()
         _write_reviewed_skill_config(payload.config)
         plan.config_json = json.dumps(payload.config, ensure_ascii=False)
-        return {"id": plan.id, "status": plan.status, "research_question": plan.research_question, "config": payload.config}
+        # Every draft edit invalidates a prior deterministic check. A caller
+        # must validate and explicitly approve this exact version again.
+        plan.status = "draft"
+        plan.validation_json = "{}"
+        plan.approval_json = "{}"
+        plan.plan_hash = None
+        plan.approved_hash = None
+        plan.confirmed_at = None
+        record_artifact_version(session, project_id=plan.project_id, artifact_type="analysis_plan", artifact_id=plan.id,
+                                payload=_plan_dict(plan), metadata={"source": "plan_form_edit"})
+        return _plan_dict(plan)
 
 
 def _queue_run(session, plan: PlanRecord, job_type: str) -> RunRecord:
@@ -840,6 +1310,15 @@ def confirm_plan(plan_id: str, payload: ConfirmInput = ConfirmInput()) -> dict[s
         plan = session.get(PlanRecord, plan_id)
         if plan is None:
             raise HTTPException(status_code=404, detail="分析方案不存在")
+        contract, validation = _validate_plan_record(session, plan)
+        if not validation.valid:
+            plan.status = "draft"
+            plan.validation_json = json.dumps(validation.model_dump(mode="json"), ensure_ascii=False)
+            plan.approval_json = "{}"
+            plan.plan_hash = plan_hash(contract)
+            plan.approved_hash = None
+            raise HTTPException(status_code=409, detail={"message": "方案未通过确定性校验", "validation": validation.model_dump(mode="json")})
+        approval = approval_payload(contract, validation)
         config = json.loads(plan.config_json)
         plan_path = Path(str(config.get("skill_plan_path", "")))
         if plan_path.is_file():
@@ -851,7 +1330,34 @@ def confirm_plan(plan_id: str, payload: ConfirmInput = ConfirmInput()) -> dict[s
             plan.config_json = json.dumps(config, ensure_ascii=False)
         plan.status = "confirmed"
         plan.confirmed_at = utc_now()
-        return {"id": plan.id, "project_id": plan.project_id, "research_question": plan.research_question, "dataset_id": plan.dataset_id, "status": plan.status}
+        plan.validation_json = json.dumps(validation.model_dump(mode="json"), ensure_ascii=False)
+        plan.approval_json = json.dumps(approval.model_dump(mode="json"), ensure_ascii=False)
+        plan.plan_hash = approval.plan_hash
+        plan.approved_hash = approval.plan_hash
+        record_artifact_version(session, project_id=plan.project_id, artifact_type="analysis_plan", artifact_id=plan.id,
+                                payload=_plan_dict(plan), metadata={"source": "human_confirmation", "confirmed_by": payload.confirmed_by})
+        return _plan_dict(plan)
+
+
+@app.post("/api/plans/{plan_id}/validate")
+def validate_analysis_plan(plan_id: str) -> dict[str, object]:
+    """Run the deterministic gate without granting execution permission."""
+    with SessionLocal.begin() as session:
+        plan = session.get(PlanRecord, plan_id)
+        if plan is None:
+            raise HTTPException(status_code=404, detail="分析方案不存在")
+        if plan.status == "confirmed":
+            raise HTTPException(status_code=409, detail="已确认方案不可重新校验；请先创建新版本")
+        contract, validation = _validate_plan_record(session, plan)
+        approval = approval_payload(contract, validation) if validation.valid else None
+        plan.validation_json = json.dumps(validation.model_dump(mode="json"), ensure_ascii=False)
+        plan.approval_json = json.dumps(approval.model_dump(mode="json") if approval else {}, ensure_ascii=False)
+        plan.plan_hash = plan_hash(contract)
+        plan.approved_hash = None
+        plan.status = "validated" if validation.valid else "draft"
+        record_artifact_version(session, project_id=plan.project_id, artifact_type="analysis_plan", artifact_id=plan.id,
+                                payload=_plan_dict(plan), metadata={"source": "deterministic_validation", "valid": validation.valid})
+        return _plan_dict(plan)
 
 
 @app.post("/api/plans/{plan_id}/runs", status_code=status.HTTP_202_ACCEPTED)
@@ -862,6 +1368,12 @@ def create_run(plan_id: str) -> dict[str, object]:
             raise HTTPException(status_code=404, detail="分析方案不存在")
         if plan.status != "confirmed":
             raise HTTPException(status_code=409, detail="只有已确认的方案才可执行")
+        contract, validation = _validate_plan_record(session, plan)
+        current_hash = plan_hash(contract)
+        if not validation.valid:
+            raise HTTPException(status_code=409, detail={"message": "方案已不满足执行校验", "validation": validation.model_dump(mode="json")})
+        if not plan.approved_hash or plan.approved_hash != current_hash or plan.plan_hash != current_hash:
+            raise HTTPException(status_code=409, detail="方案内容已变化或审批哈希缺失；请创建新版本并重新确认")
         run = _queue_run(session, plan, "execute")
     delivered = enqueue(run.id)
     return {"id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status,
@@ -887,3 +1399,149 @@ def get_run(run_id: str) -> dict[str, object]:
         if run is None:
             raise HTTPException(status_code=404, detail="运行记录不存在")
         return _run_dict(run)
+
+
+@app.get("/api/projects/{project_id}/runs/{run_id}/result-bundle")
+def get_result_bundle(project_id: str, run_id: str) -> dict[str, object]:
+    """Expose only the validated, project-owned result contract."""
+    with SessionLocal() as session:
+        _, _, _, bundle, quality = _validated_result_bundle_or_error(session, project_id, run_id)
+        return {"result_bundle": bundle.model_dump(mode="json"), "quality": quality.model_dump(mode="json")}
+
+
+@app.post("/api/projects/{project_id}/runs/{run_id}/interpretation", status_code=status.HTTP_201_CREATED)
+def create_result_interpretation(project_id: str, run_id: str) -> dict[str, object]:
+    """Persist a conservative interpretation without granting execution rights."""
+    with SessionLocal.begin() as session:
+        _, _, analysis_plan, bundle, result_quality = _validated_result_bundle_or_error(session, project_id, run_id)
+        specialist = run_specialist(
+            "result_interpretation_agent",
+            SpecialistContext(
+                project_id=project_id,
+                question="解释已完成统计运行",
+                run_id=run_id,
+                result_bundle=bundle.model_dump(mode="json"),
+                analysis_plan=analysis_plan.model_dump(mode="json"),
+            ),
+        )
+        if specialist.output is None:
+            raise HTTPException(status_code=503, detail="结果解释 Agent 未产生有效 Contract")
+        interpretation = specialist.output
+        interpretation_quality = validate_interpretation(interpretation, bundle)
+        if not interpretation_quality.passed:
+            raise HTTPException(status_code=422, detail={"message": "结果解读未通过质量门", "errors": interpretation_quality.errors})
+        row = session.get(ResultInterpretationRecord, run_id)
+        if row is None:
+            row = ResultInterpretationRecord(
+                run_id=run_id,
+                project_id=project_id,
+                interpretation_json=json.dumps(interpretation.model_dump(mode="json"), ensure_ascii=False),
+                quality_json=json.dumps(interpretation_quality.model_dump(mode="json"), ensure_ascii=False),
+            )
+            session.add(row)
+        else:
+            row.interpretation_json = json.dumps(interpretation.model_dump(mode="json"), ensure_ascii=False)
+            row.quality_json = json.dumps(interpretation_quality.model_dump(mode="json"), ensure_ascii=False)
+        record_artifact_version(session, project_id=project_id, artifact_type="result_interpretation", artifact_id=run_id,
+                                payload=interpretation.model_dump(mode="json"), metadata={"quality_passed": interpretation_quality.passed})
+        return {
+            "interpretation": interpretation.model_dump(mode="json"),
+            "quality": interpretation_quality.model_dump(mode="json"),
+            "result_quality": result_quality.model_dump(mode="json"),
+            "agent": specialist.as_observation(),
+        }
+
+
+@app.get("/api/projects/{project_id}/runs/{run_id}/interpretation")
+def get_result_interpretation(project_id: str, run_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _validated_result_bundle_or_error(session, project_id, run_id)
+        row = session.get(ResultInterpretationRecord, run_id)
+        if row is None or row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="尚未生成结果解读")
+        return {"interpretation": json.loads(row.interpretation_json), "quality": json.loads(row.quality_json),
+                "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
+
+
+@app.post("/api/projects/{project_id}/writing/drafts", status_code=status.HTTP_201_CREATED)
+def create_scientific_draft(project_id: str, payload: ScientificWritingInput) -> dict[str, object]:
+    """Build a draft from a persisted interpretation and a fresh EvidenceMap."""
+    with SessionLocal.begin() as session:
+        _, _, analysis_plan, bundle, result_quality = _validated_result_bundle_or_error(session, project_id, payload.run_id)
+        interpretation_row = session.get(ResultInterpretationRecord, payload.run_id)
+        if interpretation_row is None or interpretation_row.project_id != project_id:
+            raise HTTPException(status_code=409, detail="生成写作草稿前必须先生成并审阅该运行的结果解读")
+        from app.contracts import ResultInterpretation
+
+        interpretation = ResultInterpretation.model_validate(json.loads(interpretation_row.interpretation_json))
+        interpretation_quality = validate_interpretation(interpretation, bundle)
+        if not interpretation_quality.passed:
+            raise HTTPException(status_code=422, detail={"message": "持久化结果解读未通过质量门", "errors": interpretation_quality.errors})
+        evidence_map = build_evidence_map(bundle, analysis_plan, interpretation)
+        evidence_quality = validate_evidence_map(evidence_map, bundle)
+        if not evidence_quality.passed:
+            raise HTTPException(status_code=422, detail={"message": "EvidenceMap 未通过质量门", "errors": evidence_quality.errors})
+        evidence_row = EvidenceMapRecord(
+            id=evidence_map.map_id,
+            project_id=project_id,
+            run_id=payload.run_id,
+            map_json=json.dumps(evidence_map.model_dump(mode="json"), ensure_ascii=False),
+            quality_json=json.dumps(evidence_quality.model_dump(mode="json"), ensure_ascii=False),
+        )
+        session.add(evidence_row)
+        specialist = run_specialist(
+            "scientific_writing_agent",
+            SpecialistContext(
+                project_id=project_id,
+                question="生成科研写作草稿",
+                run_id=payload.run_id,
+                analysis_plan=analysis_plan.model_dump(mode="json"),
+                interpretation=interpretation.model_dump(mode="json"),
+                evidence_map=evidence_map.model_dump(mode="json"),
+                writing_requirements=payload.requirements.model_dump(mode="json"),
+            ),
+        )
+        if specialist.output is None:
+            raise HTTPException(status_code=503, detail="Scientific Writing Agent 未产生有效 Contract")
+        draft = specialist.output
+        draft_quality = validate_scientific_draft(draft, evidence_map)
+        if not draft_quality.passed:
+            raise HTTPException(status_code=422, detail={"message": "写作草稿未通过质量门", "errors": draft_quality.errors})
+        draft.status = "review_ready"
+        session.add(ScientificDraftRecord(
+            id=draft.draft_id,
+            project_id=project_id,
+            run_id=payload.run_id,
+            evidence_map_id=evidence_map.map_id,
+            requirements_json=json.dumps(payload.requirements.model_dump(mode="json"), ensure_ascii=False),
+            draft_json=json.dumps(draft.model_dump(mode="json"), ensure_ascii=False),
+            quality_json=json.dumps(draft_quality.model_dump(mode="json"), ensure_ascii=False),
+        ))
+        record_artifact_version(session, project_id=project_id, artifact_type="evidence_map", artifact_id=evidence_map.map_id,
+                                payload=evidence_map.model_dump(mode="json"), metadata={"run_id": payload.run_id, "quality_passed": evidence_quality.passed})
+        record_artifact_version(session, project_id=project_id, artifact_type="scientific_draft", artifact_id=draft.draft_id,
+                                payload=draft.model_dump(mode="json"), metadata={"run_id": payload.run_id, "evidence_map_id": evidence_map.map_id, "quality_passed": draft_quality.passed})
+        return {
+            "draft": draft.model_dump(mode="json"),
+            "evidence_map": evidence_map.model_dump(mode="json"),
+            "quality": draft_quality.model_dump(mode="json"),
+            "evidence_quality": evidence_quality.model_dump(mode="json"),
+            "result_quality": result_quality.model_dump(mode="json"),
+            "agent": specialist.as_observation(),
+        }
+
+
+@app.get("/api/projects/{project_id}/writing/drafts")
+def list_scientific_drafts(project_id: str) -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(ScientificDraftRecord).where(ScientificDraftRecord.project_id == project_id)
+            .order_by(ScientificDraftRecord.created_at.desc())
+        ).all()
+        return {"drafts": [
+            {"id": row.id, "run_id": row.run_id, "evidence_map_id": row.evidence_map_id,
+             "requirements": json.loads(row.requirements_json), "draft": json.loads(row.draft_json),
+             "quality": json.loads(row.quality_json), "created_at": row.created_at.isoformat()}
+            for row in rows
+        ]}

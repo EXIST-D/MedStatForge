@@ -7,7 +7,7 @@ import unittest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.agent_runtime import build_research_graph
+from app.agent_runtime import stream_reply
 from app.rag_orchestrator import build_rag_orchestration_graph
 
 
@@ -75,13 +75,21 @@ class ResearchAgentUpgradeTests(unittest.TestCase):
         self.assertNotIn("confirm_plan", names)
         self.assertNotIn("execute_analysis", names)
 
-    def test_unified_langgraph_main_agent_graph_exposes_prepare_agent_and_finalize_nodes(self) -> None:
-        graph = build_research_graph()
+    def test_stream_contract_starts_with_a_live_rag_step_and_finishes(self) -> None:
+        # The production path is the request-owned SSE stream, not the former
+        # wrapper graph that buffered events until the Agent had finished.
+        events = list(stream_reply(
+            self.project["id"],
+            "请直接执行 logistic regression。",
+            [],
+            "",
+            [],
+        ))
 
-        self.assertTrue(hasattr(graph, "invoke"))
-        self.assertIn("prepare_context", graph.get_graph().nodes)
-        self.assertIn("agent_turn", graph.get_graph().nodes)
-        self.assertIn("finalize", graph.get_graph().nodes)
+        self.assertEqual(events[0]["type"], "rag_step")
+        self.assertEqual(events[0]["step"]["label"], "请求已接收，正在准备回答")
+        self.assertTrue(any(event["type"] == "content" for event in events))
+        self.assertEqual(events[-1]["type"], "done")
 
     def test_complex_rag_uses_a_langgraph_orchestration_graph(self) -> None:
         graph = build_rag_orchestration_graph()

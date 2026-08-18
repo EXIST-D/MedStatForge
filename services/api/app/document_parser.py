@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 try:  # Optional at import time so a temporary dependency outage cannot block uploads.
     from langchain_core.documents import Document
@@ -150,7 +150,15 @@ def _split(text: str, *, level: int, metadata: dict[str, Any]) -> list[dict[str,
     return values
 
 
-def section_chunks(text: str, size: int | None = None, *, filename: str = "", file_type: str = "", page_number: int | None = None) -> list[dict[str, Any]]:
+def section_chunks(
+    text: str,
+    size: int | None = None,
+    *,
+    filename: str = "",
+    file_type: str = "",
+    page_number: int | None = None,
+    source_scope: str | None = None,
+) -> list[dict[str, Any]]:
     """Create L1/L2/L3 chunks, preserving parent/root lineage and overlap.
 
     ``size`` is retained only for the legacy call signature; the upgrade always
@@ -178,8 +186,11 @@ def section_chunks(text: str, size: int | None = None, *, filename: str = "", fi
     branches: list[tuple[dict[str, Any], str]] = []
     # Persist every L1 in document order first so section browsing remains
     # intuitive; then emit its descendants while keeping explicit lineage.
+    scope = source_scope or f"p{page_number or 0}"
     for root_index, root in enumerate(roots):
-        root_id = f"{filename or 'inline'}::p{page_number or 0}::l1::{root_index}"
+        # PDF loader page metadata is not guaranteed unique.  ``source_scope``
+        # is a document-order identity; ``page_number`` remains user-facing.
+        root_id = f"{filename or 'inline'}::{scope}::l1::{root_index}"
         output.append({**root, "chunk_level": 1, "chunk_idx": len(output), "parent_chunk_id": "", "root_chunk_id": root_id, "source_chunk_id": root_id})
         branches.append((root, root_id))
     for root, root_id in branches:
@@ -193,13 +204,22 @@ def section_chunks(text: str, size: int | None = None, *, filename: str = "", fi
     return output
 
 
-def document_chunks(path: Path, *, filename: str | None = None, file_type: str | None = None) -> tuple[str, list[dict[str, Any]]]:
+def document_chunks(
+    path: Path,
+    *,
+    filename: str | None = None,
+    file_type: str | None = None,
+    progress: Callable[[int, str], None] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
     """Parse all pages then build hierarchical chunks without crossing pages."""
     docs = load_documents(path)
+    if progress is not None:
+        progress(12, f"已读取 {len(docs)} 个页面或工作表，正在清洗文本")
     resolved_name = filename or path.name
     resolved_type = file_type or path.suffix.lower().lstrip(".").upper()
     extracted: list[str] = []
     chunks: list[dict[str, Any]] = []
+    total = max(1, len(docs))
     for index, document in enumerate(docs, start=1):
         page = document.metadata.get("page", index)
         try:
@@ -209,5 +229,18 @@ def document_chunks(path: Path, *, filename: str | None = None, file_type: str |
         page_text = sanitize_text(document.page_content)
         if page_text.strip():
             extracted.append(page_text)
-            chunks.extend(section_chunks(page_text, filename=resolved_name, file_type=resolved_type, page_number=page))
+            chunks.extend(
+                section_chunks(
+                    page_text,
+                    filename=resolved_name,
+                    file_type=resolved_type,
+                    page_number=page,
+                    source_scope=f"document-entry-{index}",
+                )
+            )
+        if progress is not None:
+            percent = 15 + round(index / total * 75)
+            progress(percent, f"正在解析第 {index}/{total} 个页面或工作表，构建三级分块")
+    if progress is not None:
+        progress(94, f"正文清洗完成，已得到 {len(chunks)} 个候选分层块")
     return "\n\n".join(extracted).strip(), chunks

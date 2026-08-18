@@ -1,5 +1,46 @@
 # 工作进度
 
+## 2026-08-18：Agent Phase 6 评测、回放与可观测性基线
+
+- 新增持久化 `agent_traces`：同步会话、SSE 会话和 Parent Research Workflow 均写入项目范围的操作 Trace。Trace 只保留节点、工具名、状态和简短步骤信息，主动剔除 token、回答正文、文献摘录和原始数据。
+- 新增 `/api/projects/{project_id}/agent-traces` 查询接口，按项目与会话隔离；跨项目 trace ID 返回 404。
+- 新增 `workflow_replay.py` 与 `workflow_replays`：工作流回放是 `deterministic_validation_only`，只复核已持久化 RequestRoute、MethodProfile、DatasetProfile、AnalysisPlanDraft、观察到的工具和状态 SHA-256，不重新调用 LLM、RAG 或 Redis Worker。
+- 新增版本化本地 Agent 回归评测集 `agent-regression-v1` 与 `agent_evaluations`。当前基线覆盖确认/执行权限、Specialist 工具边界、方法/数据路由、Contract 声明以及结果/写作 Agent 的产物只读边界；它不消耗外部模型费用。
+- Phase 6 新增 3 条端到端 API 回归。隔离容器完整回归：`56 passed, 5 skipped`。
+- 下一步：引入可选的模型质量评测 fixture（黄金文献/结果答案、证据召回与错误率）、前端 Trace/评测面板，以及 LangGraph checkpointer 的 `interrupt()/resume()`，但这些都不能扩大 LLM 的统计执行权限。
+
+## 2026-08-18：Agent Phase 5 结果解释、EvidenceMap 与科学写作
+
+- 新增 `AnalysisResultBundle -> ResultInterpretation -> EvidenceMap -> ScientificDraft` 的受约束产物链路；统计结果唯一来自 Redis Worker 已导入的 `analysis_results.json`，不会由 API、Agent 或前端重算。
+- 新增 `scientific_outputs.py`：在结果包生成时重新验证运行完成状态、项目/数据集归属、确定性方案校验与 `plan_hash == approved_hash`。运行未完成、跨项目访问或审批哈希失效均被拒绝。
+- 新增 Result Interpretation Agent 与 Scientific Writing Agent。两者有独立 Prompt、允许工具、`AgentTask -> AgentResult -> Contract` 输出；前者只读取验证后的结果包与已确认方案，后者只读取 EvidenceMap 和写作要求。
+- 新增 `result_interpretations`、`evidence_maps`、`scientific_drafts` 持久表，以及结果包、解读、写作草稿 API。草稿仅使用 EvidenceMap 内的声明 ID 引用，不允许自行添加数值或将关联性升级为因果结论。
+- 主 Agent 增加只读的 Result Interpretation delegation Tool；它只接收应用层已复核过的结果包，`confirm_plan`、`execute_analysis`、R 执行、安装依赖与患者级数据仍不在任何 LLM Tool 中。
+- 容器内 TDD：新增 5 条 Phase 5 端到端 API 回归，覆盖完成运行、项目隔离、审批哈希失效、解读持久化和 EvidenceMap 受约束写作。完整 API 回归为 `53 passed, 5 skipped`。
+- 下一阶段为 Phase 6：Evaluation / 回放 / 可观测性，包括 artifact 版本化、运行与 Agent trace 关联、RAG/Agent 评测集、SSE 顺序测试，以及 LangGraph checkpointer 的 interrupt/resume。
+
+## 2026-08-18：Agent Phase 3/4 Parent Graph 与统计执行闭环
+
+- 新增 request_router.py：将简单聊天、RAG 问答、方法提取、数据盘点和研究工作流映射为 typed RequestRoute，Router 不拥有 Tool 权限。
+- 新增 research_workflow.py：Parent LangGraph 实现 load_context -> route -> (methodology || data_explorer) -> statistical_planning -> deterministic validation；多资源方法提取最多 4 路并行，方法与数据并行后再汇合规划。
+- 新增 research_workflows 数据表和研究工作流 API，持久化项目范围的请求、路由、Contract 状态与 awaiting_confirmation/needs_revision 状态。
+- 新增 plan_validation.py 和 validate API：只读确定性校验会生成 PlanValidationResult、ApprovalPayload 与规范化计划哈希。
+- 方案编辑会清除历史校验、审批和确认哈希；确认、API 排队、Redis Worker 启动均重新检查 confirmed + valid + plan_hash == approved_hash。不满足时 Worker 安全失败，绝不调用统计 skill。
+- 知识入库在 Milvus 暂不可用时改为完成并显式降级为词法检索，不再将已持久化的分层块误报为上传失败。
+- 隔离 API 容器回归：47 passed, 5 skipped。跳过项为需要完整源码挂载的静态容器检查，不是业务失败。
+- API 与 Worker 已强制重建并运行。Worker 本轮使用 Dockerfile.runtime 覆盖已验证的内部 R Worker 基镜像，不读取宿主机依赖；Dockerfile.r 保留为干净环境的完整可复现构建路径。
+
+## 2026-08-18：Agent Phase 2 Specialist 拆分
+
+- 审阅 `docs/医学科研 AI Agent 完整架构与实施方案.md`，确认采用兼容迁移，不重写成熟 RAG、SSE、Redis Worker 和统计确认门。
+- 新增 `services/api/app/specialist_agents/`：Methodology Agent、Data Explorer Agent、Statistical Planning Agent。
+- 每个 Specialist 具备独立 Definition、Prompt、允许工具、`SpecialistWorkingState`、`AgentTask`/`AgentResult` 和结构化 Contract 输出。
+- 主 Agent 新增 bounded delegation tools；`confirm_plan`、`execute_analysis` 仍未注册给 LLM。
+- 模型可选：使用对应模型环境变量做 Pydantic structured output；未配置或失败时回退到确定性 Contract，不阻断本地部署。
+- API `/api/projects/{project_id}/agent/tools` 现在同时返回工具注册表和 Specialist 能力清单。
+- 容器内回归测试：`28 passed, 5 skipped`；Compose API 已重建并运行。
+- 当前尚未建立 Parent LangGraph；下一阶段实现 RequestRoute、并行/串行依赖、持久化 workflow state 和 Plan Validator。
+
 ## 2026-08-10
 
 - 项目正式命名为 `MedStatForge`（Med + Stat + Forge）：将文献、方法和数据锻造成可执行分析。
@@ -102,3 +143,15 @@
 - 知识库页已改为 SuperMew 的“统计卡片 + 文档表 + 快速入库”版式。上传文件后可见选择态、阶段数量、可折叠阶段列表、每步进度条和解析/三级分块/混合索引说明；文档表显示文件、片段数量和可检索状态。
 - 修正原实时状态缺口：知识入库后台作业不再把所有阶段置于同一事务；上传、旧版本策略、解析、父级块入库、向量/Hybrid 索引均在各自提交后更新持久任务。实际轮询验证已观察到 `cleanup running → parent_store completed / hybrid_index running → completed` 状态变化。
 - 验证：SuperMew 基线页面 Docker 生产构建通过；隔离 API 12 tests OK；Web 容器已重建，入口继续为 `http://127.0.0.1:5173`。
+
+## 2026-08-19：持久 HITL 与 Alembic 收口
+
+- Parent Research Workflow 已从“工作流结果 JSON 持久化”升级为真实 LangGraph `interrupt()` 暂停；每个 `research_workflow` 以固定 `thread_id` 写入 checkpointer，可由 `POST /api/projects/{project_id}/workflows/{workflow_id}/resume` 在 API 进程重启后恢复。
+- 正式 PostgreSQL 部署使用 `langgraph-checkpoint-postgres` 的 `PostgresSaver`；SQLite 只在隔离测试时使用模块级 `MemorySaver`。生产环境绝不静默降级为内存 checkpointer。
+- 设计并验证了数据边界：checkpoint/workflow state 只保存问题、项目/资源 ID、路由、Contract、校验、审批与人工决策；原始文献块、RAG 正文和患者行不会进入 checkpoint。恢复时重新从项目范围读取受限运行时上下文。
+- 恢复 `approve` 仅将状态推进到 `ready_for_plan_confirmation`，仍必须经过既有 `confirm` 和哈希锁定后才能进入 Redis Worker；`revise/cancel` 不会触发执行。
+- 移除应用层 `Base.metadata.create_all()` 初始化，API 启动改为 Alembic forward migration。新增 legacy adoption baseline 与 `artifact_versions` 迁移；PostgreSQL 使用同一事务连接的 advisory lock 防止并发 API 启动同时迁移。
+- 新增 `artifact_versions` append-only 版本索引与查询 API；已接入分析方案、Research Workflow、Workflow Replay、Agent Evaluation、结果解读、EvidenceMap、科研写作草稿。每条记录保存 canonical JSON 哈希、版本号与父版本，不保存原始患者数据。
+- 新增持续回归 `test_durable_workflow_and_migrations.py`：验证 HITL 暂停/恢复、跨项目隔离/重复恢复拒绝、Alembic 表与方案 v1 制品记录。完整隔离 API 回归：`59 passed, 5 skipped`。
+- 部署验收：运行中 PostgreSQL 已有 `alembic_version`、`artifact_versions` 与 LangGraph 的 `checkpoints`/`checkpoint_blobs`/`checkpoint_writes`。以独立 Graph probe 实测“interrupt → 强制重建 API 容器 → Command(resume)”成功返回原始状态和审阅决策。
+- 新增 `docs/CURRENT_PROJECT_DIRECTORY.md`，记录当前实际代码目录、职责、运行时边界与关键安全约束。

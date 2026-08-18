@@ -1,11 +1,18 @@
+import os
 import unittest
 from unittest.mock import Mock, patch
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.document_parser import sanitize_text, section_chunks
+from app.document_parser import Document, document_chunks, sanitize_text, section_chunks
 from app.rag_types import ChunkPayload
+
+
+_repo_root_env = os.getenv("MEDSTATFORGE_REPO_ROOT")
+_source_path = Path(__file__).resolve()
+REPO_ROOT = Path(_repo_root_env) if _repo_root_env else (_source_path.parents[3] if len(_source_path.parents) > 3 else Path("/repo"))
+SOURCE_TESTS_AVAILABLE = (REPO_ROOT / "compose.yaml").is_file() and (REPO_ROOT / "services/embedding").is_dir()
 from app.rag_retrieval import _auto_merge, retrieve
 from app.rag_embedding import embed
 from app.milvus_store import index_chunks
@@ -33,6 +40,18 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertTrue(all(item["root_chunk_id"] for item in leaf))
         self.assertTrue(any(leaf[0]["text"][-40:] in leaf[1]["text"] for _ in [0]))
         self.assertEqual(leaf[0]["chunk_level"], 3)
+
+    @patch("app.document_parser.load_documents")
+    def test_document_order_scope_keeps_duplicate_loader_page_numbers_unique(self, loader: Mock) -> None:
+        """Repeated page metadata must not produce duplicate database IDs."""
+        loader.return_value = [
+            Document(page_content="Methods\nFirst page method text.", metadata={"page": 1}),
+            Document(page_content="Methods\nSecond page method text.", metadata={"page": 1}),
+        ]
+        _, chunks = document_chunks(Path("duplicate-page.pdf"), filename="paper.pdf", file_type="PDF")
+
+        source_ids = [chunk["source_chunk_id"] for chunk in chunks]
+        self.assertEqual(len(source_ids), len(set(source_ids)))
 
     def test_chunk_payload_keeps_retrieval_metadata(self) -> None:
         item = ChunkPayload(id="chunk", resource_id="resource", project_id="project", text="x", section="Methods", page_number=2, chunk_level=3, chunk_idx=7, parent_chunk_id="parent", root_chunk_id="root", filename="paper.pdf", file_type="PDF")
@@ -161,9 +180,10 @@ class RagUpgradeTests(unittest.TestCase):
         client.flush.assert_called_once_with(collection_name=unittest.mock.ANY)
         client.load_collection.assert_called_once_with(collection_name=unittest.mock.ANY)
 
+    @unittest.skipUnless(SOURCE_TESTS_AVAILABLE, "requires the repository source mount")
     def test_embedding_image_uses_domestic_package_and_model_mirrors(self) -> None:
-        dockerfile = Path("/repo/services/embedding/Dockerfile").read_text(encoding="utf-8")
-        requirements = Path("/repo/services/embedding/requirements.txt").read_text(encoding="utf-8")
+        dockerfile = (REPO_ROOT / "services/embedding/Dockerfile").read_text(encoding="utf-8")
+        requirements = (REPO_ROOT / "services/embedding/requirements.txt").read_text(encoding="utf-8")
 
         self.assertIn("mirrors.aliyun.com", dockerfile)
         self.assertIn("hf-mirror.com", dockerfile)
@@ -171,16 +191,18 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertIn("torch==2.6.0+cpu", requirements)
         self.assertIn("download.pytorch.org/whl/cpu", requirements)
 
+    @unittest.skipUnless(SOURCE_TESTS_AVAILABLE, "requires the repository source mount")
     def test_embedding_service_prefers_modelscope_snapshot_cache(self) -> None:
-        app_source = Path("/repo/services/embedding/app.py").read_text(encoding="utf-8")
-        requirements = Path("/repo/services/embedding/requirements.txt").read_text(encoding="utf-8")
+        app_source = (REPO_ROOT / "services/embedding/app.py").read_text(encoding="utf-8")
+        requirements = (REPO_ROOT / "services/embedding/requirements.txt").read_text(encoding="utf-8")
 
         self.assertIn("snapshot_download", app_source)
         self.assertIn("modelscope", requirements)
         self.assertIn('MODELSCOPE_CACHE', app_source)
 
+    @unittest.skipUnless(SOURCE_TESTS_AVAILABLE, "requires the repository source mount")
     def test_embedding_entrypoint_preloads_only_sentence_transformer_artifacts(self) -> None:
-        entrypoint = Path("/repo/services/embedding/entrypoint.py").read_text(encoding="utf-8")
+        entrypoint = (REPO_ROOT / "services/embedding/entrypoint.py").read_text(encoding="utf-8")
 
         self.assertIn("allow_patterns", entrypoint)
         self.assertIn("pytorch_model.bin", entrypoint)
@@ -189,12 +211,14 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertIn("embedding_server:app", entrypoint)
         self.assertIn("_cached_model_dir", entrypoint)
 
+    @unittest.skipUnless(SOURCE_TESTS_AVAILABLE, "requires the repository source mount")
     def test_embedding_volume_persists_the_entire_model_cache_root(self) -> None:
-        compose = Path("/repo/compose.yaml").read_text(encoding="utf-8")
+        compose = (REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
 
         self.assertIn("embedding_model_cache:/models", compose)
 
+    @unittest.skipUnless(SOURCE_TESTS_AVAILABLE, "requires the repository source mount")
     def test_embedding_compose_command_starts_the_service_entrypoint(self) -> None:
-        compose = Path("/repo/compose.yaml").read_text(encoding="utf-8")
+        compose = (REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
 
         self.assertIn('command: ["python", "entrypoint.py"]', compose)
