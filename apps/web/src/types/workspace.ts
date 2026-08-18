@@ -10,7 +10,11 @@ export type Resource = {
   index_status?: 'pending' | 'indexed'; method_profile_status?: 'not_generated' | 'completed'
 }
 export type ResearchSession = { id: string; title: string; persistent_note: string; pending_hitl?: Record<string, any>; message_count?: number; created_at?: string; updated_at?: string }
-export type ResearchMessage = { id?: string; role: 'user' | 'assistant'; content: string; metadata?: Record<string, any> }
-export type AgentEvent = { type: string; label?: string; stage?: string; name?: string; status?: string; content?: string; rag_trace?: Record<string, any>; hitl?: Record<string, any>; sources?: any[] }
+export type RagStep = { icon?: string; label: string; detail?: string; elapsed_ms?: number; stage_elapsed_ms?: number; group?: string | null; group_label?: string | null }
+export type ResearchMessage = {
+  id?: string; role: 'user' | 'assistant'; content: string; metadata?: Record<string, any>
+  isThinking?: boolean; thinkingStartedAt?: number; ragSteps?: RagStep[]
+}
+export type AgentEvent = { type: string; label?: string; stage?: string; name?: string; status?: string; content?: string; step?: RagStep; rag_trace?: Record<string, any>; hitl?: Record<string, any>; sources?: any[] }
 export type IngestionStep = { key: string; label: string; percent: number; status: 'pending' | 'running' | 'completed' | 'failed'; message: string }
 export type IngestionJob = { job_id: string; filename: string; status: 'queued' | 'running' | 'completed' | 'failed'; message: string; steps: IngestionStep[]; resource_id?: string; error_message?: string; updated_at?: string }

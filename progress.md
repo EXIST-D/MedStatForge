@@ -155,3 +155,9 @@
 - 新增持续回归 `test_durable_workflow_and_migrations.py`：验证 HITL 暂停/恢复、跨项目隔离/重复恢复拒绝、Alembic 表与方案 v1 制品记录。完整隔离 API 回归：`59 passed, 5 skipped`。
 - 部署验收：运行中 PostgreSQL 已有 `alembic_version`、`artifact_versions` 与 LangGraph 的 `checkpoints`/`checkpoint_blobs`/`checkpoint_writes`。以独立 Graph probe 实测“interrupt → 强制重建 API 容器 → Command(resume)”成功返回原始状态和审阅决策。
 - 新增 `docs/CURRENT_PROJECT_DIRECTORY.md`，记录当前实际代码目录、职责、运行时边界与关键安全约束。
+
+## 2026-08-19：项目结构收口与清理
+
+- `PROJECT_STRUCTURE.md` 已从目标态目录草图改为当前实际目录、运行架构、技术栈和安全边界；不再列出不存在的 `packages/`、`orchestrator/` 或虚构的路由拆分。
+- 删除过期交接文档、Windows `Zone.Identifier` 元数据、未被 Compose 引用的 Worker runtime Dockerfile，以及可再生成的本地 `.venv`、Python 缓存、前端 `node_modules/dist`。
+- `.dockerignore` 不再反向纳入前端 `dist`，前端构建完全在 Docker Node 阶段完成；Docker 内 Vue 生产构建通过，Web 容器已重建并返回 HTTP 200。

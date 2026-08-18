@@ -23,12 +23,49 @@ export const useKnowledgeStore = defineStore('knowledge', {
         ],
       }
     },
+    failUpload(message: string) {
+      this.isUploading = false
+      if (!this.activeJob) return
+      this.activeJob.status = 'failed'
+      this.activeJob.message = message
+      const upload = this.activeJob.steps.find((item) => item.key === 'upload')
+      if (upload) {
+        upload.status = 'failed'
+        upload.message = message
+      }
+    },
     async upload(projectId: string) {
       if (!this.selectedFile) throw new Error('请先选择文件')
       this.isUploading = true
-      const form = new FormData(); form.append('file', this.selectedFile)
-      const response = await fetch(`${api}/api/projects/${projectId}/knowledge/upload-jobs?resource_type=paper`, { method: 'POST', body: form })
-      const body = await response.json(); if (!response.ok) { this.isUploading = false; throw new Error(body.detail || '上传失败') }
+      const file = this.selectedFile
+      const body = await new Promise<IngestionJob>((resolve, reject) => {
+        const form = new FormData(); form.append('file', file)
+        const xhr = new XMLHttpRequest()
+        xhr.open('POST', `${api}/api/projects/${projectId}/knowledge/upload-jobs?resource_type=paper`)
+        // fetch does not expose request-body upload progress. XMLHttpRequest
+        // does, so this first bar reflects real bytes leaving the browser.
+        xhr.upload.onprogress = (event) => {
+          if (!event.lengthComputable || !this.activeJob) return
+          const step = this.activeJob.steps.find((item) => item.key === 'upload')
+          if (!step) return
+          step.status = 'running'
+          step.percent = Math.min(95, Math.round(event.loaded / event.total * 100))
+          step.message = `已传输 ${(event.loaded / 1024 / 1024).toFixed(1)} / ${(event.total / 1024 / 1024).toFixed(1)} MB`
+        }
+        xhr.onerror = () => reject(new Error('上传连接失败：请确认 MedStatForge 容器正在运行。'))
+        xhr.onload = () => {
+          let payload: IngestionJob | { detail?: string } = {}
+          try { payload = JSON.parse(xhr.responseText) } catch { /* API response remains invalid below. */ }
+          if (xhr.status === 413) { reject(new Error('文件超过服务器上传大小限制。')); return }
+          if (xhr.status < 200 || xhr.status >= 300) { reject(new Error((payload as { detail?: string }).detail || `上传失败（HTTP ${xhr.status}）`)); return }
+          resolve(payload as IngestionJob)
+        }
+        xhr.send(form)
+      }).catch((error) => {
+        const message = error instanceof Error ? error.message : '上传失败'
+        this.failUpload(message)
+        throw error
+      })
       this.activeJob = body
       window.localStorage.setItem(this.jobStorageKey(projectId), body.job_id)
       await this.poll(projectId, body.job_id)
@@ -50,7 +87,7 @@ export const useKnowledgeStore = defineStore('knowledge', {
         const job = await request<IngestionJob>(`/api/projects/${projectId}/knowledge/upload-jobs/${jobId}`); this.activeJob = job
         if (job.status === 'completed' || job.status === 'failed') { if (this.pollTimer) window.clearInterval(this.pollTimer); this.pollTimer = 0; this.isUploading = false }
       }
-      await pollOnce(); if (this.activeJob?.status === 'running') this.pollTimer = window.setInterval(() => { void pollOnce() }, 550)
+      await pollOnce(); if (this.activeJob?.status === 'running') this.pollTimer = window.setInterval(() => { void pollOnce() }, 250)
     },
     async search(projectId: string, question: string) { this.evidence = await request(`/api/projects/${projectId}/rag/query`, { method: 'POST', body: JSON.stringify({ question, top_k: 8 }) }); return this.evidence },
   },

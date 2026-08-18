@@ -37,6 +37,7 @@ export const useChatStore = defineStore('researchChat', {
       if (!text.trim() || this.streaming) return
       const message = text.trim(); const session = await this.ensureSession(projectId, message)
       this.messages.push({ role: 'user', content: message }); this.events = []; this.pendingSources = []; this.streaming = true
+      this.messages.push({ id: 'streaming', role: 'assistant', content: '', isThinking: true, thinkingStartedAt: Date.now(), ragSteps: [] })
       let streamed = ''
       try {
         const response = await fetch(`${api}/api/projects/${projectId}/sessions/${session.id}/chat/stream`, {
@@ -52,10 +53,14 @@ export const useChatStore = defineStore('researchChat', {
             const raw = frame.split('\n').find((line) => line.startsWith('data:'))?.slice(5).trim()
             if (!raw || raw === '[DONE]') continue
             const event = JSON.parse(raw) as AgentEvent; this.events.push(event)
+            const active = this.messages.at(-1)
+            if (event.type === 'rag_step' && event.step && active?.id === 'streaming') {
+              active.ragSteps = [...(active.ragSteps || []), event.step]
+            }
             if (event.type === 'token' && event.content) {
               streamed += event.content; this.paintStream(streamed)
             }
-            if (event.type === 'content' && event.content) { streamed = event.content; this.paintStream(streamed) }
+            if (event.type === 'content' && event.content) { streamed += event.content; this.paintStream(streamed) }
             if (event.type === 'trace' && event.rag_trace) this.ragTrace = event.rag_trace
             if (event.type === 'sources' && event.sources) this.pendingSources = event.sources
             if (event.type === 'hitl_request' && event.hitl) this.pendingHitl = event.hitl
@@ -68,8 +73,9 @@ export const useChatStore = defineStore('researchChat', {
     },
     paintStream(content: string) {
       const latest = this.messages.at(-1)
-      if (latest?.role === 'assistant' && latest.id === 'streaming') latest.content = content
-      else this.messages.push({ id: 'streaming', role: 'assistant', content, metadata: { sources: this.pendingSources } })
+      if (latest?.role === 'assistant' && latest.id === 'streaming') {
+        latest.content = content; latest.isThinking = false
+      } else this.messages.push({ id: 'streaming', role: 'assistant', content, isThinking: false, metadata: { sources: this.pendingSources } })
     },
   },
 })

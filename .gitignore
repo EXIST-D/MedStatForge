@@ -9,8 +9,6 @@ __pycache__/
 htmlcov/
 node_modules/
 dist/
-!apps/web/dist/
-!apps/web/dist/**
 coverage/
 data/
 *.log
