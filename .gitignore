@@ -10,6 +10,7 @@ htmlcov/
 node_modules/
 dist/
 coverage/
+*.tsbuildinfo
 data/
 *.log
 *.sqlite3

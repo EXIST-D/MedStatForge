@@ -191,3 +191,12 @@
 - `PROJECT_STRUCTURE.md` 已从目标态目录草图改为当前实际目录、运行架构、技术栈和安全边界；不再列出不存在的 `packages/`、`orchestrator/` 或虚构的路由拆分。
 - 删除过期交接文档、Windows `Zone.Identifier` 元数据、未被 Compose 引用的 Worker runtime Dockerfile，以及可再生成的本地 `.venv`、Python 缓存、前端 `node_modules/dist`。
 - `.dockerignore` 不再反向纳入前端 `dist`，前端构建完全在 Docker Node 阶段完成；Docker 内 Vue 生产构建通过，Web 容器已重建并返回 HTTP 200。
+
+## 2026-08-20：专业 Agent 审阅工作台
+
+- 完成 Vue 侧“研究审阅 Dock”：概览、11 阶段流程、制品版本、RAG 证据与脱敏事件追踪成为同一右侧可折叠审阅面板；普通问答默认不被完整面板挤占。
+- 新增完整研究工作流发起表单，可选择研究问题、已有数据集和至多 12 份项目私有知识资源，真实调用既有 Parent Research Workflow API；完成后从会话状态、工作流与 SSE timeline 恢复界面。
+- HITL 事件会自动唤起研究者审阅窗口，支持 approve/revise/cancel 的跨进程工作流恢复；页面明确声明这只恢复编排，不会直接启动医学统计执行。
+- 新增 `researchReview` Pinia Store：实现事件去重、序列保护、最高制品版本、会话水合和无正文的安全 UI 投影；`response.delta`、患者级数据、原始文献块和链式推理不进入该 Store。
+- 从 Iconsax 官方 Free npm 包在项目内部 Docker Node 环境中机械筛选 36 个实际使用图标，作为项目内静态子集交由 `AppIcon.vue` 统一渲染；无运行时第三方请求、无 Pro 图标和无 API Key。许可记录见 `docs/THIRD_PARTY_ASSETS.md`。
+- 视觉验收：在真实 `http://127.0.0.1:5173` 上验证助手三栏布局、审阅抽屉、工作流发起表单、知识库与上传入口；1440px、768px、375px 均无横向溢出，移动端启动表单保持在可视范围内。Vue Docker 内单测与生产构建均通过，Web 容器已重建。

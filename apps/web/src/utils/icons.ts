@@ -28,7 +28,7 @@ export const appIcons = {
   warning: 'warning-2',
   failure: 'close-circle',
   running: 'timer-start',
-  pending: 'minus-cirlce',
+  pending: 'timer',
   collapse: 'arrow-right-02',
   expand: 'arrow-left-02',
   close: 'close-circle',

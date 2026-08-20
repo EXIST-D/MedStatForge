@@ -25,7 +25,9 @@ MedStatForge/
 │  ├─ src/components/chat/            # SSE 对话、Markdown、思考过程、引用
 │  ├─ src/components/knowledge/       # 上传进度、资源表、块/索引状态
 │  ├─ src/components/{data,plans,runs}/ # 数据盘点、审阅方案、运行历史
-│  ├─ src/stores/                     # workspace、chat、knowledge 状态
+│  ├─ src/components/research-review/ # 工作流审阅、HITL、制品版本、证据/追踪 Dock
+│  ├─ src/assets/iconsax-free.json    # 项目内静态 Iconsax Free 功能图标子集
+│  ├─ src/stores/                     # workspace、chat、knowledge、researchReview 状态
 │  └─ nginx.conf                      # 静态服务和同源 API 代理
 ├─ services/api/                      # Python 3.12、FastAPI、SQLAlchemy、Alembic
 │  ├─ app/
@@ -72,5 +74,6 @@ MedStatForge/
 - HITL checkpoint 只保存资源标识、Contract 与决策；恢复时重新按 `project_id` 读取运行时上下文。
 - 数据库结构仅由 Alembic 升级；LangGraph checkpointer 表由 `PostgresSaver` 管理。
 - `artifact_versions` 仅保存 canonical JSON 的哈希、版本关系与安全元数据，不保存患者级行、文献块或 extracted text。
+- 前端 Research Review Dock 只是 ProjectState / SessionState / SSE 的受限可视化投影：它可启动工作流、恢复 HITL、查阅制品和证据，但不能绕过“统计方案”页的独立执行确认。
 
-详细模块索引见 [docs/CURRENT_PROJECT_DIRECTORY.md](docs/CURRENT_PROJECT_DIRECTORY.md)，状态治理细节见 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [docs/ARCHITECTURE_GAP_ANALYSIS.md](docs/ARCHITECTURE_GAP_ANALYSIS.md)。
+详细模块索引见 [docs/CURRENT_PROJECT_DIRECTORY.md](docs/CURRENT_PROJECT_DIRECTORY.md)，前端审阅交互见 [docs/FRONTEND_RESEARCH_REVIEW.md](docs/FRONTEND_RESEARCH_REVIEW.md)，状态治理细节见 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [docs/ARCHITECTURE_GAP_ANALYSIS.md](docs/ARCHITECTURE_GAP_ANALYSIS.md)。

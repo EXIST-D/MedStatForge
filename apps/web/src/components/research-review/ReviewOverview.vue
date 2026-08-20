@@ -3,7 +3,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import type { ResearchReviewState, ReviewStage } from '@/types/research-review'
 
 defineProps<{ review: ResearchReviewState; completedCount: number; activeStage?: ReviewStage }>()
-const emit = defineEmits<{ openWorkflow: []; openHitl: []; openArtifacts: []; openEvidence: [] }>()
+const emit = defineEmits<{ startWorkflow: []; openWorkflow: []; openHitl: []; openArtifacts: []; openEvidence: [] }>()
 </script>
 
 <template>
@@ -11,7 +11,7 @@ const emit = defineEmits<{ openWorkflow: []; openHitl: []; openArtifacts: []; op
     <article class="review-hero-card">
       <span class="review-hero-icon"><AppIcon name="workflow" :size="22" variant="bulk" /></span>
       <div><span class="panel-eyebrow">CURRENT RESEARCH TASK</span><h3>{{ activeStage?.title || review.routeLabel || '等待研究任务' }}</h3><p>{{ activeStage?.detail || activeStage?.description || '复杂研究任务启动后，流程、证据和制品会在这里可审阅地呈现。' }}</p></div>
-      <button type="button" class="review-text-button" @click="emit('openWorkflow')">查看流程</button>
+      <button type="button" class="review-text-button" @click="review.workflowId ? emit('openWorkflow') : emit('startWorkflow')">{{ review.workflowId ? '查看流程' : '发起流程' }}</button>
     </article>
 
     <div class="review-kpi-grid">
@@ -24,6 +24,12 @@ const emit = defineEmits<{ openWorkflow: []; openHitl: []; openArtifacts: []; op
       <span><AppIcon name="warning" :size="19" /></span>
       <div><strong>需要你的审阅</strong><p>{{ review.pendingHitl.prompt || '研究工作流已暂停，等待你的决定。' }}</p></div>
       <button type="button" @click="emit('openHitl')">处理</button>
+    </article>
+
+    <article v-if="!review.workflowId" class="review-start-card">
+      <span><AppIcon name="route" :size="19" /></span>
+      <div><strong>让 Forge 编排一项研究任务</strong><p>选择项目文献与数据集后，按阶段生成可审阅的研究制品。</p></div>
+      <button type="button" @click="emit('startWorkflow')">开始</button>
     </article>
 
     <div class="review-shortcuts">
