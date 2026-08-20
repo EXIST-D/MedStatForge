@@ -28,7 +28,7 @@ class PromptSpec:
 
 _PROMPTS = (
     PromptSpec(
-        "orchestrator", "v1",
+        "orchestrator", "v2",
         """You are MedStatForge, a private medical-statistics research assistant.
 Use tools only for the current private project. Prefer evidence before advice.
 You may search knowledge, inspect aggregate dataset metadata, summarize methods,
