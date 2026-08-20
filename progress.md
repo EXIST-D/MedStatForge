@@ -200,3 +200,10 @@
 - 新增 `researchReview` Pinia Store：实现事件去重、序列保护、最高制品版本、会话水合和无正文的安全 UI 投影；`response.delta`、患者级数据、原始文献块和链式推理不进入该 Store。
 - 从 Iconsax 官方 Free npm 包在项目内部 Docker Node 环境中机械筛选 36 个实际使用图标，作为项目内静态子集交由 `AppIcon.vue` 统一渲染；无运行时第三方请求、无 Pro 图标和无 API Key。许可记录见 `docs/THIRD_PARTY_ASSETS.md`。
 - 视觉验收：在真实 `http://127.0.0.1:5173` 上验证助手三栏布局、审阅抽屉、工作流发起表单、知识库与上传入口；1440px、768px、375px 均无横向溢出，移动端启动表单保持在可视范围内。Vue Docker 内单测与生产构建均通过，Web 容器已重建。
+
+## 2026-08-20：多格式数据盘点
+
+- 数据上传从仅 JSON 内嵌 CSV 升级为真实 multipart 文件上传，前端可选择 CSV、TSV、TXT、DAT、XLSX、JSON、JSONL。
+- API 在项目私有卷保存原始文件，再确定性规范化为 UTF-8 `analysis.csv`；DatasetProfile 继续只保存样本量、变量数和缺失汇总，不保留行值。Worker 始终只读取规范化路径，既有统计执行链路无需为格式分叉。
+- `.dat` / `.txt` 必须通过一致字段数与可靠分隔符检测；不明确、单列或字段数不一致时返回可理解的 422，不会静默猜测字段。XLSX 读取首个非空工作表；JSON/JSONL 仅接受对象记录集合。
+- 容器 API 新增 XLSX、DAT 和歧义 DAT 回归；隔离全量 API 为 `75 passed, 5 skipped`。Vue 单测及生产构建通过，API/Web 镜像均已重建。

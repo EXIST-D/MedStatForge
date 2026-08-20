@@ -1,7 +1,13 @@
 export type View = 'assistant' | 'knowledge' | 'data' | 'plan' | 'runs'
 
 export type Project = { id: string; name: string; created_at?: string }
-export type Dataset = { id: string; name: string; profile: { rows: number; columns: number } }
+export type DatasetProfileSummary = {
+  rows: number
+  columns: number
+  source_format?: string
+  variables?: Array<{ name: string; missing_n: number; missing_pct: number }>
+}
+export type Dataset = { id: string; name: string; profile: DatasetProfileSummary }
 export type Plan = { id: string; research_question: string; status: string; dataset_id?: string; config: Record<string, any> }
 export type Run = { id: string; status: string; message: string; job_type: string; artifacts?: { path: string }[]; results?: Record<string, any>; created_at?: string }
 export type Resource = {
