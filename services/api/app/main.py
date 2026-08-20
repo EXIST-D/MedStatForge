@@ -14,7 +14,7 @@ import yaml
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 
 from app.database import (
@@ -32,6 +32,13 @@ from app.document_parser import document_chunks, section_chunks
 from app.dataset_ingestion import (
     DatasetFormatError, GZIP_COMPRESSIBLE_SUFFIXES, SUPPORTED_DATASET_SUFFIXES,
     dataset_format_catalog, normalize_dataset,
+)
+from app.analysis_module_catalog import (
+    ModuleFormError,
+    analysis_plan_from_module_form,
+    build_skill_config,
+    catalog_response,
+    normalise_form_submission,
 )
 from app.profiles import csv_profile, method_profile
 from app.queueing import enqueue
@@ -111,6 +118,18 @@ class CsvDatasetInput(BaseModel):
 class PlanUpdateInput(BaseModel):
     research_question: str | None = Field(default=None, min_length=5, max_length=5_000)
     config: dict[str, object]
+
+
+class ModuleFormInput(BaseModel):
+    """Whitelisted module-form payload; the server owns Skill YAML generation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    research: dict[str, object] = Field(default_factory=dict)
+    variables: dict[str, object] = Field(default_factory=dict)
+    data_handling: dict[str, object] = Field(default_factory=dict)
+    selected_modules: list[str] = Field(min_length=1, max_length=19)
+    module_parameters: dict[str, object] = Field(default_factory=dict)
 
 
 class ConfirmInput(BaseModel):
@@ -1968,9 +1987,15 @@ def inspect_csv_dataset(project_id: str, payload: CsvDatasetInput) -> dict[str, 
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     dataset = DatasetRecord(id=_id(), project_id=project_id, name=payload.name.strip(), storage_path="", content_sha256=_digest(raw), profile_json=json.dumps(profile, ensure_ascii=False))
-    target = storage_root / "projects" / project_id / "datasets" / f"{dataset.id}_{Path(dataset.name).name}"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(raw)
+    # Align the legacy text endpoint with the multi-format ingestion contract:
+    # retain the private source but pass a stable normalized `analysis.csv` to
+    # every Worker and module-specific form.  This prevents the chosen input
+    # path from depending on a user-supplied filename.
+    dataset_dir = storage_root / "projects" / project_id / "datasets" / dataset.id
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+    (dataset_dir / "source.csv").write_bytes(raw)
+    target = dataset_dir / "analysis.csv"
+    target.write_text(payload.content, encoding="utf-8", newline="")
     dataset.storage_path = str(target)
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
@@ -2048,6 +2073,29 @@ def list_datasets(project_id: str) -> dict[str, list[dict[str, object]]]:
                               for item in rows]}
 
 
+@app.get("/api/projects/{project_id}/analysis-modules")
+def list_analysis_modules(project_id: str, dataset_id: str | None = None) -> dict[str, object]:
+    """Return the public, Skill-backed schema for the dynamic plan editor.
+
+    A dataset context contains only aggregate variable metadata.  It lets the
+    browser populate variable selectors without ever reading patient rows.
+    """
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        dataset_profile = None
+        if dataset_id:
+            dataset = session.get(DatasetRecord, dataset_id)
+            if dataset is None or dataset.project_id != project_id:
+                raise HTTPException(status_code=422, detail="数据集不属于当前项目")
+            dataset_profile = dataset_profile_from_legacy(
+                json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
+            )
+        try:
+            return catalog_response(dataset_profile)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.post("/api/projects/{project_id}/plans", status_code=status.HTTP_201_CREATED)
 def create_plan(project_id: str, payload: PlanInput) -> dict[str, object]:
     with SessionLocal.begin() as session:
@@ -2099,6 +2147,88 @@ def update_plan(plan_id: str, payload: PlanUpdateInput) -> dict[str, object]:
                                 payload=_plan_dict(plan), metadata={"source": "plan_form_edit"}, reason="plan_updated")
         persist_project_state(session, plan.project_id, reason="plan_updated")
         return _plan_dict(plan)
+
+
+@app.put("/api/projects/{project_id}/plans/{plan_id}/module-form")
+def save_module_plan_form(project_id: str, plan_id: str, payload: ModuleFormInput) -> dict[str, object]:
+    """Persist a reviewed, module-specific plan without exposing raw YAML.
+
+    This endpoint deliberately has project ID in its route.  Unlike the
+    historic generic plan editor it can therefore enforce project ownership
+    before accepting a variable binding or writing a private Skill config.
+    """
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        plan = session.get(PlanRecord, plan_id)
+        if plan is None or plan.project_id != project_id:
+            raise HTTPException(status_code=404, detail="分析方案不存在")
+        if plan.status == "confirmed":
+            raise HTTPException(status_code=409, detail="已确认方案不可编辑；请创建新方案版本")
+        if not plan.dataset_id:
+            raise HTTPException(status_code=422, detail="模块化统计方案必须先关联已盘点数据集")
+        dataset = session.get(DatasetRecord, plan.dataset_id)
+        if dataset is None or dataset.project_id != project_id:
+            raise HTTPException(status_code=422, detail="方案关联的数据集不属于当前项目")
+        profile = dataset_profile_from_legacy(
+            json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
+        )
+        try:
+            form, completion_issues = normalise_form_submission(
+                payload.model_dump(mode="python"), dataset=profile, fallback_question=plan.research_question,
+            )
+        except ModuleFormError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        contract = analysis_plan_from_module_form(
+            plan_id=plan.id, project_id=project_id, dataset=profile, form=form, completion_issues=completion_issues,
+        )
+        deterministic = validate_plan(contract, profile)
+        all_issues = list(dict.fromkeys(completion_issues + deterministic.errors + deterministic.decisions_required))
+        contract = contract.model_copy(update={"decisions_required": all_issues})
+        private_plan_dir = storage_root / "projects" / project_id / "plans" / plan.id
+        plan_path = private_plan_dir / "analysis_plan.yml"
+        skill_config = build_skill_config(
+            form=form, plan_id=plan.id, dataset_path=Path(dataset.storage_path), dataset_sha256=dataset.content_sha256,
+            output_dir=private_plan_dir,
+        )
+        # The Skill retains its own confirmation gate.  Carry any incomplete
+        # form decisions forward so `confirm_plan.py` cannot be invoked before
+        # the researcher has completed the module-specific review.
+        skill_config["decisions_required"] = all_issues
+        stored = json.loads(plan.config_json or "{}")
+        stored.update({
+            "module_form": form,
+            "module_form_validation": {
+                "valid": not all_issues,
+                "errors": all_issues,
+                "warnings": list(dict.fromkeys(deterministic.warnings)),
+                "schema_version": "analysis-module-form-validation/v1",
+            },
+            "analysis_plan": contract.model_dump(mode="json"),
+            "skill_plan_path": str(plan_path),
+            "skill_config": skill_config,
+            "review_state": "ready_for_human_confirmation" if not all_issues else "needs_module_review",
+        })
+        plan.research_question = form["research"]["primary_question"]
+        plan.config_json = json.dumps(stored, ensure_ascii=False)
+        plan.status = "draft"
+        plan.validation_json = "{}"
+        plan.approval_json = "{}"
+        plan.plan_hash = None
+        plan.approved_hash = None
+        plan.confirmed_at = None
+        _write_reviewed_skill_config(stored)
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="analysis_plan", artifact_id=plan.id,
+            payload=_plan_dict(plan), metadata={
+                "source": "dynamic_module_form", "modules": form["selected_modules"],
+                "form_valid": not all_issues, "schema_version": "analysis-module-form/v1",
+            }, reason="analysis_module_form_saved",
+        )
+        persist_project_state(session, project_id, reason="analysis_module_form_saved")
+        result = _plan_dict(plan)
+        result["form_validation"] = stored["module_form_validation"]
+        return result
 
 
 def _queue_run(session, plan: PlanRecord, job_type: str) -> RunRecord:

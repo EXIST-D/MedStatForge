@@ -10,6 +10,17 @@ from app.contracts import AnalysisPlanDraft, ApprovalPayload, DatasetProfile, Pl
 from app.contracts.adapters import analysis_plan_from_legacy
 
 
+# A primary outcome is indispensable for inferential outcome models but not for
+# pure data-quality, descriptive, scale, correlation, network or structure
+# discovery modules.  Requiring one for every plan made those ready Skill
+# modules impossible to confirm through the otherwise safe UI workflow.
+OUTCOME_REQUIRED_MODULES = {
+    "linear-regression", "logistic-regression", "generalized-regression",
+    "mixed-effects", "survival", "diagnostic-accuracy", "gee",
+    "competing-risks", "propensity-score",
+}
+
+
 def plan_contract_from_record(
     *,
     plan_id: str,
@@ -62,14 +73,15 @@ def validate_plan(plan: AnalysisPlanDraft, dataset: DatasetProfile | None) -> Pl
         errors.append("统计执行前必须关联并盘点当前项目数据集")
     elif plan.dataset_id != dataset.dataset_id:
         errors.append("方案数据集与当前 DatasetProfile 不一致")
-    if not plan.primary_outcomes:
+    selected_methods = {step.method for step in plan.analysis_steps if step.method}
+    if not plan.primary_outcomes and selected_methods.intersection(OUTCOME_REQUIRED_MODULES):
         errors.append("必须明确主要结局变量")
     if not plan.analysis_steps:
         errors.append("至少需要一个分析步骤")
     for step in plan.analysis_steps:
         if not step.method or step.method == "待确定":
             errors.append(f"分析步骤 {step.step_id} 尚未选择受支持的统计方法")
-        if not step.outcome:
+        if not step.outcome and step.method in OUTCOME_REQUIRED_MODULES:
             decisions.append(f"分析步骤 {step.step_id} 需要明确结局变量")
     if not plan.missing_data_strategy:
         decisions.append("需要确认缺失数据处理策略")
