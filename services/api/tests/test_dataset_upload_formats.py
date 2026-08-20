@@ -1,9 +1,11 @@
 import io
 import unittest
 
+import pandas as pd
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
+from app.dataset_ingestion import SUPPORTED_DATASET_SUFFIXES
 from app.main import app
 
 
@@ -53,3 +55,39 @@ class DatasetUploadFormatTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422)
         self.assertIn("分隔符", str(response.json()["detail"]))
+
+    def test_research_table_format_registry_covers_major_interchange_and_statistical_formats(self) -> None:
+        expected = {
+            # Delimited and spreadsheet exchange formats.
+            ".tab", ".psv", ".xls", ".xlsm", ".xlsb", ".ods",
+            # Columnar interchange formats.
+            ".parquet", ".pq", ".feather", ".arrow", ".ipc",
+            # Statistical packages used in clinical research.
+            ".sav", ".zsav", ".por", ".dta", ".sas7bdat", ".xpt",
+            # Common R and Weka data containers.
+            ".rds", ".rda", ".rdata", ".arff",
+        }
+
+        self.assertTrue(expected.issubset(SUPPORTED_DATASET_SUFFIXES))
+
+    def test_stata_and_parquet_uploads_are_profiled_then_normalized_to_internal_csv(self) -> None:
+        frame = pd.DataFrame({"participant_id": [1, 2], "age": [43, 58], "event": [0, 1]})
+        stata = io.BytesIO()
+        frame.to_stata(stata, write_index=False)
+        parquet = io.BytesIO()
+        frame.to_parquet(parquet, index=False)
+
+        for filename, content, expected_format in (
+            ("followup.dta", stata.getvalue(), "dta"),
+            ("followup.parquet", parquet.getvalue(), "parquet"),
+        ):
+            with self.subTest(filename=filename):
+                response = self.client.post(
+                    f"/api/projects/{self._project_id()}/datasets/upload",
+                    files={"file": (filename, content, "application/octet-stream")},
+                )
+
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.json()["source_format"], expected_format)
+                self.assertEqual(response.json()["profile"]["rows"], 2)
+                self.assertTrue(response.json()["storage_path"].endswith("analysis.csv"))
