@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { api, request } from '@/utils/api'
 import type { AgentEvent, ResearchMessage, ResearchSession, SessionState } from '@/types/workspace'
+import { useResearchReviewStore } from '@/stores/researchReview'
 
 function sseFrames(buffer: string) {
   const frames = buffer.split('\n\n')
@@ -29,8 +30,9 @@ export const useChatStore = defineStore('researchChat', {
       this.activeSession = detail; this.messages = detail.messages || []
       this.pendingHitl = detail.pending_hitl && Object.keys(detail.pending_hitl).length ? detail.pending_hitl : null
       this.sessionState = state.state; this.events = []; this.ragTrace = null
+      await useResearchReviewStore().hydrate(projectId, item.id, state.state)
     },
-    startNew() { this.activeSession = null; this.messages = []; this.events = []; this.pendingHitl = null; this.ragTrace = null; this.pendingSources = []; this.sessionState = null },
+    startNew() { this.activeSession = null; this.messages = []; this.events = []; this.pendingHitl = null; this.ragTrace = null; this.pendingSources = []; this.sessionState = null; useResearchReviewStore().reset() },
     async ensureSession(projectId: string, opening: string) {
       if (this.activeSession) return this.activeSession
       const created = await request<ResearchSession>(`/api/projects/${projectId}/sessions`, { method: 'POST', body: JSON.stringify({ title: opening.slice(0, 38) }) })
@@ -56,7 +58,7 @@ export const useChatStore = defineStore('researchChat', {
           for (const frame of parsed.complete) {
             const raw = frame.split('\n').find((line) => line.startsWith('data:'))?.slice(5).trim()
             if (!raw || raw === '[DONE]') continue
-            const event = JSON.parse(raw) as AgentEvent; this.events.push(event)
+            const event = JSON.parse(raw) as AgentEvent; this.events.push(event); useResearchReviewStore().consume(event)
             const active = this.messages.at(-1)
             const eventType = event.event_type || event.type
             if ((eventType === 'rag.progress' || event.type === 'rag_step') && event.step && active?.id === 'streaming') {
