@@ -2,7 +2,20 @@
 
 > 审查对象：`docs/医学科研 AI Agent 完整架构与实施方案.md` 与当前仓库实现
 >
-> 结论日期：2026-08-18
+> 结论日期：2026-08-20
+
+## 0. 2026-08-20 阶段收口：Stateful Agent Foundation
+
+方案中的“统一状态、制品、流协议、Prompt 与模型治理”已从草图变为运行时能力：
+
+- [x] `ProjectState` 由项目领域表汇总，使用 reference-only Contract，并写入 revisioned `project_state_snapshots`。
+- [x] `SessionState` 持久化研究摘要、会话选择、活跃 workflow/task、最近制品引用与 pending HITL；前端可读取/更新项目内选择。
+- [x] `artifact_versions` 已扩展到知识资源、Profile、数据集、方案、运行、Trace、Workflow、结果/写作产物和两类 State；版本服务拒绝原始块/行字段。
+- [x] SSE 使用 `sse-event/v1` 统一 `id/event/data` 信封，并将脱敏操作事件写入 `workflow_events`；token delta 不持久化。
+- [x] `prompts.py` + `prompt_definitions` 使 Prompt 成为 code-owned 的 key/version/hash 资产；同版本内容漂移会在启动登记时失败。
+- [x] `model_router.py` 统一主/备用模型、超时、重试和无敏感调用遥测；主 Agent、RAG 和需模型的 Specialist 已接入。
+
+这一阶段不增加任何统计执行权限，也不包含多用户/平台治理。详细运行契约见 [STATEFUL_AGENT_FOUNDATION.md](STATEFUL_AGENT_FOUNDATION.md)。
 
 ## 1. 总结结论
 
@@ -42,9 +55,9 @@ Research Orchestrator
 
 ## 3. 当前缺失或不完整
 
-### 3.1 没有真正的 Research Orchestrator
+### 3.1 Research Orchestrator 已具备首版，仍需扩展前端过程面板
 
-当前 `stream_reply()` 是请求级调度器，不是持久化的 Parent LangGraph。它还缺少 `RequestRoute`、`AgentTask`、`AgentResult` 和可恢复的 workflow state。
+`research_workflow.py` 已是持久化 Parent LangGraph，具备 `RequestRoute`、`AgentTask`、`AgentResult`、PostgreSQL checkpointer 和 HITL resume。当前缺口是将 workflow 级过程事件完整显示到独立前端审阅面板，而不是继续扩展 Agent 权限。
 
 ### 3.2 Specialist 与主 Agent 的边界仍需持续收敛
 
@@ -67,13 +80,13 @@ AgentTask / AgentResult
 
 并提供旧字典到 Contract 的适配器。API 和 Tool 的旧字段保持不变，同时增加 `analysis_plan`、`dataset_profile` 和结构化 tool observation 字段。
 
-### 3.4 长期项目状态尚未统一
+### 3.4 长期项目状态已经统一为引用聚合
 
-当前状态分散在 PostgreSQL 多张表、session note、pending JSON 和消息 metadata 中。下一阶段应把 Contract artifact 引用作为 ProjectState 的统一来源，而不是继续把聊天历史当作科研事实库。
+`ProjectState` / `SessionState` 已将领域表投影为可恢复的 Contract；消息历史不再承担科研事实库角色。后续只需在下一阶段增加多篇论文综合和方法复现映射的专用 artifact，不应重新引入非结构化状态。
 
-### 3.5 质量门仍缺少统一评测与回放
+### 3.5 质量门仍缺少黄金质量评测
 
-统计确认门已经存在；Phase 5 已增加 Result QA、EvidenceMap QA 与 Manuscript QA。尚缺 RAG/Agent 评测集、SSE 顺序测试、运行回放和统一 artifact 版本索引。
+统计确认门、运行回放、统一 artifact 版本索引与 SSE 顺序回归现已具备；尚缺基于黄金文献/结果的 grounding、引用完整性、方法一致性和成本质量评测。
 
 ## 4. 重要架构决策
 
@@ -90,7 +103,7 @@ AgentTask / AgentResult
 
 - [x] 保留原有 API、SSE、RAG、HITL、Worker 行为
 - [x] 删除历史旧 Agent 包装图和无生产引用的前端组件
-- [ ] 在 Docker 中补齐完整回归测试和 SSE 事件顺序测试
+- [x] 在 Docker 中补齐完整回归测试和 SSE 事件顺序测试
 
 ### Phase 1：Contract Layer
 

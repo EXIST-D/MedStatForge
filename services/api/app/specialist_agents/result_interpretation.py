@@ -7,6 +7,7 @@ from typing import Any
 
 from app.contracts import AnalysisPlanDraft, AnalysisResultBundle, ResultInterpretation
 from app.scientific_outputs import interpret_result_bundle
+from app.prompts import prompt
 
 from .base import SpecialistContext, SpecialistDefinition, SpecialistRun, finish_result, new_task
 
@@ -15,11 +16,12 @@ DEFINITION = SpecialistDefinition(
     agent_type="result_interpretation_agent",
     display_name="Result Interpretation Agent",
     purpose="仅根据已验证的统一结果对象解释统计发现、边界和局限。",
-    system_prompt="""你是 MedStatForge Result Interpretation Agent。只能读取已验证的 AnalysisResultBundle 和 Approved AnalysisPlan。
-不得读取原始数据、重新计算统计量、执行工具或把统计关联改写为因果结论。输出必须明确推断边界。""",
+    system_prompt=prompt("result_interpretation_agent").body,
     allowed_tools=("read_validated_result_bundle", "read_approved_analysis_plan", "read_audit_artifacts"),
     output_schema="ResultInterpretation",
     model_env="GRADE_MODEL",
+    model_role="result_interpretation",
+    prompt_key="result_interpretation_agent",
 )
 
 

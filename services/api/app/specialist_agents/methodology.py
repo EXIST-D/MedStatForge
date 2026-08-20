@@ -9,6 +9,7 @@ from app.contracts import EvidenceBundle, EvidenceItem, MethodProfile
 from app.contracts.adapters import method_profile_from_legacy
 from app.profiles import method_profile
 from app.rag_orchestrator import run_rag
+from app.prompts import prompt
 
 from .base import (
     SpecialistContext,
@@ -24,12 +25,12 @@ DEFINITION = SpecialistDefinition(
     agent_type="methodology_agent",
     display_name="Methodology Agent",
     purpose="从项目私有文献证据中提取研究设计、统计方法和可复现步骤。",
-    system_prompt="""你是 MedStatForge Methodology Agent。只使用当前项目提供的私有文献证据。
-区分 EXTRACTED、INFERRED、UNKNOWN；不能把推断写成论文原文。不要执行统计、修改数据或访问其他项目。
-输出必须符合 MethodProfile，缺失信息放入 unavailable_information。""",
+    system_prompt=prompt("methodology_agent").body,
     allowed_tools=("rag.search", "document.fetch_section", "citation.resolve"),
     output_schema="MethodProfile",
     model_env="AGENT_MODEL",
+    model_role="methodology",
+    prompt_key="methodology_agent",
 )
 
 

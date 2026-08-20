@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -203,6 +203,74 @@ class ArtifactVersionRecord(Base):
     parent_version_id: Mapped[str | None] = mapped_column(ForeignKey("artifact_versions.id", ondelete="SET NULL"), nullable=True)
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    reason: Mapped[str] = mapped_column(String(80), nullable=False, default="unspecified")
+    schema_version: Mapped[str] = mapped_column(String(40), nullable=False, default="artifact/v1")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ProjectStateSnapshotRecord(Base):
+    """Immutable reference-only materialization of one project's research state."""
+    __tablename__ = "project_state_snapshots"
+    __table_args__ = (UniqueConstraint("project_id", "revision", name="uq_project_state_snapshot_revision"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    state_json: Mapped[str] = mapped_column(Text, nullable=False)
+    state_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    reason: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class WorkflowEventRecord(Base):
+    """Sanitized operational event used for SSE replay and audit timelines."""
+    __tablename__ = "workflow_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("research_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    workflow_id: Mapped[str | None] = mapped_column(ForeignKey("research_workflows.id", ondelete="SET NULL"), nullable=True, index=True)
+    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    agent_type: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    schema_version: Mapped[str] = mapped_column(String(40), nullable=False, default="sse-event/v1")
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    user_visible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class PromptDefinitionRecord(Base):
+    """Auditable, code-owned prompt registry; prompt changes are explicit versions."""
+    __tablename__ = "prompt_definitions"
+    __table_args__ = (UniqueConstraint("prompt_key", "version", name="uq_prompt_definition_version"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    prompt_key: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    version: Mapped[str] = mapped_column(String(40), nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ModelInvocationRecord(Base):
+    """Provider-neutral model-call telemetry; no prompt inputs, tokens or secrets."""
+    __tablename__ = "model_invocations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("research_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    workflow_id: Mapped[str | None] = mapped_column(ForeignKey("research_workflows.id", ondelete="SET NULL"), nullable=True, index=True)
+    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    role: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False, default="openai-compatible")
+    model_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    prompt_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
@@ -243,6 +311,16 @@ class ResearchSessionRecord(Base):
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     persistent_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     pending_hitl_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    # A concise structured route, not a copy of the latest user message.
+    # Message history remains in ``research_messages``; long-term facts remain
+    # project artifacts rather than this session selection record.
+    current_intent: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    active_workflow_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    active_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    selected_dataset_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    selected_plan_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    selected_resource_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    recent_artifact_refs_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 

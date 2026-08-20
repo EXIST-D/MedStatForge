@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -9,6 +10,11 @@ from app.database import Base
 
 
 config = context.config
+# ``alembic -c /app/alembic.ini current`` must inspect the same database as
+# the running container.  Startup already injects this value through
+# ``app.db_migrations``; this keeps explicit operational commands consistent.
+if os.getenv("DATABASE_URL"):
+    config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"])
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 target_metadata = Base.metadata

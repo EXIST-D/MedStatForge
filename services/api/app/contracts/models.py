@@ -49,6 +49,9 @@ class ProjectState(ContractModel):
     """Durable research references only; never embed raw documents or rows."""
 
     project_id: str
+    schema_version: Literal["project-state/v1"] = "project-state/v1"
+    revision: int | None = None
+    snapshot_id: str | None = None
     research_context: dict[str, Any] = Field(default_factory=dict)
     document_ids: list[str] = Field(default_factory=list)
     dataset_ids: list[str] = Field(default_factory=list)
@@ -60,6 +63,79 @@ class ProjectState(ContractModel):
     manuscript_ids: list[str] = Field(default_factory=list)
     decisions: list[dict[str, Any]] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    active_workflow_ids: list[str] = Field(default_factory=list)
+    pending_hitl: list[dict[str, Any]] = Field(default_factory=list)
+    artifact_refs: list[ArtifactRef] = Field(default_factory=list)
+    updated_at: datetime = Field(default_factory=_utc_now)
+
+
+class SessionState(ContractModel):
+    """Project-scoped research conversation state, resumable without raw data."""
+
+    session_id: str
+    project_id: str
+    schema_version: Literal["session-state/v1"] = "session-state/v1"
+    title: str
+    persistent_summary: str = ""
+    current_intent: str | None = None
+    pending_hitl: dict[str, Any] | None = None
+    active_workflow_id: str | None = None
+    active_task_id: str | None = None
+    selected_dataset_id: str | None = None
+    selected_plan_id: str | None = None
+    selected_resource_ids: list[str] = Field(default_factory=list)
+    recent_artifact_refs: list[ArtifactRef] = Field(default_factory=list)
+    message_count: int = 0
+    created_at: datetime = Field(default_factory=_utc_now)
+    updated_at: datetime = Field(default_factory=_utc_now)
+
+
+class AgentWorkingState(ContractModel):
+    """Bounded per-task runtime state; not a substitute for ProjectState."""
+
+    task_id: str
+    project_id: str
+    session_id: str | None = None
+    workflow_id: str | None = None
+    agent_type: str
+    status: Literal["queued", "running", "awaiting_hitl", "completed", "failed", "cancelled"] = "queued"
+    input_artifact_refs: list[ArtifactRef] = Field(default_factory=list)
+    output_artifact_refs: list[ArtifactRef] = Field(default_factory=list)
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+class SSEEvent(ContractModel):
+    """Transport envelope shared by Agent, RAG, Tool and HITL events."""
+
+    event_id: str
+    schema_version: Literal["sse-event/v1"] = "sse-event/v1"
+    event_type: str
+    occurred_at: datetime = Field(default_factory=_utc_now)
+    project_id: str
+    session_id: str | None = None
+    workflow_id: str | None = None
+    task_id: str | None = None
+    agent_type: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    transient: bool = False
+
+
+class PromptDescriptor(ContractModel):
+    key: str
+    version: str
+    sha256: str
+    status: str = "active"
+
+
+class ModelRouteDescriptor(ContractModel):
+    role: str
+    provider: str = "openai-compatible"
+    model: str | None = None
+    fallback_model: str | None = None
+    timeout_seconds: float
+    max_retries: int
+    enabled: bool
 
 
 class ExecutionState(ContractModel):

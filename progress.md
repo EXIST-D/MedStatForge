@@ -1,5 +1,17 @@
 # 工作进度
 
+## 2026-08-20：Stateful Agent Foundation（方案第 3–8 项）
+
+- 完成统一 `ProjectState`：从项目、资源、Profile、数据集、方案、运行、RAG、Workflow、结果和写作领域表构建 reference-only Contract；新增 `project_state_snapshots` 不可变 revision 与状态历史 API。状态和版本索引不保存文献正文、分块或患者行。
+- 完成 `SessionState`：会话持久化研究摘要、当前结构化意图、pending HITL、当前知识资源/数据集/方案选择、活跃 workflow/task、最近制品引用；新增项目隔离的 state 读取/选择更新 API，跨项目和越权资源选择均被拒绝。
+- 扩展 `artifact_versions` 为全链路 append-only 索引：知识资源、MethodProfile、Dataset/DatasetProfile、Plan、Run、Trace、Workflow、Replay、Agent Trace/Evaluation、结果/写作与两类 State 都记录版本、父版本、canonical hash、原因和 schema version；服务拒绝 raw chunks/rows/extracted text 字段。
+- 实现 `sse-event/v1`：SSE 使用 `id/event/data` 帧且向后兼容旧 `type`；对话 token 仅传输不落库，工具/RAG/HITL/完成等脱敏操作事件写入 `workflow_events` 并可按会话恢复 timeline。Vue chat store 已兼容新旧事件协议并会加载 SessionState。
+- 实现 code-owned Prompt 版本化：`prompts.py` 的 key/version/SHA-256 在 API 启动同步至 `prompt_definitions`；相同版本的正文漂移会直接失败，避免未审阅的运行时 prompt 修改。
+- 实现统一 Model Router：覆盖 orchestrator、五类 Specialist、FAST/GRADE RAG 和 evidence synthesis；支持角色级主模型/一次 fallback、超时、重试、输出上限与无敏感 `model_invocations` 遥测。Docker `.env` 可用 `MODEL_ROUTE_CONFIG_JSON` 为任一角色集中设置策略，显式覆盖变量优先。主 Agent、RAG、Specialist 已接入；不记录密钥、输入、输出或私有文献正文。
+- Worker 启动同样经过 Alembic forward-only gate，避免 API/Worker 并发启动时旧 schema 消费已排队的研究任务；开发期新增内部 Worker runtime overlay，仍完全使用 Docker 中的 Python/R/skill，不读取 WSL 依赖。
+- 按 TDD 新增 `test_stateful_agent_foundation.py`，先在缺失持久化模型时确认 RED 并提交 `5667eb2`；实现后隔离 API 完整回归为 **65 passed, 5 skipped**，API Python 编译和 Vue Docker 生产构建均通过。Compose 已实测重建并运行，PostgreSQL 当前 revision 为 `20260820_03 (head)`。
+- 新增 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，并更新项目结构与架构差距审查。
+
 ## 2026-08-18：Agent Phase 6 评测、回放与可观测性基线
 
 - 新增持久化 `agent_traces`：同步会话、SSE 会话和 Parent Research Workflow 均写入项目范围的操作 Trace。Trace 只保留节点、工具名、状态和简短步骤信息，主动剔除 token、回答正文、文献摘录和原始数据。

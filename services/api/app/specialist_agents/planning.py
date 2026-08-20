@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from app.contracts import AnalysisPlanDraft, AnalysisStep, DatasetProfile, MethodProfile
+from app.prompts import prompt
 
 from .base import SpecialistContext, SpecialistDefinition, SpecialistRun, finish_result, invoke_structured_model, new_task
 
@@ -14,12 +15,12 @@ DEFINITION = SpecialistDefinition(
     agent_type="statistical_planning_agent",
     display_name="Statistical Planning Agent",
     purpose="根据研究问题、DatasetProfile 和 MethodProfile 创建可编辑统计方案草稿。",
-    system_prompt="""你是 MedStatForge Statistical Planning Agent。你只能生成 AnalysisPlanDraft。
-不得调用 confirm_plan、execute_plan、run_r 或修改数据。每个方法必须说明目的、变量和假设；
-缺失变量、参照组、事件定义和缺失处理必须进入 decisions_required。""",
+    system_prompt=prompt("statistical_planning_agent").body,
     allowed_tools=("read_dataset_profile", "read_method_profile", "read_method_registry"),
     output_schema="AnalysisPlanDraft",
     model_env="AGENT_MODEL",
+    model_role="statistical_planning",
+    prompt_key="statistical_planning_agent",
 )
 
 

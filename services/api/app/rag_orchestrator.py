@@ -6,49 +6,42 @@ execution gate for the medical statistics worker.
 """
 from __future__ import annotations
 
-import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from typing import Any, NotRequired, TypedDict
 
-import httpx
-
 from app.rag_retrieval import retrieve
+from app.model_router import ModelCallContext, invoke_json
+from app.prompts import prompt
 
 
-def _model_config(role: str) -> tuple[str, str, str]:
-    model = os.getenv("FAST_MODEL" if role == "fast" else "GRADE_MODEL", "").strip()
-    return os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com").rstrip("/"), os.getenv("OPENAI_API_KEY", ""), model
+def _chat(role: str, system: str, user: str, *, project_id: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    route_role, prompt_key = ("fast_rag", "rag_fast") if role == "fast" else ("grade_rag", "rag_grade")
+    spec = prompt(prompt_key)
+    result, routing = invoke_json(
+        route_role, system=f"{spec.body}\n\nTask instruction:\n{system}", user=user,
+        prompt_key=spec.key, prompt_version=spec.version, context=ModelCallContext(project_id=project_id),
+    )
+    return result, {
+        f"{role}_model": routing.get("model"), f"{role}_applied": bool(routing.get("applied")),
+        f"{role}_error": routing.get("error"), f"{role}_fallback_used": bool(routing.get("fallback_used")),
+        f"{role}_prompt_key": spec.key, f"{role}_prompt_version": spec.version,
+    }
 
 
-def _chat(role: str, system: str, user: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    base_url, api_key, model = _model_config(role)
-    meta: dict[str, Any] = {f"{role}_model": model or None, f"{role}_applied": False, f"{role}_error": None}
-    if not api_key or not model:
-        meta[f"{role}_error"] = "not_configured"
-        return None, meta
-    try:
-        response = httpx.post(f"{base_url}/chat/completions", headers={"Authorization": f"Bearer {api_key}"}, json={"model": model, "temperature": 0, "response_format": {"type": "json_object"}, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}, timeout=float(os.getenv("MODEL_TIMEOUT_SECONDS", "20")))
-        response.raise_for_status(); content = response.json()["choices"][0]["message"]["content"]; meta[f"{role}_applied"] = True
-        return json.loads(content), meta
-    except Exception as exc:
-        meta[f"{role}_error"] = type(exc).__name__
-        return None, meta
-
-
-def _plan_complexity(query: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _plan_complexity(query: str, *, project_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     if len(query) < 80 and not any(word in query.lower() for word in ("and", "compare", "以及", "并且", "分别", "同时")):
         return {"complexity": "simple", "reason": "heuristic_fast_path", "sub_questions": []}, {"fast_model": None, "fast_applied": False, "fast_error": "heuristic_fast_path"}
-    result, meta = _chat("fast", "Return JSON only: {complexity: simple|complex, reason: string, sub_questions: string[]}. For complex queries create 2-4 independently searchable subquestions.", query)
+    result, meta = _chat("fast", "Return JSON only: {complexity: simple|complex, reason: string, sub_questions: string[]}. For complex queries create 2-4 independently searchable subquestions.", query, project_id=project_id)
     if not result:
         return {"complexity": "simple", "reason": "model_unavailable", "sub_questions": []}, meta
     questions = [str(item) for item in result.get("sub_questions", [])[:4] if str(item).strip()]
     return {"complexity": "complex" if result.get("complexity") == "complex" and questions else "simple", "reason": str(result.get("reason", "model")), "sub_questions": questions}, meta
 
 
-def _grade(query: str, docs: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _grade(query: str, docs: list[dict[str, Any]], *, project_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     # A short, single-evidence question already has a bounded retrieval trace.
     # Do not add a remote GRADE_MODEL round merely to confirm that it can be
     # answered from the returned source snippets.
@@ -59,7 +52,7 @@ def _grade(query: str, docs: list[dict[str, Any]]) -> tuple[dict[str, Any], dict
         }, {"grade_model": None, "grade_applied": False, "grade_error": "heuristic_fast_path"}
     context = "\n\n---\n".join(f"[{index}] {doc.get('filename', '')} / {doc.get('section', '')}: {doc.get('text', '')[:1200]}" for index, doc in enumerate(docs, start=1))
     system = "Return JSON only with relevance(none|weak|strong), answerability(none|partial|sufficient), ambiguity(none|missing_slot|multiple_candidates), confidence(0..1), route(answer|rewrite|clarify|scope_select|no_knowledge), hitl_prompt, hitl_options, reason. Judge strictly from supplied evidence."
-    result, meta = _chat("grade", system, f"Question:\n{query}\n\nEvidence:\n{context}")
+    result, meta = _chat("grade", system, f"Question:\n{query}\n\nEvidence:\n{context}", project_id=project_id)
     if result: return result, meta
     if not docs:
         return {
@@ -70,8 +63,8 @@ def _grade(query: str, docs: list[dict[str, Any]]) -> tuple[dict[str, Any], dict
     return {"relevance": "strong", "answerability": "partial", "ambiguity": "none", "confidence": None, "route": "answer", "hitl_prompt": "", "hitl_options": [], "reason": "model_unavailable"}, meta
 
 
-def _rewrite(query: str) -> tuple[str, dict[str, Any]]:
-    result, meta = _chat("fast", "Return JSON only: {method: step_back|hyde, query: string}. Pick exactly one rewrite which improves document retrieval without inventing facts.", query)
+def _rewrite(query: str, *, project_id: str) -> tuple[str, dict[str, Any]]:
+    result, meta = _chat("fast", "Return JSON only: {method: step_back|hyde, query: string}. Pick exactly one rewrite which improves document retrieval without inventing facts.", query, project_id=project_id)
     if not result or not str(result.get("query", "")).strip():
         return query, {**meta, "rewrite_applied": False, "rewrite_method": None}
     return str(result["query"]), {**meta, "rewrite_applied": True, "rewrite_method": result.get("method", "step_back")}
@@ -159,7 +152,7 @@ def build_rag_orchestration_graph(on_step: Callable[[dict[str, Any]], None] | No
 
     def classify_complexity(state: RagGraphState) -> dict[str, Any]:
         emit("🧭", "正在分析问题复杂度…", "FAST_MODEL 规划检索路径")
-        plan, plan_meta = _plan_complexity(state["query"])
+        plan, plan_meta = _plan_complexity(state["query"], project_id=state["project_id"])
         if plan["complexity"] == "complex":
             for index, question in enumerate(plan["sub_questions"], start=1):
                 emit("📌", f"子问题 {index}", question[:90])
@@ -176,18 +169,18 @@ def build_rag_orchestration_graph(on_step: Callable[[dict[str, Any]], None] | No
 
     def evidence_grade(state: RagGraphState) -> dict[str, Any]:
         emit("📊", "正在评估证据质量…", "GRADE_MODEL 判断相关性与可回答性")
-        grade, grade_meta = _grade(state["query"], state["docs"])
+        grade, grade_meta = _grade(state["query"], state["docs"], project_id=state["project_id"])
         emit("✅" if grade.get("route") == "answer" else "⚠️", "证据评分完成", f"{grade.get('relevance', '—')} / {grade.get('answerability', '—')}")
         return {"grade": grade, "grade_meta": grade_meta, "rewrite_meta": {"rewrite_applied": False, "rewrite_method": None}}
 
     def rewrite_once(state: RagGraphState) -> dict[str, Any]:
         emit("✏️", "证据不足，正在重写查询…", "本轮仅允许一次 Step-back / HyDE")
-        rewritten, rewrite_meta = _rewrite(state["query"])
+        rewritten, rewrite_meta = _rewrite(state["query"], project_id=state["project_id"])
         if not rewrite_meta["rewrite_applied"]:
             return {"rewrite_meta": rewrite_meta}
         emit("🔄", "正在执行重写检索…", str(rewrite_meta.get("rewrite_method") or "query rewrite"))
         docs, retry_meta = retrieve(state["project_id"], rewritten, state["chunks"], top_k=state["top_k"])
-        grade, retry_grade_meta = _grade(state["query"], docs)
+        grade, retry_grade_meta = _grade(state["query"], docs, project_id=state["project_id"])
         return {
             "docs": docs,
             "initial": [*state["initial"], (rewritten, docs, retry_meta)],

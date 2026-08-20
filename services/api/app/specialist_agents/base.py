@@ -19,6 +19,8 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from app.contracts import AgentResult, AgentTask, StudyContext
+from app.model_router import ModelCallContext, chat_models, record_chat_result
+from app.prompts import prompt
 
 
 T = TypeVar("T", bound=BaseModel)
@@ -37,6 +39,8 @@ class SpecialistDefinition:
     allowed_tools: tuple[str, ...]
     output_schema: str
     model_env: str
+    model_role: str
+    prompt_key: str
 
 
 @dataclass
@@ -63,6 +67,8 @@ class SpecialistWorkingState:
 class SpecialistContext:
     project_id: str
     question: str
+    session_id: str | None = None
+    workflow_id: str | None = None
     chunks: list[dict[str, Any]] = field(default_factory=list)
     project_context: dict[str, Any] = field(default_factory=dict)
     dataset_id: str | None = None
@@ -131,37 +137,38 @@ def invoke_structured_model(
     question: str,
     payload: dict[str, Any],
     state: SpecialistWorkingState,
+    model_context: ModelCallContext | None = None,
 ) -> tuple[T | None, dict[str, Any]]:
     """Optionally enrich a deterministic artifact with a typed model response."""
-    model_name = os.getenv(definition.model_env, "").strip()
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not model_name or not api_key:
+    route_context = model_context or ModelCallContext(project_id=state.project_id, task_id=state.task_id)
+    spec = prompt(definition.prompt_key)
+    routes = list(chat_models(definition.model_role))
+    if not routes:
         return None, {"model": None, "applied": False, "error": "not_configured"}
-    try:
-        from langchain_core.messages import HumanMessage, SystemMessage
-        from langchain_openai import ChatOpenAI
-
+    from langchain_core.messages import HumanMessage, SystemMessage
+    errors: list[str] = []
+    for base_model, route, model_name in routes:
         started = time.perf_counter()
-        model = ChatOpenAI(
-            model=model_name,
-            api_key=api_key,
-            base_url=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"),
-            temperature=0,
-            timeout=float(os.getenv("SPECIALIST_TIMEOUT_SECONDS", "15")),
-            max_retries=0,
-        ).with_structured_output(schema)
-        output = model.invoke([
-            SystemMessage(content=definition.system_prompt),
-            HumanMessage(content=f"用户问题：{question}\n\n仅使用以下结构化上下文，返回 {definition.output_schema}：\n{payload}"),
-        ])
-        validated = output if isinstance(output, schema) else schema.model_validate(output)
-        state.model_applied = True
-        state.emit("model_completed", model=model_name)
-        return validated, {"model": model_name, "applied": True, "elapsed_ms": round((time.perf_counter() - started) * 1000)}
-    except Exception as exc:  # provider failures must fall back safely
-        state.model_error = type(exc).__name__
-        state.emit("model_fallback", error=state.model_error)
-        return None, {"model": model_name, "applied": False, "error": state.model_error}
+        try:
+            output = base_model.with_structured_output(schema).invoke([
+                SystemMessage(content=spec.body),
+                HumanMessage(content=f"用户问题：{question}\n\n仅使用以下结构化上下文，返回 {definition.output_schema}：\n{payload}"),
+            ])
+            validated = output if isinstance(output, schema) else schema.model_validate(output)
+            record_chat_result(route, route_context, model_name=model_name, prompt_key=spec.key,
+                               prompt_version=spec.version, started=started)
+            state.model_applied = True
+            state.emit("model_completed", model=model_name, prompt_version=spec.version)
+            return validated, {"model": model_name, "applied": True, "elapsed_ms": round((time.perf_counter() - started) * 1000),
+                               "prompt_key": spec.key, "prompt_version": spec.version}
+        except Exception as exc:  # provider failures must fall back safely
+            record_chat_result(route, route_context, model_name=model_name, prompt_key=spec.key,
+                               prompt_version=spec.version, started=started, error=exc)
+            errors.append(type(exc).__name__)
+    state.model_error = errors[-1] if errors else "not_configured"
+    state.emit("model_fallback", error=state.model_error)
+    return None, {"model": routes[0][2] if routes else None, "applied": False, "error": state.model_error,
+                  "prompt_key": spec.key, "prompt_version": spec.version}
 
 
 def finish_result(

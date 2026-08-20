@@ -17,6 +17,7 @@ from app.database import (
     engine,
 )
 from app.main import app
+from app.model_router import model_route
 
 
 def _project(client: TestClient, name: str = "Stateful research study") -> str:
@@ -128,6 +129,22 @@ def test_session_state_is_persisted_project_scoped_and_selection_validated() -> 
     ).status_code == 422
 
 
+def test_session_state_tracks_the_current_intent_without_copying_message_content() -> None:
+    client = TestClient(app)
+    project_id = _project(client, "Intent-bearing session")
+    record = client.post(f"/api/projects/{project_id}/sessions", json={"title": "Intent state"}).json()
+
+    reply = client.post(
+        f"/api/projects/{project_id}/sessions/{record['id']}/messages",
+        json={"message": "请说明我还需要提供哪些研究信息"},
+    )
+    assert reply.status_code == 200
+
+    state = client.get(f"/api/projects/{project_id}/sessions/{record['id']}/state").json()["state"]
+    assert state["current_intent"] == "direct_chat"
+    assert state["schema_version"] == "session-state/v1"
+
+
 def test_sse_is_a_versioned_envelope_and_persists_only_operational_events() -> None:
     client = TestClient(app)
     project_id = _project(client)
@@ -175,3 +192,25 @@ def test_prompt_registry_and_model_routes_are_auditable_without_exposing_secrets
     with SessionLocal() as session:
         assert session.scalar(select(PromptDefinitionRecord).where(PromptDefinitionRecord.prompt_key == "orchestrator"))
         assert session.execute(select(ModelInvocationRecord).limit(1)) is not None
+
+
+def test_model_route_configuration_supports_per_role_policy_without_secret_fields(monkeypatch) -> None:
+    monkeypatch.setenv(
+        "MODEL_ROUTE_CONFIG_JSON",
+        json.dumps({
+            "methodology": {
+                "model": "deepseek-v4-pro",
+                "fallback_model": "deepseek-v4-flash",
+                "timeout_seconds": 42,
+                "max_retries": 1,
+                "max_output_tokens": 1800,
+            },
+        }),
+    )
+    route = model_route("methodology")
+    assert route.model == "deepseek-v4-pro"
+    assert route.fallback_model == "deepseek-v4-flash"
+    assert route.timeout_seconds == 42
+    assert route.max_retries == 1
+    assert route.max_output_tokens == 1800
+    assert "api_key" not in json.dumps(route.public_dict()).lower()

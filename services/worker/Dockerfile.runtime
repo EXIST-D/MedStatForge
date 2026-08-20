@@ -1,0 +1,29 @@
+# Fast, Docker-only worker overlay for application-only releases.
+#
+# The canonical `Dockerfile.r` remains the source of the full isolated R
+# runtime.  This overlay deliberately inherits the last verified local worker
+# image, adds only Python dependencies introduced by the API contract layer,
+# and replaces application/skill source.  It never imports Python, R, or a
+# skill from WSL/the desktop host.  Use it only when the base worker image is
+# already available locally; use `Dockerfile.r` for a clean full rebuild.
+FROM medstatforge-worker:latest
+
+USER root
+
+# These packages are small application-control dependencies.  Keeping them in
+# this overlay avoids re-downloading the complete R runtime package set when a
+# schema/state feature changes.  Exact pins match services/api/requirements.txt.
+RUN pip install --no-cache-dir \
+    alembic==1.16.5 \
+    langgraph-checkpoint-postgres==3.0.5
+
+WORKDIR /app
+COPY services/api/app ./app
+COPY services/api/migrations ./migrations
+COPY services/api/alembic.ini ./alembic.ini
+COPY integrations/medical-analysis-skill /opt/medical-skill
+
+RUN chown -R app:app /app /opt/medical-skill
+USER app
+
+CMD ["python", "-m", "app.worker"]

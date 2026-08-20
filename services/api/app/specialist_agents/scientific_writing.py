@@ -7,6 +7,7 @@ from typing import Any
 
 from app.contracts import EvidenceMap, ScientificDraft, ScientificWritingRequirements
 from app.scientific_outputs import draft_from_evidence_map
+from app.prompts import prompt
 
 from .base import SpecialistContext, SpecialistDefinition, SpecialistRun, finish_result, new_task
 
@@ -15,11 +16,12 @@ DEFINITION = SpecialistDefinition(
     agent_type="scientific_writing_agent",
     display_name="Scientific Writing Agent",
     purpose="从 EvidenceMap 生成可审阅的医学科研写作草稿，不能引入未映射结论。",
-    system_prompt="""你是 MedStatForge Scientific Writing Agent。只能使用当前项目持久化的 EvidenceMap、已确认方案和结果解读。
-不得重新扫描数据、执行统计、增添数值、改变方法或把关联性提升为因果结论。每一个重要声明必须保留 EvidenceMap 引用。""",
+    system_prompt=prompt("scientific_writing_agent").body,
     allowed_tools=("read_evidence_map", "read_result_interpretation", "read_approved_analysis_plan"),
     output_schema="ScientificDraft",
     model_env="GRADE_MODEL",
+    model_role="scientific_writing",
+    prompt_key="scientific_writing_agent",
 )
 
 

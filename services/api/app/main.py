@@ -22,6 +22,7 @@ from app.database import (
     KnowledgeIngestionJobRecord, ResearchMessageRecord, ResearchSessionRecord, ResearchWorkflowRecord,
     ResourceRecord, RunRecord, ResultInterpretationRecord, EvidenceMapRecord, ScientificDraftRecord,
     AgentTraceRecord, WorkflowReplayRecord, EvaluationRunRecord, ArtifactVersionRecord,
+    ProjectStateSnapshotRecord,
     SessionLocal, init_database, utc_now,
 )
 from app.contracts import AnalysisPlanDraft, ScientificWritingRequirements
@@ -40,6 +41,13 @@ from app.research_workflow import (
     run_research_workflow,
 )
 from app.artifact_versions import artifact_version_dict, record_artifact_version
+from app.model_router import public_model_routes
+from app.prompt_registry import prompt_configuration, sync_prompt_definitions
+from app.state_service import (
+    build_project_state, build_session_state, persist_project_state, project_state_snapshot_dict,
+    update_session_state,
+)
+from app.trace_events import list_events, normalize_event, persist_event
 from app.scientific_outputs import (
     build_evidence_map,
     result_bundle_from_records,
@@ -59,6 +67,8 @@ cors_origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "http://local
 app = FastAPI(title="MedStatForge API", version="0.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 init_database()
+with SessionLocal.begin() as _startup_session:
+    sync_prompt_definitions(_startup_session)
 initialize_workflow_checkpointing()
 
 
@@ -113,6 +123,14 @@ class SessionInput(BaseModel):
 
 class SessionMessageInput(BaseModel):
     message: str = Field(min_length=1, max_length=10_000)
+
+
+class SessionStateUpdateInput(BaseModel):
+    """Researcher-controlled active selections; workflow ownership stays server-side."""
+
+    selected_resource_ids: list[str] | None = Field(default=None, max_length=24)
+    selected_dataset_id: str | None = Field(default=None, max_length=64)
+    selected_plan_id: str | None = Field(default=None, max_length=64)
 
 
 class WorkflowInput(BaseModel):
@@ -177,6 +195,47 @@ def _resource_summary(session, resource: ResourceRecord) -> dict[str, object]:
     return payload
 
 
+def _record_resource_artifact(session, resource: ResourceRecord) -> None:
+    """Version metadata/lineage only; extracted text and chunk bodies stay out."""
+    levels = session.execute(
+        select(ChunkRecord.chunk_level, func.count(ChunkRecord.id))
+        .where(ChunkRecord.resource_id == resource.id)
+        .group_by(ChunkRecord.chunk_level)
+    ).all()
+    record_artifact_version(
+        session, project_id=resource.project_id, artifact_type="knowledge_resource", artifact_id=resource.id,
+        payload={
+            "resource_id": resource.id, "name": resource.name, "resource_type": resource.resource_type,
+            "mime_type": resource.mime_type, "content_sha256": resource.content_sha256,
+            "chunk_counts": {str(level): int(count) for level, count in levels},
+        },
+        metadata={"storage_managed": bool(resource.storage_path)}, reason="knowledge_ingested",
+    )
+
+
+def _record_method_profile_artifact(session, resource: ResourceRecord, profile: dict[str, object], *, reason: str) -> None:
+    record_artifact_version(
+        session, project_id=resource.project_id, artifact_type="method_profile", artifact_id=resource.id,
+        payload={"resource_id": resource.id, "profile": profile},
+        metadata={"resource_name": resource.name}, reason=reason, schema_version="method-profile/v1",
+    )
+
+
+def _record_dataset_artifacts(session, dataset: DatasetRecord, profile: dict[str, object], *, reason: str) -> None:
+    record_artifact_version(
+        session, project_id=dataset.project_id, artifact_type="dataset", artifact_id=dataset.id,
+        payload={"dataset_id": dataset.id, "name": dataset.name, "content_sha256": dataset.content_sha256,
+                 "storage_managed": bool(dataset.storage_path)},
+        metadata={"media_type": "text/csv"}, reason=reason,
+    )
+    record_artifact_version(
+        session, project_id=dataset.project_id, artifact_type="dataset_profile", artifact_id=dataset.id,
+        payload={"dataset_id": dataset.id, "content_sha256": dataset.content_sha256,
+                 "profile": dataset_profile_from_legacy(profile, dataset_id=dataset.id, sha256=dataset.content_sha256).model_dump(mode="json")},
+        metadata={"dataset_name": dataset.name}, reason=reason, schema_version="dataset-profile/v1",
+    )
+
+
 def _ingestion_steps() -> list[dict[str, object]]:
     return [
         {"key": "upload", "label": "上传文件", "percent": 0, "status": "pending", "message": ""},
@@ -216,7 +275,11 @@ def _session_or_404(session, project_id: str, session_id: str) -> ResearchSessio
 
 def _session_dict(record: ResearchSessionRecord, *, message_count: int | None = None) -> dict[str, object]:
     return {"id": record.id, "project_id": record.project_id, "title": record.title, "persistent_note": record.persistent_note,
+            "current_intent": record.current_intent,
             "pending_hitl": json.loads(record.pending_hitl_json or "{}"), "message_count": message_count,
+            "active_workflow_id": record.active_workflow_id, "active_task_id": record.active_task_id,
+            "selected_dataset_id": record.selected_dataset_id, "selected_plan_id": record.selected_plan_id,
+            "selected_resource_ids": json.loads(record.selected_resource_ids_json or "[]"),
             "created_at": record.created_at.isoformat(), "updated_at": record.updated_at.isoformat()}
 
 
@@ -363,7 +426,33 @@ def _create_agent_plan_draft(session, project_id: str, research_question: str, d
     )
     session.add(plan)
     session.flush([plan])
+    record_artifact_version(
+        session, project_id=project_id, artifact_type="analysis_plan", artifact_id=plan.id,
+        payload=_plan_dict(plan), metadata={"source": "research_agent"}, reason="agent_plan_draft",
+    )
+    persist_project_state(session, project_id, reason="agent_plan_draft")
     return _plan_dict(plan)
+
+
+def _session_intent(*, tool_calls: list[str], has_rag: bool, has_plan: bool = False) -> str:
+    """Convert bounded Agent/Graph observations into a durable route label.
+
+    The session model stores a compact intent rather than a copy of the user
+    question or any model reasoning.  This makes session restoration useful
+    without creating a competing research-memory source.
+    """
+    calls = set(tool_calls)
+    if has_plan or {"create_analysis_plan_draft", "delegate_statistical_planning_agent"} & calls:
+        return "analysis_planning"
+    if "delegate_methodology_agent" in calls or "summarize_statistical_methods" in calls:
+        return "method_extraction"
+    if "delegate_data_explorer_agent" in calls or "inspect_dataset" in calls:
+        return "data_exploration"
+    if "delegate_result_interpretation_agent" in calls or "explain_analysis_results" in calls:
+        return "result_interpretation"
+    if has_rag or "search_knowledge_base" in calls:
+        return "rag_qa"
+    return "direct_chat"
 
 
 def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionRecord, message: str) -> dict[str, object]:
@@ -373,7 +462,7 @@ def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionReco
     session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=message, metadata_json="{}"))
     reply = agent_respond(
         project_id, message, history, record.persistent_note, _project_chunks(session, project_id), pending_hitl=pending,
-        project_context=_agent_project_context(session, project_id),
+        project_context=_agent_project_context(session, project_id), session_id=record.id,
         draft_creator=lambda question, dataset_id: _create_agent_plan_draft(session, project_id, question, dataset_id),
     )
     metadata = {"tool_calls": reply.tool_calls, "rag_trace": reply.trace, "sources": reply.sources or []}
@@ -383,13 +472,26 @@ def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionReco
         trace_events.append({"type": "rag_trace", "status": str(reply.trace.get("retrieval_status") or "completed")})
     if reply.pending_hitl:
         trace_events.append({"type": "hitl_request", "status": str(reply.pending_hitl.get("route") or "pending")})
-    session.add(AgentTraceRecord(
+    agent_trace = AgentTraceRecord(
         id=_id(), project_id=project_id, session_id=record.id, trace_kind="session_turn", status="completed",
         events_json=json.dumps(_sanitize_trace_events(trace_events), ensure_ascii=False),
         summary_json=json.dumps({"tool_call_count": len(reply.tool_calls), "has_rag_trace": bool(reply.trace), "has_hitl": bool(reply.pending_hitl)}, ensure_ascii=False),
-    ))
+    )
+    session.add(agent_trace)
+    record_artifact_version(
+        session, project_id=project_id, artifact_type="agent_trace", artifact_id=agent_trace.id,
+        payload={"trace_id": agent_trace.id, "trace_kind": agent_trace.trace_kind, "status": agent_trace.status,
+                 "summary": json.loads(agent_trace.summary_json)},
+        metadata={"session_id": record.id}, reason="agent_turn_traced",
+    )
     record.persistent_note = update_persistent_note(record.persistent_note, message)
-    record.pending_hitl_json = json.dumps(reply.pending_hitl or {}, ensure_ascii=False)
+    update_session_state(
+        session, record, pending_hitl=reply.pending_hitl or {},
+        current_intent=_session_intent(
+            tool_calls=reply.tool_calls, has_rag=bool(reply.trace), has_plan=bool(reply.plan_draft),
+        ),
+    )
+    persist_project_state(session, project_id, reason="session_turn")
     return {"message": reply.message, "tool_calls": reply.tool_calls, "rag_trace": reply.trace, "sources": reply.sources or [], "pending_hitl": reply.pending_hitl, "plan_draft": reply.plan_draft}
 
 
@@ -439,6 +541,9 @@ def _create_resource(session, *, project_id: str, name: str, resource_type: str,
     # flush the parent explicitly so PostgreSQL can validate every chunk.
     session.flush([resource])
     _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=section_chunks(content, filename=name, file_type="TEXT", page_number=1))
+    session.flush()
+    _record_resource_artifact(session, resource)
+    persist_project_state(session, project_id, reason="knowledge_resource_created")
     return resource
 
 
@@ -495,6 +600,13 @@ def _rag_response(session, *, project_id: str, question: str, top_k: int = 8, tr
         row.question = question; row.status = _trace_status(trace); row.trace_json = json.dumps(trace, ensure_ascii=False); row.result_chunk_ids_json = json.dumps([item["chunk_id"] for item in results])
     else:
         trace_id = _id(); session.add(RagTraceRecord(id=trace_id, project_id=project_id, question=question, status=_trace_status(trace), trace_json=json.dumps(trace, ensure_ascii=False), result_chunk_ids_json=json.dumps([item["chunk_id"] for item in results])))
+    record_artifact_version(
+        session, project_id=project_id, artifact_type="rag_trace", artifact_id=trace_id,
+        payload={"trace_id": trace_id, "status": _trace_status(trace), "trace": trace,
+                 "result_chunk_ids": [item["chunk_id"] for item in results]},
+        metadata={"retrieval_mode": trace.get("retrieval_mode")}, reason="rag_query",
+    )
+    persist_project_state(session, project_id, reason="rag_query")
     return {"trace_id": trace_id, "retrieval_mode": trace.get("retrieval_mode", "failed"), "results": results, "trace": trace}
 
 
@@ -510,6 +622,39 @@ def agent_tools(project_id: str) -> dict[str, object]:
         _project_or_404(session, project_id)
     return {"tools": SPECIALIST_TOOLS, "specialists": list_specialists(), "tool_budget": int(os.getenv("AGENT_MAX_TOOL_CALLS", "3")),
             "safety": "统计方案确认和执行只能经人工审阅端点与 Redis Worker，不能由 Agent tool 调用"}
+
+
+@app.get("/api/projects/{project_id}/agent/configuration")
+def agent_configuration(project_id: str) -> dict[str, object]:
+    """Expose reviewed prompt/version and safe model-route metadata, never secrets."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        return {
+            "project_id": project_id, "prompts": prompt_configuration(session),
+            "model_routes": public_model_routes(), "policy": {
+                "execution": "plan confirmation and Redis Worker remain outside Agent tools",
+                "telemetry": "model inputs, outputs, API keys and patient rows are not persisted in route telemetry",
+            },
+        }
+
+
+@app.get("/api/projects/{project_id}/state")
+def get_project_state(project_id: str) -> dict[str, object]:
+    """Read the canonical reference-only aggregate used by Agents and the workbench."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        return {"state": build_project_state(session, project_id).model_dump(mode="json")}
+
+
+@app.get("/api/projects/{project_id}/state/snapshots")
+def list_project_state_snapshots(project_id: str, limit: int = 50) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(ProjectStateSnapshotRecord).where(ProjectStateSnapshotRecord.project_id == project_id)
+            .order_by(ProjectStateSnapshotRecord.revision.desc()).limit(max(1, min(limit, 200)))
+        ).all()
+        return {"snapshots": [project_state_snapshot_dict(item) for item in rows]}
 
 
 @app.post("/api/projects/{project_id}/workflows/research", status_code=status.HTTP_201_CREATED)
@@ -533,6 +678,13 @@ def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str
         )
         session.add(workflow)
         session.flush([workflow])
+        if payload.session_id:
+            session_record = _session_or_404(session, project_id, payload.session_id)
+            update_session_state(
+                session, session_record, active_workflow_id=workflow.id,
+                selected_resource_ids=payload.resource_ids or [], selected_dataset_id=payload.dataset_id,
+                current_intent="full_research_workflow",
+            )
         chunks = _project_chunks(session, project_id)
         project_context = _agent_project_context(session, project_id)
         workflow_id = workflow.id
@@ -566,11 +718,13 @@ def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str
             session, project_id=project_id, artifact_type="research_workflow", artifact_id=workflow_id,
             payload={key: value for key, value in state.items() if key not in {"rag"}},
             metadata={"status": workflow.status, "route": (state.get("route") or {}).get("intent")},
+            reason="workflow_started",
         )
         if plan_id:
             record_artifact_version(
                 session, project_id=project_id, artifact_type="analysis_plan", artifact_id=plan_id,
                 payload=_plan_dict(plan), metadata={"source": "research_workflow", "workflow_id": workflow_id},
+                reason="workflow_plan_draft",
             )
         session.add(AgentTraceRecord(
             id=_id(), project_id=project_id, workflow_id=workflow_id, trace_kind="research_workflow",
@@ -581,6 +735,18 @@ def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str
             ]), ensure_ascii=False),
             summary_json=json.dumps({"route": state.get("route") or {}, "has_plan": bool(plan_id)}, ensure_ascii=False),
         ))
+        workflow_event = normalize_event(
+            {"type": "workflow_completed", "status": workflow.status}, project_id=project_id,
+            session_id=workflow.session_id, workflow_id=workflow_id,
+        )
+        persist_event(session, workflow_event)
+        if workflow.session_id:
+            session_record = _session_or_404(session, project_id, workflow.session_id)
+            hitl = {"kind": "analysis_plan_review", "workflow_id": workflow_id, "plan_id": plan_id} if workflow.status == "awaiting_confirmation" else {}
+            update_session_state(session, session_record, active_workflow_id=workflow_id, selected_plan_id=plan_id,
+                                 pending_hitl=hitl,
+                                 current_intent=str((state.get("route") or {}).get("intent") or "full_research_workflow"))
+        persist_project_state(session, project_id, reason="workflow_started")
     return {
         "workflow_id": workflow_id,
         "status": state.get("status"),
@@ -627,6 +793,7 @@ def resume_research_workflow_endpoint(project_id: str, workflow_id: str, payload
             session, project_id=project_id, artifact_type="research_workflow", artifact_id=workflow_id,
             payload={key: value for key, value in state.items() if key not in {"rag"}},
             metadata={"status": workflow.status, "resumed": True, "decision": payload.decision},
+            reason="workflow_resumed",
         )
         session.add(AgentTraceRecord(
             id=_id(), project_id=project_id, workflow_id=workflow_id, trace_kind="research_workflow_resume",
@@ -634,6 +801,16 @@ def resume_research_workflow_endpoint(project_id: str, workflow_id: str, payload
             events_json=json.dumps(_sanitize_trace_events([{"type": "workflow_resumed", "status": workflow.status}]), ensure_ascii=False),
             summary_json=json.dumps({"decision": payload.decision, "plan_id": state.get("plan_id")}, ensure_ascii=False),
         ))
+        persist_event(session, normalize_event(
+            {"type": "workflow_resumed", "status": workflow.status}, project_id=project_id,
+            session_id=workflow.session_id, workflow_id=workflow_id,
+        ))
+        if workflow.session_id:
+            session_record = _session_or_404(session, project_id, workflow.session_id)
+            update_session_state(session, session_record, active_workflow_id=workflow_id,
+                                 selected_plan_id=state.get("plan_id"), pending_hitl={},
+                                 current_intent=str((state.get("route") or {}).get("intent") or "full_research_workflow"))
+        persist_project_state(session, project_id, reason="workflow_resumed")
         return {"workflow_id": workflow_id, "status": workflow.status, "plan_id": state.get("plan_id"),
                 "response": state.get("response"), "approval": state.get("approval") or {}, "validation": state.get("validation") or {}}
 
@@ -690,7 +867,8 @@ def replay_research_workflow(project_id: str, workflow_id: str) -> dict[str, obj
             replay_json=json.dumps(replay.model_dump(mode="json"), ensure_ascii=False),
         ))
         record_artifact_version(session, project_id=project_id, artifact_type="workflow_replay", artifact_id=replay.replay_id,
-                                payload=replay.model_dump(mode="json"), metadata={"workflow_id": workflow.id})
+                                payload=replay.model_dump(mode="json"), metadata={"workflow_id": workflow.id}, reason="workflow_replayed")
+        persist_project_state(session, project_id, reason="workflow_replayed")
         return {"replay": replay.model_dump(mode="json")}
 
 
@@ -706,6 +884,9 @@ def create_research_session(project_id: str, payload: SessionInput = SessionInpu
         session.flush([record])
         if opening:
             _persist_agent_turn(session, project_id=project_id, record=record, message=opening)
+        else:
+            update_session_state(session, record)
+            persist_project_state(session, project_id, reason="session_created")
         session.flush()
         return _session_dict(record)
 
@@ -728,6 +909,57 @@ def get_research_session(project_id: str, session_id: str) -> dict[str, object]:
     with SessionLocal() as session:
         record = _session_or_404(session, project_id, session_id)
         return {**_session_dict(record), "messages": [_message_dict(row) for row in session.scalars(select(ResearchMessageRecord).where(ResearchMessageRecord.session_id == record.id).order_by(ResearchMessageRecord.created_at)).all()]}
+
+
+@app.get("/api/projects/{project_id}/sessions/{session_id}/state")
+def get_research_session_state(project_id: str, session_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        record = _session_or_404(session, project_id, session_id)
+        return {"state": build_session_state(session, record).model_dump(mode="json")}
+
+
+@app.patch("/api/projects/{project_id}/sessions/{session_id}/state")
+def update_research_session_state(project_id: str, session_id: str, payload: SessionStateUpdateInput) -> dict[str, object]:
+    """Persist project-owned workbench selections without exposing mutation of workflow state."""
+    with SessionLocal.begin() as session:
+        record = _session_or_404(session, project_id, session_id)
+        fields = payload.model_fields_set
+        resource_ids = payload.selected_resource_ids if "selected_resource_ids" in fields else None
+        if resource_ids is not None:
+            if len(resource_ids) != len(set(resource_ids)):
+                raise HTTPException(status_code=422, detail="知识资源选择不能重复")
+            resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))).all() if resource_ids else []
+            if len(resources) != len(resource_ids) or any(item.project_id != project_id for item in resources):
+                raise HTTPException(status_code=422, detail="选择的知识资源不属于当前项目")
+        dataset_id = payload.selected_dataset_id if "selected_dataset_id" in fields else None
+        if "selected_dataset_id" in fields:
+            if dataset_id is not None:
+                dataset = session.get(DatasetRecord, dataset_id)
+                if dataset is None or dataset.project_id != project_id:
+                    raise HTTPException(status_code=422, detail="选择的数据集不属于当前项目")
+            else:
+                record.selected_dataset_id = None
+        plan_id = payload.selected_plan_id if "selected_plan_id" in fields else None
+        if "selected_plan_id" in fields:
+            if plan_id is not None:
+                plan = session.get(PlanRecord, plan_id)
+                if plan is None or plan.project_id != project_id:
+                    raise HTTPException(status_code=422, detail="选择的统计方案不属于当前项目")
+            else:
+                record.selected_plan_id = None
+        state = update_session_state(
+            session, record, selected_resource_ids=resource_ids, selected_dataset_id=dataset_id,
+            selected_plan_id=plan_id,
+        )
+        persist_project_state(session, project_id, reason="session_selection_updated")
+        return {"state": state.model_dump(mode="json")}
+
+
+@app.get("/api/projects/{project_id}/sessions/{session_id}/events")
+def list_session_events(project_id: str, session_id: str, limit: int = 200) -> dict[str, object]:
+    with SessionLocal() as session:
+        _session_or_404(session, project_id, session_id)
+        return {"events": list_events(session, project_id=project_id, session_id=session_id, limit=limit)}
 
 
 @app.post("/api/projects/{project_id}/sessions/{session_id}/messages")
@@ -761,12 +993,11 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
 
             for event in stream_reply(
                 project_id, message, history, note, chunks, pending_hitl=pending, project_context=project_context,
-                draft_creator=draft_creator,
+                draft_creator=draft_creator, session_id=session_id,
             ):
-                events.append(event)
-                if event["type"] == "done":
-                    continue
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                envelope = normalize_event(event, project_id=project_id, session_id=session_id)
+                events.append(envelope)
+                yield f"id: {envelope['event_id']}\nevent: {envelope['event_type']}\ndata: {json.dumps(envelope, ensure_ascii=False)}\n\n"
             # ``content`` is deliberately token-streamed (the same contract as
             # SuperMew). Persist the assembled answer, never merely its first
             # SSE fragment.
@@ -777,13 +1008,29 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
             calls = [str(item["name"]) for item in events if item["type"] == "tool_call"]
             record = _session_or_404(session, project_id, session_id)
             session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=content, metadata_json=json.dumps({"tool_calls": calls, "rag_trace": trace, "sources": sources or []}, ensure_ascii=False)))
-            session.add(AgentTraceRecord(
+            agent_trace = AgentTraceRecord(
                 id=_id(), project_id=project_id, session_id=record.id, trace_kind="session_stream", status="completed",
                 events_json=json.dumps(_sanitize_trace_events(events), ensure_ascii=False),
                 summary_json=json.dumps({"tool_call_count": len(calls), "has_rag_trace": bool(trace), "has_hitl": bool(hitl)}, ensure_ascii=False),
-            ))
+            )
+            session.add(agent_trace)
+            record_artifact_version(
+                session, project_id=project_id, artifact_type="agent_trace", artifact_id=agent_trace.id,
+                payload={"trace_id": agent_trace.id, "trace_kind": agent_trace.trace_kind, "status": agent_trace.status,
+                         "summary": json.loads(agent_trace.summary_json)},
+                metadata={"session_id": record.id}, reason="agent_stream_traced",
+            )
             record.persistent_note = update_persistent_note(record.persistent_note, message)
-            record.pending_hitl_json = json.dumps(hitl or {}, ensure_ascii=False)
+            for event in events:
+                persist_event(session, event)
+            update_session_state(
+                session, record, pending_hitl=hitl or {},
+                current_intent=_session_intent(
+                    tool_calls=calls, has_rag=bool(trace),
+                    has_plan="create_analysis_plan_draft" in calls,
+                ),
+            )
+            persist_project_state(session, project_id, reason="session_stream")
         # The SSE sentinel is deliberately the last record, after persistence.
         yield "data: [DONE]\n\n"
 
@@ -795,6 +1042,8 @@ def create_project(payload: ProjectInput) -> dict[str, object]:
     project = ProjectRecord(id=_id(), name=payload.name.strip())
     with SessionLocal.begin() as session:
         session.add(project)
+        session.flush([project])
+        persist_project_state(session, project.id, reason="project_created")
     return {"id": project.id, "name": project.name, "created_at": project.created_at.isoformat()}
 
 
@@ -844,7 +1093,8 @@ def run_project_agent_regression(project_id: str) -> dict[str, object]:
             report_json=json.dumps(report.model_dump(mode="json"), ensure_ascii=False),
         ))
         record_artifact_version(session, project_id=project_id, artifact_type="agent_evaluation", artifact_id=report.evaluation_id,
-                                payload=report.model_dump(mode="json"), metadata={"suite_version": report.suite_version})
+                                payload=report.model_dump(mode="json"), metadata={"suite_version": report.suite_version}, reason="agent_evaluated")
+        persist_project_state(session, project_id, reason="agent_evaluated")
         return {"report": report.model_dump(mode="json")}
 
 
@@ -896,6 +1146,9 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
         session.flush([resource])
         _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=parsed_chunks)
         _index_resource_chunks(session, resource.id)
+        session.flush()
+        _record_resource_artifact(session, resource)
+        persist_project_state(session, project_id, reason="knowledge_resource_uploaded")
     result = _resource_dict(resource)
     result["chunk_count"] = len(parsed_chunks)
     return result
@@ -968,6 +1221,10 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
         with SessionLocal.begin() as session:
             profile = method_profile(resource_id, [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource_id)])
             session.add(MethodProfileRecord(resource_id=resource_id, status="completed", profile_json=json.dumps(profile, ensure_ascii=False)))
+            resource = _resource_or_404(session, resource_id)
+            _record_resource_artifact(session, resource)
+            _record_method_profile_artifact(session, resource, profile, reason="method_profile_generated")
+            persist_project_state(session, project_id, reason="knowledge_ingestion_completed")
         update_stage("parent_store", "completed", 100, "L1/L2/L3 块与章节血缘已入库")
 
         update_stage("hybrid_index", "running", 3, "正在准备 BGE-M3 向量化与 BM25 索引")
@@ -1068,7 +1325,14 @@ def delete_resource(project_id: str, resource_id: str) -> Response:
         chunks = _chunks_for_resource(session, resource_id)
         delete_resource_chunks([chunk.id for chunk in chunks if chunk.chunk_level == 3])
         storage_path = Path(resource.storage_path) if resource.storage_path else None
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="knowledge_resource", artifact_id=resource.id,
+            payload={"resource_id": resource.id, "name": resource.name, "content_sha256": resource.content_sha256, "deleted": True},
+            metadata={"resource_type": resource.resource_type}, reason="knowledge_resource_deleted",
+        )
         session.delete(resource)
+        session.flush()
+        persist_project_state(session, project_id, reason="knowledge_resource_deleted")
     if storage_path is not None:
         try:
             root = storage_root.resolve()
@@ -1163,7 +1427,7 @@ def research_assistant(project_id: str, payload: AssistantMessageInput) -> dict[
 @app.post("/api/resources/{resource_id}/method-profile")
 def build_method_profile(resource_id: str) -> dict[str, object]:
     with SessionLocal.begin() as session:
-        _resource_or_404(session, resource_id)
+        resource = _resource_or_404(session, resource_id)
         chunks = _chunks_for_resource(session, resource_id)
         value = method_profile(resource_id, [{**_chunk_dict(chunk), "text": chunk.text, "section": chunk.section} for chunk in chunks])
         row = session.get(MethodProfileRecord, resource_id)
@@ -1172,6 +1436,8 @@ def build_method_profile(resource_id: str) -> dict[str, object]:
         else:
             row.status = "completed"
             row.profile_json = json.dumps(value, ensure_ascii=False)
+        _record_method_profile_artifact(session, resource, value, reason="method_profile_refreshed")
+        persist_project_state(session, resource.project_id, reason="method_profile_refreshed")
     return {
         **value,
         "method_profile": method_profile_from_legacy(value, resource_id=resource_id).model_dump(mode="json"),
@@ -1207,6 +1473,9 @@ def inspect_csv_dataset(project_id: str, payload: CsvDatasetInput) -> dict[str, 
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
         session.add(dataset)
+        session.flush([dataset])
+        _record_dataset_artifacts(session, dataset, profile, reason="dataset_inspected")
+        persist_project_state(session, project_id, reason="dataset_inspected")
     return {
         "id": dataset.id,
         "name": dataset.name,
@@ -1240,7 +1509,8 @@ def create_plan(project_id: str, payload: PlanInput) -> dict[str, object]:
         session.add(plan)
         session.flush([plan])
         record_artifact_version(session, project_id=project_id, artifact_type="analysis_plan", artifact_id=plan.id,
-                                payload=_plan_dict(plan), metadata={"source": "plan_form"})
+                                payload=_plan_dict(plan), metadata={"source": "plan_form"}, reason="plan_created")
+        persist_project_state(session, project_id, reason="plan_created")
     return _plan_dict(plan)
 
 
@@ -1274,13 +1544,21 @@ def update_plan(plan_id: str, payload: PlanUpdateInput) -> dict[str, object]:
         plan.approved_hash = None
         plan.confirmed_at = None
         record_artifact_version(session, project_id=plan.project_id, artifact_type="analysis_plan", artifact_id=plan.id,
-                                payload=_plan_dict(plan), metadata={"source": "plan_form_edit"})
+                                payload=_plan_dict(plan), metadata={"source": "plan_form_edit"}, reason="plan_updated")
+        persist_project_state(session, plan.project_id, reason="plan_updated")
         return _plan_dict(plan)
 
 
 def _queue_run(session, plan: PlanRecord, job_type: str) -> RunRecord:
     run = RunRecord(id=_id(), plan_id=plan.id, job_type=job_type, status="queued", message="等待 Redis Worker 执行")
     session.add(run)
+    session.flush([run])
+    record_artifact_version(
+        session, project_id=plan.project_id, artifact_type="analysis_run", artifact_id=run.id,
+        payload={"run_id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status},
+        metadata={"queued": True}, reason="analysis_run_queued",
+    )
+    persist_project_state(session, plan.project_id, reason="analysis_run_queued")
     return run
 
 
@@ -1335,7 +1613,8 @@ def confirm_plan(plan_id: str, payload: ConfirmInput = ConfirmInput()) -> dict[s
         plan.plan_hash = approval.plan_hash
         plan.approved_hash = approval.plan_hash
         record_artifact_version(session, project_id=plan.project_id, artifact_type="analysis_plan", artifact_id=plan.id,
-                                payload=_plan_dict(plan), metadata={"source": "human_confirmation", "confirmed_by": payload.confirmed_by})
+                                payload=_plan_dict(plan), metadata={"source": "human_confirmation", "confirmed_by": payload.confirmed_by}, reason="plan_confirmed")
+        persist_project_state(session, plan.project_id, reason="plan_confirmed")
         return _plan_dict(plan)
 
 
@@ -1356,7 +1635,8 @@ def validate_analysis_plan(plan_id: str) -> dict[str, object]:
         plan.approved_hash = None
         plan.status = "validated" if validation.valid else "draft"
         record_artifact_version(session, project_id=plan.project_id, artifact_type="analysis_plan", artifact_id=plan.id,
-                                payload=_plan_dict(plan), metadata={"source": "deterministic_validation", "valid": validation.valid})
+                                payload=_plan_dict(plan), metadata={"source": "deterministic_validation", "valid": validation.valid}, reason="plan_validated")
+        persist_project_state(session, plan.project_id, reason="plan_validated")
         return _plan_dict(plan)
 
 
@@ -1443,7 +1723,8 @@ def create_result_interpretation(project_id: str, run_id: str) -> dict[str, obje
             row.interpretation_json = json.dumps(interpretation.model_dump(mode="json"), ensure_ascii=False)
             row.quality_json = json.dumps(interpretation_quality.model_dump(mode="json"), ensure_ascii=False)
         record_artifact_version(session, project_id=project_id, artifact_type="result_interpretation", artifact_id=run_id,
-                                payload=interpretation.model_dump(mode="json"), metadata={"quality_passed": interpretation_quality.passed})
+                                payload=interpretation.model_dump(mode="json"), metadata={"quality_passed": interpretation_quality.passed}, reason="result_interpreted")
+        persist_project_state(session, project_id, reason="result_interpreted")
         return {
             "interpretation": interpretation.model_dump(mode="json"),
             "quality": interpretation_quality.model_dump(mode="json"),
@@ -1518,9 +1799,10 @@ def create_scientific_draft(project_id: str, payload: ScientificWritingInput) ->
             quality_json=json.dumps(draft_quality.model_dump(mode="json"), ensure_ascii=False),
         ))
         record_artifact_version(session, project_id=project_id, artifact_type="evidence_map", artifact_id=evidence_map.map_id,
-                                payload=evidence_map.model_dump(mode="json"), metadata={"run_id": payload.run_id, "quality_passed": evidence_quality.passed})
+                                payload=evidence_map.model_dump(mode="json"), metadata={"run_id": payload.run_id, "quality_passed": evidence_quality.passed}, reason="evidence_map_created")
         record_artifact_version(session, project_id=project_id, artifact_type="scientific_draft", artifact_id=draft.draft_id,
-                                payload=draft.model_dump(mode="json"), metadata={"run_id": payload.run_id, "evidence_map_id": evidence_map.map_id, "quality_passed": draft_quality.passed})
+                                payload=draft.model_dump(mode="json"), metadata={"run_id": payload.run_id, "evidence_map_id": evidence_map.map_id, "quality_passed": draft_quality.passed}, reason="scientific_draft_created")
+        persist_project_state(session, project_id, reason="scientific_draft_created")
         return {
             "draft": draft.model_dump(mode="json"),
             "evidence_map": evidence_map.model_dump(mode="json"),

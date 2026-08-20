@@ -13,10 +13,12 @@ import yaml
 from sqlalchemy import select
 
 from app.contracts.adapters import dataset_profile_from_legacy
-from app.database import DatasetRecord, PlanRecord, RunRecord, SessionLocal, utc_now
+from app.database import DatasetRecord, PlanRecord, RunRecord, SessionLocal, init_database, utc_now
 from app.plan_validation import plan_contract_from_record, plan_hash, validate_plan
 from app.queueing import QUEUE_KEY, client
 from app.skill_adapter import artifacts, execute, inspect, recommend
+from app.artifact_versions import record_artifact_version
+from app.state_service import persist_project_state
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
@@ -149,6 +151,18 @@ def _mark(run_id: str, *, status: str, message: str, output_path: Path | None = 
             run.results_json = json.dumps(results, ensure_ascii=False)
         if finished:
             run.finished_at = utc_now()
+        plan = session.get(PlanRecord, run.plan_id)
+        if plan is not None:
+            record_artifact_version(
+                session, project_id=plan.project_id, artifact_type="analysis_run", artifact_id=run.id,
+                payload={
+                    "run_id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status,
+                    "has_output_path": bool(run.output_path), "artifact_count": len(json.loads(run.artifacts_json or "[]")),
+                    "has_imported_result_bundle": bool(results),
+                },
+                metadata={"finished": finished}, reason=f"analysis_run_{status}",
+            )
+            persist_project_state(session, plan.project_id, reason=f"analysis_run_{status}")
 
 
 def process_run(run_id: str) -> None:
@@ -187,11 +201,29 @@ def process_run(run_id: str) -> None:
                 run.status = "failed"
                 run.message = "执行被安全门拒绝：方案未确认、未通过校验或审批哈希已失效"
                 run.finished_at = utc_now()
+                # Even a refused execution is a material research decision.
+                # Index only the safe status/plan reference, never validation
+                # inputs, source rows or skill configuration.
+                record_artifact_version(
+                    session, project_id=plan.project_id, artifact_type="analysis_run", artifact_id=run.id,
+                    payload={
+                        "run_id": run.id, "plan_id": run.plan_id, "job_type": run.job_type,
+                        "status": run.status, "security_gate": "rejected",
+                    },
+                    metadata={"finished": True}, reason="analysis_run_security_rejected",
+                )
+                persist_project_state(session, plan.project_id, reason="analysis_run_security_rejected")
                 return
         run.status, run.message, run.started_at = "running", "医学统计 skill 正在执行", utc_now()
         run_type, project_id, question, dataset_id = run.job_type, plan.project_id, plan.research_question, plan.dataset_id
         config = json.loads(plan.config_json)
         dataset = session.get(DatasetRecord, dataset_id) if dataset_id else None
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="analysis_run", artifact_id=run.id,
+            payload={"run_id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status},
+            metadata={"worker": "redis"}, reason="analysis_run_started",
+        )
+        persist_project_state(session, project_id, reason="analysis_run_started")
 
     output_dir = storage_root / "projects" / project_id / "runs" / run_id
     try:
@@ -215,6 +247,13 @@ def process_run(run_id: str) -> None:
                 stored = json.loads(plan.config_json)
                 stored.update({"skill_plan_path": recommendation["plan_path"], "skill_config": skill_config, "inspect_profile_path": inventory["profile"]})
                 plan.config_json = json.dumps(stored, ensure_ascii=False)
+                record_artifact_version(
+                    session, project_id=plan.project_id, artifact_type="analysis_plan", artifact_id=plan.id,
+                    payload={"plan_id": plan.id, "status": plan.status, "dataset_id": plan.dataset_id,
+                             "research_question": plan.research_question, "config": stored},
+                    metadata={"source": "worker_recommend"}, reason="plan_recommendation_imported",
+                )
+                persist_project_state(session, plan.project_id, reason="plan_recommendation_imported")
             _mark(run_id, status="completed", message="已完成只读数据盘点与统计建议，等待研究者编辑并确认方案", output_path=output_dir, finished=True)
             return
         if run_type == "execute":
@@ -235,6 +274,10 @@ def process_run(run_id: str) -> None:
 
 
 def main() -> None:
+    # API and Worker can start in either order under Compose.  Applying the
+    # same forward-only Alembic gate here prevents a queued task from writing
+    # an older schema before API startup reaches its own migration boundary.
+    init_database()
     queue = client()
     while True:
         item = queue.blpop(QUEUE_KEY, timeout=5)

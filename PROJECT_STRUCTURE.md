@@ -1,13 +1,13 @@
 # MedStatForge 项目结构与技术栈
 
-> 更新：2026-08-19。本文只描述仓库中实际存在且已接入运行时的模块；未来拆分设想不再伪装成当前目录。
+> 更新：2026-08-20。本文只描述仓库中实际存在且已接入运行时的模块；未来拆分设想不再伪装成当前目录。
 
 ## 运行架构
 
 ```text
 Vue 3 Workbench (Nginx)
   -> FastAPI API
-     -> PostgreSQL: 业务元数据、会话、工作流、制品版本
+     -> PostgreSQL: 业务元数据、ProjectState / SessionState、工作流、制品版本、SSE 事件、模型审计
      -> Milvus: Dense + BM25 hybrid retrieval
      -> Redis: 统计任务队列
      -> BGE-M3 embedding service
@@ -33,12 +33,17 @@ MedStatForge/
 │  │  ├─ database.py                  # SQLAlchemy 表定义
 │  │  ├─ db_migrations.py             # 迁移启动器
 │  │  ├─ contracts/                   # Pydantic 研究/统计 Contract
+│  │  ├─ state_service.py             # 统一 ProjectState / SessionState 与不可变快照
+│  │  ├─ trace_events.py              # sse-event/v1 信封、事件脱敏与 timeline
+│  │  ├─ prompts.py                   # 代码审阅下的 prompt key/version/hash
+│  │  ├─ prompt_registry.py           # prompt_definitions 启动登记与审计
+│  │  ├─ model_router.py              # 角色模型路由、fallback 与无敏感遥测
 │  │  ├─ specialist_agents/           # 方法、数据、规划、解释、写作 Specialist
 │  │  ├─ research_workflow.py         # Parent Graph + Postgres HITL checkpoint
 │  │  ├─ rag_*.py                     # RAG 图、检索、类型、embedding
 │  │  ├─ document_parser.py           # PDF/DOCX/XLSX/HTML 清洗与三级分块
 │  │  ├─ milvus_store.py              # Dense + Sparse Hybrid/RRF
-│  │  ├─ artifact_versions.py         # 制品不可变版本索引
+│  │  ├─ artifact_versions.py         # 制品不可变版本索引及原始内容拒绝策略
 │  │  └─ worker.py                    # Redis 消费与结果导入
 │  ├─ migrations/versions/            # 不可变 Alembic 迁移
 │  └─ tests/                          # API、RAG、Agent、Contract、持久恢复回归
@@ -55,10 +60,13 @@ MedStatForge/
 
 ## 关键边界
 
+- `ProjectState` 和 `SessionState` 只保存项目制品引用、摘要、当前结构化意图、选择与 HITL；正文块、原始数据和模型输入输出不进入状态对象或版本索引。
+- SSE 使用兼容的 `sse-event/v1` 信封；token 为临时传输事件，持久 timeline 只保留脱敏操作事件。
+- Prompt 是 Git 审阅的 code-owned 版本；模型路由可按角色的 `.env` JSON/覆盖变量配置，遥测从不保存密钥、输入或输出正文。
 - Agent 只能使用受限读取/草案 Tool；`confirm` 与 `execute` 不属于 LLM Tool。
 - 统计执行固定为 `inspect -> recommend -> validate -> human confirm -> Redis Worker -> skill`。
 - HITL checkpoint 只保存资源标识、Contract 与决策；恢复时重新按 `project_id` 读取运行时上下文。
 - 数据库结构仅由 Alembic 升级；LangGraph checkpointer 表由 `PostgresSaver` 管理。
-- `artifact_versions` 仅保存 canonical JSON 的哈希、版本关系与安全元数据，不保存患者级行。
+- `artifact_versions` 仅保存 canonical JSON 的哈希、版本关系与安全元数据，不保存患者级行、文献块或 extracted text。
 
-详细模块索引见 [docs/CURRENT_PROJECT_DIRECTORY.md](docs/CURRENT_PROJECT_DIRECTORY.md)，阶段完成度见 [docs/ARCHITECTURE_GAP_ANALYSIS.md](docs/ARCHITECTURE_GAP_ANALYSIS.md)。
+详细模块索引见 [docs/CURRENT_PROJECT_DIRECTORY.md](docs/CURRENT_PROJECT_DIRECTORY.md)，状态治理细节见 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [docs/ARCHITECTURE_GAP_ANALYSIS.md](docs/ARCHITECTURE_GAP_ANALYSIS.md)。

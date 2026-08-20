@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { api, request } from '@/utils/api'
-import type { AgentEvent, ResearchMessage, ResearchSession } from '@/types/workspace'
+import type { AgentEvent, ResearchMessage, ResearchSession, SessionState } from '@/types/workspace'
 
 function sseFrames(buffer: string) {
   const frames = buffer.split('\n\n')
@@ -13,6 +13,7 @@ export const useChatStore = defineStore('researchChat', {
     messages: [] as ResearchMessage[], events: [] as AgentEvent[], streaming: false,
     pendingHitl: null as Record<string, any> | null, ragTrace: null as Record<string, any> | null,
     pendingSources: [] as any[],
+    sessionState: null as SessionState | null,
   }),
   actions: {
     async loadSessions(projectId: string) {
@@ -21,12 +22,15 @@ export const useChatStore = defineStore('researchChat', {
       else this.startNew()
     },
     async openSession(projectId: string, item: ResearchSession) {
-      const detail = await request<ResearchSession & { messages: ResearchMessage[] }>(`/api/projects/${projectId}/sessions/${item.id}`)
+      const [detail, state] = await Promise.all([
+        request<ResearchSession & { messages: ResearchMessage[] }>(`/api/projects/${projectId}/sessions/${item.id}`),
+        request<{ state: SessionState }>(`/api/projects/${projectId}/sessions/${item.id}/state`),
+      ])
       this.activeSession = detail; this.messages = detail.messages || []
       this.pendingHitl = detail.pending_hitl && Object.keys(detail.pending_hitl).length ? detail.pending_hitl : null
-      this.events = []; this.ragTrace = null
+      this.sessionState = state.state; this.events = []; this.ragTrace = null
     },
-    startNew() { this.activeSession = null; this.messages = []; this.events = []; this.pendingHitl = null; this.ragTrace = null; this.pendingSources = [] },
+    startNew() { this.activeSession = null; this.messages = []; this.events = []; this.pendingHitl = null; this.ragTrace = null; this.pendingSources = []; this.sessionState = null },
     async ensureSession(projectId: string, opening: string) {
       if (this.activeSession) return this.activeSession
       const created = await request<ResearchSession>(`/api/projects/${projectId}/sessions`, { method: 'POST', body: JSON.stringify({ title: opening.slice(0, 38) }) })
@@ -54,13 +58,14 @@ export const useChatStore = defineStore('researchChat', {
             if (!raw || raw === '[DONE]') continue
             const event = JSON.parse(raw) as AgentEvent; this.events.push(event)
             const active = this.messages.at(-1)
-            if (event.type === 'rag_step' && event.step && active?.id === 'streaming') {
+            const eventType = event.event_type || event.type
+            if ((eventType === 'rag.progress' || event.type === 'rag_step') && event.step && active?.id === 'streaming') {
               active.ragSteps = [...(active.ragSteps || []), event.step]
             }
-            if (event.type === 'token' && event.content) {
+            if ((eventType === 'response.delta' || event.type === 'token') && event.content) {
               streamed += event.content; this.paintStream(streamed)
             }
-            if (event.type === 'content' && event.content) { streamed += event.content; this.paintStream(streamed) }
+            else if (event.type === 'content' && event.content) { streamed += event.content; this.paintStream(streamed) }
             if (event.type === 'trace' && event.rag_trace) this.ragTrace = event.rag_trace
             if (event.type === 'sources' && event.sources) this.pendingSources = event.sources
             if (event.type === 'hitl_request' && event.hitl) this.pendingHitl = event.hitl

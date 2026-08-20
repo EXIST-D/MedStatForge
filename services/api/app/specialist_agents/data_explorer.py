@@ -7,6 +7,7 @@ from typing import Any
 
 from app.contracts import DatasetProfile
 from app.contracts.adapters import dataset_profile_from_legacy
+from app.prompts import prompt
 
 from .base import SpecialistContext, SpecialistDefinition, SpecialistRun, finish_result, invoke_structured_model, new_task
 
@@ -15,12 +16,12 @@ DEFINITION = SpecialistDefinition(
     agent_type="data_explorer_agent",
     display_name="Data Explorer Agent",
     purpose="解释项目内数据集的聚合盘点、变量候选角色和数据质量问题。",
-    system_prompt="""你是 MedStatForge Data Explorer Agent。只读取聚合数据盘点。
-不得读取或输出患者级行，不能删除、修改、重编码、插补或执行模型。
-变量角色只能作为候选建议，未知信息必须写入 decisions_required。""",
+    system_prompt=prompt("data_explorer_agent").body,
     allowed_tools=("read_dataset_schema", "calculate_missing_rate", "metadata.read"),
     output_schema="DatasetProfile",
     model_env="FAST_MODEL",
+    model_role="data_explorer",
+    prompt_key="data_explorer_agent",
 )
 
 
