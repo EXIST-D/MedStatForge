@@ -74,6 +74,8 @@ class SpecialistContext:
     dataset_id: str | None = None
     resource_id: str | None = None
     method_profiles: list[dict[str, Any]] = field(default_factory=list)
+    method_synthesis: dict[str, Any] | None = None
+    reproduction_plan: dict[str, Any] | None = None
     # Phase 5 inputs are already validated application contracts.  They never
     # contain raw dataset rows and are not controlled by model tool arguments.
     run_id: str | None = None

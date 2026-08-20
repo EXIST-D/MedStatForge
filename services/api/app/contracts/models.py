@@ -56,6 +56,8 @@ class ProjectState(ContractModel):
     document_ids: list[str] = Field(default_factory=list)
     dataset_ids: list[str] = Field(default_factory=list)
     method_profile_ids: list[str] = Field(default_factory=list)
+    method_synthesis_ids: list[str] = Field(default_factory=list)
+    reproduction_plan_ids: list[str] = Field(default_factory=list)
     dataset_profile_ids: list[str] = Field(default_factory=list)
     analysis_plan_ids: list[str] = Field(default_factory=list)
     analysis_run_ids: list[str] = Field(default_factory=list)
@@ -252,6 +254,13 @@ class MethodProfile(ContractModel):
 
 
 class MethodSynthesis(ContractModel):
+    """Auditable reduce output across one or more private MethodProfiles."""
+
+    synthesis_id: str = ""
+    project_id: str = ""
+    resource_ids: list[str] = Field(default_factory=list)
+    research_question: str = ""
+    schema_version: Literal["method-synthesis/v1"] = "method-synthesis/v1"
     profile_ids: list[str] = Field(default_factory=list)
     common_methods: list[str] = Field(default_factory=list)
     differing_methods: list[str] = Field(default_factory=list)
@@ -262,6 +271,43 @@ class MethodSynthesis(ContractModel):
     recommended_reproduction_candidates: list[str] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
     unresolved_questions: list[str] = Field(default_factory=list)
+
+
+class ReproductionMapping(ContractModel):
+    """One conservative paper-method to current-dataset compatibility decision."""
+
+    source_method: str
+    source_paper_ids: list[str] = Field(default_factory=list)
+    source_evidence_refs: list[str] = Field(default_factory=list)
+    target_variables: list[str] = Field(default_factory=list)
+    variable_bindings: dict[str, str] = Field(default_factory=dict)
+    missing_target_variables: list[str] = Field(default_factory=list)
+    target_runtime_module: str | None = None
+    reproducible: bool = False
+    adaptation_required: bool = False
+    adaptation_reason: str | None = None
+    assumptions: list[str] = Field(default_factory=list)
+
+
+class ReproductionPlan(ContractModel):
+    """Read-only mapping artifact; it is not an executable AnalysisPlan."""
+
+    reproduction_plan_id: str = ""
+    project_id: str
+    method_synthesis_id: str
+    dataset_id: str
+    dataset_sha256: str = ""
+    research_question: str
+    schema_version: Literal["reproduction-plan/v1"] = "reproduction-plan/v1"
+    method_profiles: list[str] = Field(default_factory=list)
+    mappings: list[ReproductionMapping] = Field(default_factory=list)
+    directly_reproducible: list[str] = Field(default_factory=list)
+    adapted_methods: list[str] = Field(default_factory=list)
+    non_reproducible_methods: list[str] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    decisions_required: list[str] = Field(default_factory=list)
+    status: Literal["draft", "needs_human_review"] = "needs_human_review"
 
 
 class VariableProfile(ContractModel):

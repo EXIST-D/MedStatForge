@@ -190,6 +190,39 @@ class EvaluationRunRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class MethodSynthesisRecord(Base):
+    """Immutable-input, project-scoped reduce artifact for multiple papers."""
+    __tablename__ = "method_syntheses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    research_question: Mapped[str] = mapped_column(Text, nullable=False)
+    resource_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    profile_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    synthesis_json: Mapped[str] = mapped_column(Text, nullable=False)
+    input_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="completed")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ReproductionPlanRecord(Base):
+    """Conservative method-to-dataset mapping; separate from executable plans."""
+    __tablename__ = "reproduction_plans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    method_synthesis_id: Mapped[str] = mapped_column(ForeignKey("method_syntheses.id", ondelete="CASCADE"), index=True)
+    dataset_id: Mapped[str] = mapped_column(ForeignKey("datasets.id", ondelete="CASCADE"), index=True)
+    research_question: Mapped[str] = mapped_column(Text, nullable=False)
+    profile_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    plan_json: Mapped[str] = mapped_column(Text, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="needs_human_review")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
 class ArtifactVersionRecord(Base):
     """Append-only index for durable research artifacts and their revisions."""
     __tablename__ = "artifact_versions"

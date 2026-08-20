@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from app.contracts import AnalysisPlanDraft, AnalysisStep, DatasetProfile, MethodProfile
+from app.contracts import AnalysisPlanDraft, AnalysisStep, DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan
 from app.prompts import prompt
 
 from .base import SpecialistContext, SpecialistDefinition, SpecialistRun, finish_result, invoke_structured_model, new_task
@@ -16,7 +16,7 @@ DEFINITION = SpecialistDefinition(
     display_name="Statistical Planning Agent",
     purpose="根据研究问题、DatasetProfile 和 MethodProfile 创建可编辑统计方案草稿。",
     system_prompt=prompt("statistical_planning_agent").body,
-    allowed_tools=("read_dataset_profile", "read_method_profile", "read_method_registry"),
+    allowed_tools=("read_dataset_profile", "read_method_profile", "read_method_synthesis", "read_reproduction_plan", "read_method_registry"),
     output_schema="AnalysisPlanDraft",
     model_env="AGENT_MODEL",
     model_role="statistical_planning",
@@ -38,9 +38,22 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
         candidate = item.get("method_profile") if isinstance(item, dict) else item
         if candidate:
             method_contracts.append(MethodProfile.model_validate(candidate))
+    synthesis = MethodSynthesis.model_validate(context.method_synthesis) if context.method_synthesis else None
+    reproduction = ReproductionPlan.model_validate(context.reproduction_plan) if context.reproduction_plan else None
     steps: list[AnalysisStep] = []
     if method_contracts:
-        for index, method in enumerate(method_contracts[0].statistical_methods, start=1):
+        # A ReproductionPlan is advisory evidence, never execution authority.
+        # Direct mappings may seed a reviewable draft; adapted/blocked methods
+        # remain explicit researcher decisions.
+        direct_methods = set(reproduction.directly_reproducible) if reproduction else set()
+        seen_methods: set[str] = set()
+        for method in (item for profile in method_contracts for item in profile.statistical_methods):
+            if method.method in seen_methods:
+                continue
+            if reproduction and direct_methods and method.method not in direct_methods:
+                continue
+            seen_methods.add(method.method)
+            index = len(steps) + 1
             steps.append(AnalysisStep(step_id=f"step-{index}", method=method.method, purpose=method.purpose, assumptions=method.assumptions, diagnostics=method.diagnostics, literature_basis=method.evidence_refs))
     if not steps:
         # The deterministic starter is descriptive only. It makes the draft
@@ -60,9 +73,12 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
         groups=dataset.candidate_groups if dataset else [],
         covariates=dataset.candidate_covariates if dataset else [],
         analysis_steps=steps,
-        data_feasibility=["仅基于聚合盘点，变量语义和可用性仍需研究者确认"],
-        decisions_required=(dataset.decisions_required if dataset else ["请先上传并盘点数据集"]),
-        warnings=["这是可编辑草稿，必须经过确定性校验和人工确认后才能执行"],
+        data_feasibility=[
+            "仅基于聚合盘点，变量语义和可用性仍需研究者确认",
+            *([f"已参考 MethodSynthesis：{synthesis.synthesis_id}"] if synthesis else []),
+        ],
+        decisions_required=(dataset.decisions_required if dataset else ["请先上传并盘点数据集"]) + (reproduction.decisions_required if reproduction else []),
+        warnings=["这是可编辑草稿，必须经过确定性校验和人工确认后才能执行", *(reproduction.warnings if reproduction else [])],
         dataset_id=dataset.dataset_id if dataset else context.dataset_id,
         dataset_sha256=dataset.sha256 if dataset else None,
     )
@@ -70,7 +86,10 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
         DEFINITION,
         AnalysisPlanDraft,
         question=context.question,
-        payload={"dataset_profile": dataset.model_dump(mode="json") if dataset else None, "method_profiles": [item.model_dump(mode="json") for item in method_contracts], "draft": deterministic.model_dump(mode="json")},
+        payload={"dataset_profile": dataset.model_dump(mode="json") if dataset else None, "method_profiles": [item.model_dump(mode="json") for item in method_contracts],
+                 "method_synthesis": synthesis.model_dump(mode="json") if synthesis else None,
+                 "reproduction_plan": reproduction.model_dump(mode="json") if reproduction else None,
+                 "draft": deterministic.model_dump(mode="json")},
         state=state,
     )
     output = enriched or deterministic
@@ -81,6 +100,9 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
         summary="已生成等待研究者审阅的 AnalysisPlanDraft。",
         artifact_refs=[output.plan_id],
         unresolved_questions=output.decisions_required,
-        metadata={"method_profile_count": len(method_contracts), "dataset_id": output.dataset_id, "model": model_meta},
+        metadata={"method_profile_count": len(method_contracts), "dataset_id": output.dataset_id,
+                  "method_synthesis_id": synthesis.synthesis_id if synthesis else None,
+                  "reproduction_plan_id": reproduction.reproduction_plan_id if reproduction else None,
+                  "model": model_meta},
     )
     return SpecialistRun(task=task, state=state, output=output, result=result, metadata=model_meta)

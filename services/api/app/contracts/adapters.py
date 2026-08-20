@@ -43,6 +43,15 @@ def tool_observation(
 
 def method_profile_from_legacy(profile: Mapping[str, Any], *, resource_id: str | None = None) -> MethodProfile:
     """Map the existing conservative keyword profile without inventing fields."""
+    # Newer Methodology Agent outputs are already typed contracts.  Keeping
+    # this compatibility branch lets the current single-row resource index
+    # hold both the historic keyword profile and the audited agent profile.
+    if "statistical_methods" in profile:
+        contract = MethodProfile.model_validate(profile)
+        return contract.model_copy(update={
+            "profile_id": contract.profile_id or str(resource_id or "unknown"),
+            "document_id": str(resource_id or contract.document_id or "unknown"),
+        })
     methods: list[StatisticalMethod] = []
     evidence_refs: list[str] = []
     for index, item in enumerate(profile.get("methods") or []):

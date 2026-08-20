@@ -14,11 +14,13 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Any, Callable, TypedDict
 
-from app.contracts import AnalysisPlanDraft, DatasetProfile, RequestRoute
+from app.contracts import AnalysisPlanDraft, DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan, RequestRoute
+from app.method_reproduction import build_reproduction_plan
 from app.plan_validation import approval_payload, validate_plan
 from app.rag_orchestrator import run_rag
 from app.request_router import route_request
 from app.specialist_agents import SpecialistContext, run_specialist
+from app.specialist_agents.methodology import run_many as run_methodology_many, synthesize as synthesize_methodology_profiles
 
 
 class ResearchWorkflowState(TypedDict, total=False):
@@ -29,6 +31,9 @@ class ResearchWorkflowState(TypedDict, total=False):
     resource_ids: list[str]
     route: dict[str, Any]
     methodology_runs: list[dict[str, Any]]
+    method_synthesis: dict[str, Any]
+    method_synthesis_run: dict[str, Any]
+    reproduction_plan: dict[str, Any]
     dataset_run: dict[str, Any]
     rag: dict[str, Any]
     analysis_plan: dict[str, Any]
@@ -134,17 +139,25 @@ def build_research_workflow_graph(
         result = run_rag(state["project_id"], state["question"], runtime_context.chunks, on_step=on_step)
         return {"rag": result, "status": "completed", "response": "已完成私有知识库证据检索。"}
 
-    def methods(state: ResearchWorkflowState) -> dict[str, Any]:
+    def methods(state: ResearchWorkflowState, *, reduce_profiles: bool = True) -> dict[str, Any]:
         resource_ids = state.get("resource_ids") or [None]
         emit("正在提取文献方法", f"{len(resource_ids)} 个资源")
-        def invoke(resource_id: str | None):
-            return run_specialist("methodology_agent", SpecialistContext(
-                project_id=state["project_id"], question=state["question"], chunks=runtime_context.chunks,
-                project_context=runtime_context.project_context, resource_id=resource_id,
-            ), on_step=on_step)
-        with ThreadPoolExecutor(max_workers=min(4, len(resource_ids))) as pool:
-            runs = list(pool.map(invoke, resource_ids))
-        return {"methodology_runs": [run.as_observation() for run in runs], "status": "completed", "response": "已完成 MethodProfile 提取。"}
+        context = SpecialistContext(
+            project_id=state["project_id"], question=state["question"], chunks=runtime_context.chunks,
+            project_context=runtime_context.project_context,
+        )
+        runs = run_methodology_many(context, resource_ids=[item for item in resource_ids if item], on_step=on_step)
+        result: dict[str, Any] = {"methodology_runs": [run.as_observation() for run in runs], "status": "completed", "response": "已完成 MethodProfile 提取。"}
+        profiles = [run.output for run in runs if run.output]
+        # A method-only request may still cover several papers.  The reducer
+        # remains deterministic and contract-only, with no data mapping here.
+        if reduce_profiles and len(resource_ids) >= 2 and profiles:
+            synthesis_run = synthesize_methodology_profiles(context, resource_ids=[item for item in resource_ids if item], profiles=profiles, on_step=on_step)
+            if synthesis_run.output:
+                result["method_synthesis"] = synthesis_run.output.model_dump(mode="json")
+                result["method_synthesis_run"] = synthesis_run.as_observation()
+                result["response"] = "已完成 MethodProfile 提取与多篇论文方法综合。"
+        return result
 
     def data(state: ResearchWorkflowState) -> dict[str, Any]:
         emit("正在执行只读数据盘点")
@@ -157,19 +170,47 @@ def build_research_workflow_graph(
     def research_context(state: ResearchWorkflowState) -> dict[str, Any]:
         emit("正在并行汇总文献方法与数据可行性")
         with ThreadPoolExecutor(max_workers=2) as pool:
-            method_future = pool.submit(methods, state)
+            method_future = pool.submit(methods, state, reduce_profiles=False)
             data_future = pool.submit(data, state)
             method_result, data_result = method_future.result(), data_future.result()
-        return {**method_result, **data_result}
+        result: dict[str, Any] = {**method_result, **data_result}
+        profiles = [MethodProfile.model_validate(item["contract"]) for item in method_result.get("methodology_runs", []) if item.get("contract")]
+        resource_ids = [item for item in state.get("resource_ids", []) if item]
+        if profiles and resource_ids:
+            # Map (profiles) and data inspection ran in parallel above; reduce
+            # and reproduction mapping are deliberately serialized afterwards.
+            context = SpecialistContext(project_id=state["project_id"], question=state["question"], project_context=runtime_context.project_context)
+            synthesis = MethodSynthesis.model_validate(method_result["method_synthesis"]) if method_result.get("method_synthesis") else None
+            if synthesis is None:
+                synthesis_run = synthesize_methodology_profiles(context, resource_ids=resource_ids, profiles=profiles, on_step=on_step)
+                if synthesis_run.output:
+                    synthesis = synthesis_run.output
+                    result["method_synthesis"] = synthesis.model_dump(mode="json")
+                    result["method_synthesis_run"] = synthesis_run.as_observation()
+            if synthesis is not None:
+                dataset_observation = data_result.get("dataset_run") or {}
+                if dataset_observation.get("contract"):
+                    dataset = DatasetProfile.model_validate(dataset_observation["contract"])
+                    reproduction = build_reproduction_plan(
+                        project_id=state["project_id"], research_question=state["question"], dataset=dataset,
+                        method_synthesis=synthesis, profiles=profiles,
+                    )
+                    result["reproduction_plan"] = reproduction.model_dump(mode="json")
+        return result
 
     def plan(state: ResearchWorkflowState) -> dict[str, Any]:
         emit("正在生成可审阅统计方案")
         context = dict(runtime_context.project_context)
         profiles = [{"method_profile": item["contract"]} for item in state.get("methodology_runs", []) if item.get("contract")]
         context["method_profiles"] = profiles
+        if state.get("method_synthesis"):
+            context["method_synthesis"] = state["method_synthesis"]
+        if state.get("reproduction_plan"):
+            context["reproduction_plan"] = state["reproduction_plan"]
         run = run_specialist("statistical_planning_agent", SpecialistContext(
             project_id=state["project_id"], question=state["question"], project_context=context,
             dataset_id=state.get("dataset_id"), method_profiles=profiles,
+            method_synthesis=state.get("method_synthesis"), reproduction_plan=state.get("reproduction_plan"),
         ), on_step=on_step)
         return {"analysis_plan": run.output.model_dump(mode="json"), "planning_run": run.as_observation()}
 

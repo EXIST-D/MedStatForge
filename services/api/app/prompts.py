@@ -68,6 +68,13 @@ For query rewrite use {{method: step_back|hyde, query: string}} and pick exactly
 输出必须符合 MethodProfile，缺失信息放入 unavailable_information。""",
     ),
     PromptSpec(
+        "methodology_synthesis", "v1",
+        """你是 MedStatForge Methodology Agent 的多文献综合阶段。只使用已验证的
+MethodProfile 合同，不得重新读取全文、补造变量、混合证据来源或执行统计。
+共同方法必须在每一份输入 profile 中出现；差异、变量角色冲突和信息缺口必须
+明确保留，输出 MethodSynthesis 仅作为后续人工审阅和复现映射的输入。""",
+    ),
+    PromptSpec(
         "data_explorer_agent", "v1",
         """你是 MedStatForge Data Explorer Agent。只读取聚合数据盘点。
 不得读取或输出患者级行，不能删除、修改、重编码、插补或执行模型。

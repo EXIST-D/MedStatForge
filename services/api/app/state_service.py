@@ -24,6 +24,7 @@ from app.database import (
     EvidenceMapRecord,
     KnowledgeIngestionJobRecord,
     MethodProfileRecord,
+    MethodSynthesisRecord,
     PlanRecord,
     ProjectRecord,
     ProjectStateSnapshotRecord,
@@ -32,6 +33,7 @@ from app.database import (
     ResearchSessionRecord,
     ResearchWorkflowRecord,
     ResourceRecord,
+    ReproductionPlanRecord,
     RunRecord,
     ScientificDraftRecord,
 )
@@ -100,6 +102,8 @@ def build_project_state(session, project_id: str) -> ProjectState:
     resources = list(session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id).order_by(ResourceRecord.created_at)))
     datasets = list(session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id).order_by(DatasetRecord.created_at)))
     profiles = list(session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(ResourceRecord.project_id == project_id)))
+    syntheses = list(session.scalars(select(MethodSynthesisRecord).where(MethodSynthesisRecord.project_id == project_id).order_by(MethodSynthesisRecord.updated_at)))
+    reproduction_plans = list(session.scalars(select(ReproductionPlanRecord).where(ReproductionPlanRecord.project_id == project_id).order_by(ReproductionPlanRecord.updated_at)))
     plans = list(session.scalars(select(PlanRecord).where(PlanRecord.project_id == project_id).order_by(PlanRecord.created_at)))
     runs = list(session.scalars(select(RunRecord).join(PlanRecord).where(PlanRecord.project_id == project_id).order_by(RunRecord.created_at)))
     evidence_maps = list(session.scalars(select(EvidenceMapRecord).where(EvidenceMapRecord.project_id == project_id).order_by(EvidenceMapRecord.created_at)))
@@ -120,6 +124,18 @@ def build_project_state(session, project_id: str) -> ProjectState:
         _ref(session, project_id=project_id, kind="method_profile", artifact_id=item.resource_id,
              uri=f"/api/resources/{item.resource_id}/method-profile", metadata={"status": item.status})
         for item in profiles
+    )
+    refs.extend(
+        _ref(session, project_id=project_id, kind="method_synthesis", artifact_id=item.id,
+             uri=f"/api/projects/{project_id}/method-syntheses/{item.id}", sha256=item.input_sha256,
+             metadata={"status": item.status, "resource_count": len(_loads(item.resource_ids_json, [])), "profile_count": len(_loads(item.profile_ids_json, []))})
+        for item in syntheses
+    )
+    refs.extend(
+        _ref(session, project_id=project_id, kind="reproduction_plan", artifact_id=item.id,
+             uri=f"/api/projects/{project_id}/reproduction-plans/{item.id}", sha256=item.content_sha256,
+             metadata={"status": item.status, "dataset_id": item.dataset_id, "method_synthesis_id": item.method_synthesis_id})
+        for item in reproduction_plans
     )
     refs.extend(
         _ref(session, project_id=project_id, kind="dataset", artifact_id=item.id,
@@ -181,6 +197,7 @@ def build_project_state(session, project_id: str) -> ProjectState:
     updated_at = _newest(
         project.created_at,
         *(item.created_at for item in resources), *(item.created_at for item in datasets),
+        *(item.updated_at for item in syntheses), *(item.updated_at for item in reproduction_plans),
         *(item.created_at for item in plans), *(item.updated_at for item in workflows),
         *(item.updated_at for item in sessions), *(item.updated_at for item in jobs),
     ) or project.created_at
@@ -188,7 +205,8 @@ def build_project_state(session, project_id: str) -> ProjectState:
         project_id=project_id,
         research_context={"project_name": project.name, "resource_count": len(resources), "dataset_count": len(datasets)},
         document_ids=[item.id for item in resources], dataset_ids=[item.id for item in datasets],
-        method_profile_ids=[item.resource_id for item in profiles], dataset_profile_ids=[item.id for item in datasets],
+        method_profile_ids=[item.resource_id for item in profiles], method_synthesis_ids=[item.id for item in syntheses],
+        reproduction_plan_ids=[item.id for item in reproduction_plans], dataset_profile_ids=[item.id for item in datasets],
         analysis_plan_ids=[item.id for item in plans], analysis_run_ids=[item.id for item in runs],
         evidence_map_ids=[item.id for item in evidence_maps], manuscript_ids=[item.id for item in drafts],
         decisions=decisions, warnings=warnings, active_workflow_ids=active, pending_hitl=pending_hitl,

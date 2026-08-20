@@ -22,10 +22,11 @@ from app.database import (
     KnowledgeIngestionJobRecord, ResearchMessageRecord, ResearchSessionRecord, ResearchWorkflowRecord,
     ResourceRecord, RunRecord, ResultInterpretationRecord, EvidenceMapRecord, ScientificDraftRecord,
     AgentTraceRecord, WorkflowReplayRecord, EvaluationRunRecord, ArtifactVersionRecord,
+    MethodSynthesisRecord, ReproductionPlanRecord,
     ProjectStateSnapshotRecord,
     SessionLocal, init_database, utc_now,
 )
-from app.contracts import AnalysisPlanDraft, ScientificWritingRequirements
+from app.contracts import AnalysisPlanDraft, DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan, ScientificWritingRequirements
 from app.contracts.adapters import dataset_profile_from_legacy, method_profile_from_legacy
 from app.document_parser import document_chunks, section_chunks
 from app.profiles import csv_profile, method_profile
@@ -35,6 +36,8 @@ from app.milvus_store import delete_resource_chunks, index_chunks
 from app.rag_orchestrator import run_rag
 from app.agent_runtime import SPECIALIST_TOOLS, respond as agent_respond, session_title, stream_reply, update_persistent_note
 from app.specialist_agents import SpecialistContext, list_specialists, run_specialist
+from app.specialist_agents.methodology import run_many as run_methodology_many, synthesize as synthesize_methodology_profiles
+from app.method_reproduction import build_reproduction_plan
 from app.plan_validation import approval_payload, plan_contract_from_record, plan_hash, validate_plan
 from app.research_workflow import (
     WorkflowRuntimeContext, initialize_workflow_checkpointing, resume_research_workflow,
@@ -145,6 +148,19 @@ class WorkflowResumeInput(BaseModel):
     comment: str = Field(default="", max_length=2_000)
 
 
+class MethodSynthesisInput(BaseModel):
+    """Private resources to map and reduce; source text never enters this API body."""
+
+    resource_ids: list[str] = Field(min_length=2, max_length=12)
+    research_question: str = Field(min_length=2, max_length=5_000)
+
+
+class ReproductionPlanInput(BaseModel):
+    method_synthesis_id: str = Field(min_length=1, max_length=64)
+    dataset_id: str = Field(min_length=1, max_length=64)
+    research_question: str = Field(min_length=2, max_length=5_000)
+
+
 class ScientificWritingInput(BaseModel):
     """The writer receives a completed run, never arbitrary raw input."""
 
@@ -158,6 +174,109 @@ def _id() -> str:
 
 def _digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def _canonical_digest(payload: dict[str, object]) -> str:
+    return _digest(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def _typed_method_profile(row: MethodProfileRecord, *, resource_id: str) -> MethodProfile:
+    return method_profile_from_legacy(json.loads(row.profile_json or "{}"), resource_id=resource_id)
+
+
+def _persist_typed_method_profile(session, resource: ResourceRecord, profile: MethodProfile, *, reason: str) -> MethodProfile:
+    """Replace the active per-resource profile while append-versioning its contract.
+
+    ``MethodProfileRecord`` deliberately remains one active profile per private
+    resource.  Historical auditability is supplied by the append-only artifact
+    index rather than by storing evidence excerpts repeatedly.
+    """
+    profile = profile.model_copy(update={"profile_id": resource.id, "document_id": resource.id})
+    payload = profile.model_dump(mode="json")
+    row = session.get(MethodProfileRecord, resource.id)
+    if row is None:
+        session.add(MethodProfileRecord(resource_id=resource.id, status="completed", profile_json=json.dumps(payload, ensure_ascii=False)))
+    else:
+        row.status = "completed"
+        row.profile_json = json.dumps(payload, ensure_ascii=False)
+    session.flush()
+    _record_method_profile_artifact(session, resource, payload, reason=reason)
+    return profile
+
+
+def _persist_method_synthesis(session, synthesis: MethodSynthesis, *, status_value: str = "completed", reason: str) -> MethodSynthesisRecord:
+    payload = synthesis.model_dump(mode="json")
+    row = session.get(MethodSynthesisRecord, synthesis.synthesis_id)
+    if row is None:
+        row = MethodSynthesisRecord(
+            id=synthesis.synthesis_id, project_id=synthesis.project_id, research_question=synthesis.research_question,
+            resource_ids_json=json.dumps(synthesis.resource_ids, ensure_ascii=False),
+            profile_ids_json=json.dumps(synthesis.profile_ids, ensure_ascii=False),
+            synthesis_json=json.dumps(payload, ensure_ascii=False),
+            input_sha256=_canonical_digest({"resource_ids": synthesis.resource_ids, "profile_ids": synthesis.profile_ids, "research_question": synthesis.research_question}),
+            status=status_value,
+        )
+        session.add(row)
+    else:
+        if row.project_id != synthesis.project_id:
+            raise ValueError("MethodSynthesis 项目范围不一致")
+        row.research_question = synthesis.research_question
+        row.resource_ids_json = json.dumps(synthesis.resource_ids, ensure_ascii=False)
+        row.profile_ids_json = json.dumps(synthesis.profile_ids, ensure_ascii=False)
+        row.synthesis_json = json.dumps(payload, ensure_ascii=False)
+        row.input_sha256 = _canonical_digest({"resource_ids": synthesis.resource_ids, "profile_ids": synthesis.profile_ids, "research_question": synthesis.research_question})
+        row.status = status_value
+    session.flush()
+    record_artifact_version(
+        session, project_id=synthesis.project_id, artifact_type="method_synthesis", artifact_id=synthesis.synthesis_id,
+        payload=payload, metadata={"resource_ids": synthesis.resource_ids, "profile_ids": synthesis.profile_ids, "status": status_value},
+        reason=reason, schema_version="method-synthesis/v1",
+    )
+    return row
+
+
+def _persist_reproduction_plan(session, plan: ReproductionPlan, *, reason: str) -> ReproductionPlanRecord:
+    payload = plan.model_dump(mode="json")
+    row = session.get(ReproductionPlanRecord, plan.reproduction_plan_id)
+    if row is None:
+        row = ReproductionPlanRecord(
+            id=plan.reproduction_plan_id, project_id=plan.project_id, method_synthesis_id=plan.method_synthesis_id,
+            dataset_id=plan.dataset_id, research_question=plan.research_question,
+            profile_ids_json=json.dumps(plan.method_profiles, ensure_ascii=False), plan_json=json.dumps(payload, ensure_ascii=False),
+            content_sha256=_canonical_digest(payload), status=plan.status,
+        )
+        session.add(row)
+    else:
+        if row.project_id != plan.project_id:
+            raise ValueError("ReproductionPlan 项目范围不一致")
+        row.method_synthesis_id = plan.method_synthesis_id
+        row.dataset_id = plan.dataset_id
+        row.research_question = plan.research_question
+        row.profile_ids_json = json.dumps(plan.method_profiles, ensure_ascii=False)
+        row.plan_json = json.dumps(payload, ensure_ascii=False)
+        row.content_sha256 = _canonical_digest(payload)
+        row.status = plan.status
+    session.flush()
+    record_artifact_version(
+        session, project_id=plan.project_id, artifact_type="reproduction_plan", artifact_id=plan.reproduction_plan_id,
+        payload=payload, metadata={"method_synthesis_id": plan.method_synthesis_id, "dataset_id": plan.dataset_id, "status": plan.status},
+        reason=reason, schema_version="reproduction-plan/v1",
+    )
+    return row
+
+
+def _safe_methodology_observation(run) -> dict[str, object]:
+    """Return operational state without returning/persisting RAG excerpts."""
+    return {
+        "resource_id": getattr(run.output, "document_id", None) if run.output else None,
+        "profile_id": getattr(run.output, "profile_id", None) if run.output else None,
+        "synthesis_id": getattr(run.output, "synthesis_id", None) if run.output else None,
+        "status": "success" if run.result.status == "success" else "partial",
+        "summary": run.result.summary,
+        "unresolved_questions": run.result.unresolved_questions,
+        "task_id": run.task.task_id,
+        "model": run.metadata.get("model"),
+    }
 
 
 def _project_or_404(session, project_id: str) -> ProjectRecord:
@@ -384,6 +503,12 @@ def _agent_project_context(session, project_id: str) -> dict[str, object]:
     datasets = session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id)).all()
     resources = {item.id: item.name for item in session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()}
     profiles = session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()
+    syntheses = session.scalars(
+        select(MethodSynthesisRecord).where(MethodSynthesisRecord.project_id == project_id).order_by(MethodSynthesisRecord.updated_at.desc()).limit(12)
+    ).all()
+    reproduction_plans = session.scalars(
+        select(ReproductionPlanRecord).where(ReproductionPlanRecord.project_id == project_id).order_by(ReproductionPlanRecord.updated_at.desc()).limit(12)
+    ).all()
     runs = session.scalars(
         select(RunRecord).join(PlanRecord, RunRecord.plan_id == PlanRecord.id).where(PlanRecord.project_id == project_id)
         .order_by(RunRecord.created_at.desc()).limit(12)
@@ -406,8 +531,10 @@ def _agent_project_context(session, project_id: str) -> dict[str, object]:
                      for item in datasets],
         "method_profiles": [{"resource_id": item.resource_id, "resource_name": resources.get(item.resource_id, "私有资源"),
                              "profile": json.loads(item.profile_json),
-                             "method_profile": method_profile_from_legacy(json.loads(item.profile_json), resource_id=item.resource_id).model_dump(mode="json")}
+                             "method_profile": _typed_method_profile(item, resource_id=item.resource_id).model_dump(mode="json")}
                             for item in profiles],
+        "method_syntheses": [MethodSynthesis.model_validate(json.loads(item.synthesis_json)).model_dump(mode="json") for item in syntheses],
+        "reproduction_plans": [ReproductionPlan.model_validate(json.loads(item.plan_json)).model_dump(mode="json") for item in reproduction_plans],
         "runs": [_run_dict(item) for item in runs],
         "validated_result_bundles": validated_result_bundles,
         "approved_analysis_plans": approved_plans,
@@ -657,6 +784,159 @@ def list_project_state_snapshots(project_id: str, limit: int = 50) -> dict[str, 
         return {"snapshots": [project_state_snapshot_dict(item) for item in rows]}
 
 
+@app.post("/api/projects/{project_id}/method-syntheses", status_code=status.HTTP_201_CREATED)
+def create_method_synthesis(project_id: str, payload: MethodSynthesisInput) -> dict[str, object]:
+    """Map private documents in parallel, then reduce their typed MethodProfiles.
+
+    The request accepts resource references only.  Retrieval happens in a
+    project-scoped runtime observation and neither chunks nor excerpts are
+    persisted in the synthesis artifact or its version index.
+    """
+    resource_ids = list(payload.resource_ids)
+    if len(set(resource_ids)) != len(resource_ids):
+        raise HTTPException(status_code=422, detail="资源列表不能重复")
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))).all()
+        if len(resources) != len(resource_ids) or any(item.project_id != project_id for item in resources):
+            raise HTTPException(status_code=422, detail="知识资源不属于当前项目")
+        chunks = _project_chunks(session, project_id)
+        project_context = _agent_project_context(session, project_id)
+
+    base_context = SpecialistContext(
+        project_id=project_id, question=payload.research_question.strip(), chunks=chunks, project_context=project_context,
+    )
+    methodology_runs = run_methodology_many(base_context, resource_ids=resource_ids)
+    profiles = [run.output for run in methodology_runs if run.output is not None]
+    if not profiles:
+        raise HTTPException(status_code=422, detail="指定资源未产生可审阅的 MethodProfile")
+    synthesis_run = synthesize_methodology_profiles(base_context, resource_ids=resource_ids, profiles=profiles)
+    synthesis = synthesis_run.output
+    if synthesis is None:  # defensive boundary: the reducer contract is required
+        raise HTTPException(status_code=422, detail="未能生成多篇论文方法综合")
+
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))).all()
+        resource_by_id = {item.id: item for item in resources}
+        if len(resource_by_id) != len(resource_ids) or any(item.project_id != project_id for item in resources):
+            raise HTTPException(status_code=422, detail="知识资源不属于当前项目")
+        persisted_profiles: list[MethodProfile] = []
+        for profile in profiles:
+            resource = resource_by_id.get(profile.document_id)
+            if resource is None:
+                raise HTTPException(status_code=422, detail="MethodProfile 与指定私有资源不一致")
+            persisted_profiles.append(_persist_typed_method_profile(session, resource, profile, reason="method_synthesis_profile"))
+        # Persist profile identifiers after application-owned resource identity
+        # normalization so the reduce artifact remains referentially stable.
+        synthesis = synthesis.model_copy(update={"profile_ids": [item.profile_id for item in persisted_profiles]})
+        _persist_method_synthesis(
+            session, synthesis,
+            status_value="completed" if len(persisted_profiles) == len(resource_ids) else "partial",
+            reason="method_synthesis_created",
+        )
+        persist_project_state(session, project_id, reason="method_synthesis_created")
+    return {
+        "method_synthesis": synthesis.model_dump(mode="json"),
+        "methodology_runs": [_safe_methodology_observation(run) for run in methodology_runs],
+        "synthesis_run": _safe_methodology_observation(synthesis_run),
+    }
+
+
+@app.get("/api/projects/{project_id}/method-syntheses")
+def list_method_syntheses(project_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(MethodSynthesisRecord).where(MethodSynthesisRecord.project_id == project_id).order_by(MethodSynthesisRecord.updated_at.desc())
+        ).all()
+        return {"method_syntheses": [
+            {"method_synthesis": MethodSynthesis.model_validate(json.loads(item.synthesis_json)).model_dump(mode="json"),
+             "status": item.status, "created_at": item.created_at.isoformat(), "updated_at": item.updated_at.isoformat()}
+            for item in rows
+        ]}
+
+
+@app.get("/api/projects/{project_id}/method-syntheses/{synthesis_id}")
+def get_method_synthesis(project_id: str, synthesis_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        row = session.get(MethodSynthesisRecord, synthesis_id)
+        if row is None or row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="多篇论文方法综合不存在")
+        return {
+            "method_synthesis": MethodSynthesis.model_validate(json.loads(row.synthesis_json)).model_dump(mode="json"),
+            "status": row.status, "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat(),
+        }
+
+
+@app.post("/api/projects/{project_id}/reproduction-plans", status_code=status.HTTP_201_CREATED)
+def create_reproduction_plan(project_id: str, payload: ReproductionPlanInput) -> dict[str, object]:
+    """Create a conservative method-to-variable mapping from durable inputs only."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        synthesis_row = session.get(MethodSynthesisRecord, payload.method_synthesis_id)
+        # Scope is checked before dataset lookup to avoid revealing a foreign
+        # synthesis or its project composition.
+        if synthesis_row is None or synthesis_row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="多篇论文方法综合不存在")
+        dataset = session.get(DatasetRecord, payload.dataset_id)
+        if dataset is None or dataset.project_id != project_id:
+            raise HTTPException(status_code=422, detail="数据集不属于当前项目")
+        synthesis = MethodSynthesis.model_validate(json.loads(synthesis_row.synthesis_json))
+        resource_ids = [str(item) for item in json.loads(synthesis_row.resource_ids_json or "[]")]
+        resources = {item.id: item for item in session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))).all()}
+        if len(resources) != len(resource_ids) or any(item.project_id != project_id for item in resources.values()):
+            raise HTTPException(status_code=409, detail="综合结果引用的知识资源已不可用")
+        profiles: list[MethodProfile] = []
+        missing_profiles: list[str] = []
+        for resource_id in resource_ids:
+            row = session.get(MethodProfileRecord, resource_id)
+            if row is None:
+                missing_profiles.append(resource_id)
+            else:
+                profiles.append(_typed_method_profile(row, resource_id=resource_id))
+        if missing_profiles:
+            raise HTTPException(status_code=409, detail={"message": "综合结果缺少 MethodProfile", "resource_ids": missing_profiles})
+        dataset_profile = dataset_profile_from_legacy(
+            json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
+        )
+        plan = build_reproduction_plan(
+            project_id=project_id, research_question=payload.research_question.strip(), dataset=dataset_profile,
+            method_synthesis=synthesis, profiles=profiles,
+        )
+        _persist_reproduction_plan(session, plan, reason="reproduction_plan_created")
+        persist_project_state(session, project_id, reason="reproduction_plan_created")
+        return {"reproduction_plan": plan.model_dump(mode="json")}
+
+
+@app.get("/api/projects/{project_id}/reproduction-plans")
+def list_reproduction_plans(project_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(ReproductionPlanRecord).where(ReproductionPlanRecord.project_id == project_id).order_by(ReproductionPlanRecord.updated_at.desc())
+        ).all()
+        return {"reproduction_plans": [
+            {"reproduction_plan": ReproductionPlan.model_validate(json.loads(item.plan_json)).model_dump(mode="json"),
+             "status": item.status, "created_at": item.created_at.isoformat(), "updated_at": item.updated_at.isoformat()}
+            for item in rows
+        ]}
+
+
+@app.get("/api/projects/{project_id}/reproduction-plans/{reproduction_plan_id}")
+def get_reproduction_plan(project_id: str, reproduction_plan_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        row = session.get(ReproductionPlanRecord, reproduction_plan_id)
+        if row is None or row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="方法复现映射不存在")
+        return {
+            "reproduction_plan": ReproductionPlan.model_validate(json.loads(row.plan_json)).model_dump(mode="json"),
+            "status": row.status, "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat(),
+        }
+
+
 @app.post("/api/projects/{project_id}/workflows/research", status_code=status.HTTP_201_CREATED)
 def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str, object]:
     """Run the Parent Graph and persist only its typed, project-scoped state."""
@@ -697,6 +977,34 @@ def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str
         workflow = session.get(ResearchWorkflowRecord, workflow_id)
         if workflow is None:
             raise HTTPException(status_code=404, detail="研究工作流不存在")
+        # Persist only typed methodology contracts returned by the parent graph.
+        # The graph's RAG evidence/excerpts stay ephemeral and are never copied
+        # to artifact rows or the durable workflow state.
+        resources = {
+            item.id: item for item in session.scalars(
+                select(ResourceRecord).where(ResourceRecord.project_id == project_id)
+            ).all()
+        }
+        for observation in state.get("methodology_runs") or []:
+            contract = observation.get("contract") if isinstance(observation, dict) else None
+            if not contract:
+                continue
+            profile = MethodProfile.model_validate(contract)
+            resource = resources.get(profile.document_id)
+            if resource is not None:
+                _persist_typed_method_profile(session, resource, profile, reason="workflow_method_profile")
+        synthesis_contract = state.get("method_synthesis")
+        if isinstance(synthesis_contract, dict):
+            synthesis = MethodSynthesis.model_validate(synthesis_contract)
+            if synthesis.project_id != project_id:
+                raise HTTPException(status_code=422, detail="工作流方法综合项目范围不一致")
+            _persist_method_synthesis(session, synthesis, reason="workflow_method_synthesis")
+        reproduction_contract = state.get("reproduction_plan")
+        if isinstance(reproduction_contract, dict):
+            reproduction = ReproductionPlan.model_validate(reproduction_contract)
+            if reproduction.project_id != project_id:
+                raise HTTPException(status_code=422, detail="工作流复现映射项目范围不一致")
+            _persist_reproduction_plan(session, reproduction, reason="workflow_reproduction_plan")
         plan_id = None
         if state.get("analysis_plan"):
             contract = AnalysisPlanDraft.model_validate(state["analysis_plan"])
