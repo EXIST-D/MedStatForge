@@ -110,3 +110,28 @@ def test_real_sse_request_obeys_lifecycle_order_and_persists_a_replayable_timeli
     assert client.post(
         f"/api/projects/{foreign_project}/sessions/{session['id']}/evaluations/sse-sequence"
     ).status_code == 404
+
+
+def test_sse_sequence_audit_scopes_the_latest_stream_in_a_multiturn_session() -> None:
+    client = TestClient(app)
+    project_id = _project(client, "Multi-turn SSE study")
+    session = client.post(f"/api/projects/{project_id}/sessions", json={"title": "Two streams"}).json()
+
+    for message in ("请说明下一步需要哪些研究信息", "请再次说明需要补充什么"):
+        with client.stream(
+            "POST",
+            f"/api/projects/{project_id}/sessions/{session['id']}/chat/stream",
+            json={"message": message},
+        ) as response:
+            assert response.status_code == 200
+            assert "data: [DONE]" in "".join(response.iter_text())
+
+    full_timeline = client.get(f"/api/projects/{project_id}/sessions/{session['id']}/events").json()["events"]
+    assert sum(event["event_type"] == "response.completed" for event in full_timeline) == 2
+    completed_tasks = {event["task_id"] for event in full_timeline if event["event_type"] == "response.completed"}
+    assert len(completed_tasks) == 2
+
+    audit = client.post(f"/api/projects/{project_id}/sessions/{session['id']}/evaluations/sse-sequence")
+    assert audit.status_code == 201
+    assert audit.json()["report"]["passed"]
+    assert audit.json()["report"]["event_count"] < len(full_timeline)
