@@ -128,6 +128,7 @@ class ModuleFormInput(BaseModel):
     research: dict[str, object] = Field(default_factory=dict)
     variables: dict[str, object] = Field(default_factory=dict)
     data_handling: dict[str, object] = Field(default_factory=dict)
+    dataset_id: str | None = Field(default=None, max_length=64)
     selected_modules: list[str] = Field(min_length=1, max_length=19)
     module_parameters: dict[str, object] = Field(default_factory=dict)
 
@@ -2164,9 +2165,10 @@ def save_module_plan_form(project_id: str, plan_id: str, payload: ModuleFormInpu
             raise HTTPException(status_code=404, detail="分析方案不存在")
         if plan.status == "confirmed":
             raise HTTPException(status_code=409, detail="已确认方案不可编辑；请创建新方案版本")
-        if not plan.dataset_id:
+        target_dataset_id = payload.dataset_id or plan.dataset_id
+        if not target_dataset_id:
             raise HTTPException(status_code=422, detail="模块化统计方案必须先关联已盘点数据集")
-        dataset = session.get(DatasetRecord, plan.dataset_id)
+        dataset = session.get(DatasetRecord, target_dataset_id)
         if dataset is None or dataset.project_id != project_id:
             raise HTTPException(status_code=422, detail="方案关联的数据集不属于当前项目")
         profile = dataset_profile_from_legacy(
@@ -2210,6 +2212,7 @@ def save_module_plan_form(project_id: str, plan_id: str, payload: ModuleFormInpu
             "review_state": "ready_for_human_confirmation" if not all_issues else "needs_module_review",
         })
         plan.research_question = form["research"]["primary_question"]
+        plan.dataset_id = dataset.id
         plan.config_json = json.dumps(stored, ensure_ascii=False)
         plan.status = "draft"
         plan.validation_json = "{}"

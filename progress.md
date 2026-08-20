@@ -1,5 +1,13 @@
 # 工作进度
 
+## 2026-08-21：Skill 驱动的专业统计方案表单
+
+- 统计方案页由固定的“关联分析 / Logistic 回归”表单升级为 server-owned 的模块目录。`analysis_module_catalog.py` 从医学统计 skill 的 registry 与各 `module.yml` 读取真实模块、版本、产物与 readiness，并强制当前 19 个 ready 模块均有对应专用表单定义。
+- Vue 新增 `ModulePlanEditor` 与通用但类型明确的 `ModuleField`：支持变量绑定、分类参照、阈值、量表/网络社区映射、嵌套 EFA/CFA、SEM 语法、贝叶斯边白名单/黑名单等专业输入；以干净的临床工作台布局组织研究 Contract、模块目录、专用参数和人类审阅提示。
+- 新增项目范围目录 API `GET /api/projects/{project_id}/analysis-modules` 与安全保存 API `PUT /api/projects/{project_id}/plans/{plan_id}/module-form`。服务端以数据集变量摘要约束所有引用，拒绝跨项目资源、未知字段/模块、任意 YAML 或患者级数据；允许研究助手先创建方案草案、研究者随后在页面绑定数据集。
+- 保存会生成真实 typed `AnalysisPlanDraft`、确定性校验结果和私有 Skill YAML；不完整设计只以“待补充”草案保存。确认依旧独立调用 `confirm_plan.py`，执行依旧只能由确认哈希匹配的 Redis Worker 发起。
+- 验收：隔离 API 容器 **86 passed, 5 skipped**；动态表单/API 定向 **19 passed**；Vue **6 passed**，生产构建通过。详细契约见 [docs/DYNAMIC_STATISTICAL_PLAN_FORMS.md](docs/DYNAMIC_STATISTICAL_PLAN_FORMS.md)。
+
 ## 2026-08-20：黄金评测与 SSE 顺序回归
 
 - 新增 `research-agent-golden-v1`：5 个 code-owned 合成 Contract fixture 实际运行 Methodology、Data Explorer、Statistical Planner、Result Interpretation、Scientific Writing Specialist；测试过程不发送用户文献、患者行或 Prompt 正文，也不调用模型。

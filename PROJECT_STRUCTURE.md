@@ -1,6 +1,6 @@
 # MedStatForge 项目结构与技术栈
 
-> 更新：2026-08-20。本文只描述仓库中实际存在且已接入运行时的模块；未来拆分设想不再伪装成当前目录。
+> 更新：2026-08-21。本文只描述仓库中实际存在且已接入运行时的模块；未来拆分设想不再伪装成当前目录。
 
 ## 运行架构
 
@@ -24,7 +24,9 @@ MedStatForge/
 ├─ apps/web/                         # Vue 3 + TypeScript + Vite + Pinia
 │  ├─ src/components/chat/            # SSE 对话、Markdown、思考过程、引用
 │  ├─ src/components/knowledge/       # 上传进度、资源表、块/索引状态
-│  ├─ src/components/{data,plans,runs}/ # 数据盘点、审阅方案、运行历史
+│  ├─ src/components/data/            # 数据盘点与格式选择
+│  ├─ src/components/plans/           # 方案审阅、ModulePlanEditor、ModuleField
+│  ├─ src/components/runs/            # 运行历史与结果入口
 │  ├─ src/components/research-review/ # 工作流审阅、HITL、制品版本、证据/追踪 Dock
 │  ├─ src/assets/iconsax-free.json    # 项目内静态 Iconsax Free 功能图标子集
 │  ├─ src/stores/                     # workspace、chat、knowledge、researchReview 状态
@@ -32,6 +34,7 @@ MedStatForge/
 ├─ services/api/                      # Python 3.12、FastAPI、SQLAlchemy、Alembic
 │  ├─ app/
 │  │  ├─ main.py                      # HTTP/SSE 路由、项目隔离与安全门
+│  │  ├─ analysis_module_catalog.py   # Skill registry -> 受控动态表单目录/配置生成
 │  │  ├─ database.py                  # SQLAlchemy 表定义
 │  │  ├─ db_migrations.py             # 迁移启动器
 │  │  ├─ contracts/                   # Pydantic 研究/统计 Contract
@@ -76,5 +79,6 @@ MedStatForge/
 - `artifact_versions` 仅保存 canonical JSON 的哈希、版本关系与安全元数据，不保存患者级行、文献块或 extracted text。
 - 前端 Research Review Dock 只是 ProjectState / SessionState / SSE 的受限可视化投影：它可启动工作流、恢复 HITL、查阅制品和证据，但不能绕过“统计方案”页的独立执行确认。
 - 数据盘点采用格式注册表，覆盖分隔文本、XLSX/XLS/XLSB/ODS、Parquet/Feather/Arrow/ORC、SPSS/Stata/SAS、R、ARFF、SQLite、HTML/XML 与 Avro；原始私有文件与规范化 `analysis.csv` 同时存放于项目卷，只有后者进入 Worker。多表容器必须显式选择数据表，无法可靠识别 DAT/TXT 分隔符时会拒绝而不猜测字段。
+- 统计方案页面由后端医学统计 Skill registry 驱动，当前 19 个 ready 模块均有专用动态字段。浏览器只接收变量摘要和表单 schema；配置必须经参数白名单、变量绑定、确定性校验、人工确认和哈希门，不能直接编辑 YAML 或执行 R。
 
-详细模块索引见 [docs/CURRENT_PROJECT_DIRECTORY.md](docs/CURRENT_PROJECT_DIRECTORY.md)，前端审阅交互见 [docs/FRONTEND_RESEARCH_REVIEW.md](docs/FRONTEND_RESEARCH_REVIEW.md)，数据格式与安全边界见 [docs/DATA_INGESTION_FORMATS.md](docs/DATA_INGESTION_FORMATS.md)，状态治理细节见 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [docs/ARCHITECTURE_GAP_ANALYSIS.md](docs/ARCHITECTURE_GAP_ANALYSIS.md)。
+详细模块索引见 [docs/CURRENT_PROJECT_DIRECTORY.md](docs/CURRENT_PROJECT_DIRECTORY.md)，动态统计表单见 [docs/DYNAMIC_STATISTICAL_PLAN_FORMS.md](docs/DYNAMIC_STATISTICAL_PLAN_FORMS.md)，前端审阅交互见 [docs/FRONTEND_RESEARCH_REVIEW.md](docs/FRONTEND_RESEARCH_REVIEW.md)，数据格式与安全边界见 [docs/DATA_INGESTION_FORMATS.md](docs/DATA_INGESTION_FORMATS.md)，状态治理细节见 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [docs/ARCHITECTURE_GAP_ANALYSIS.md](docs/ARCHITECTURE_GAP_ANALYSIS.md)。

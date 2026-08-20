@@ -1,18 +1,20 @@
 # MedStatForge 当前项目目录
 
-> 更新：2026-08-20。此清单描述当前实际实现，不包含 `.git`、`node_modules`、`__pycache__`、构建产物或 Docker named volumes。
+> 更新：2026-08-21。此清单描述当前实际实现，不包含 `.git`、`node_modules`、`__pycache__`、构建产物或 Docker named volumes。
 
 ```text
 MedStatForge/
 ├─ apps/
 │  └─ web/                         # Vue 3 + Vite + Pinia 研究工作台
 │     ├─ src/components/            # Chat、知识库、Trace、Sidebar 等可维护组件
+│     ├─ src/components/plans/      # ModulePlanEditor、ModuleField 与动态表单状态
 │     ├─ src/stores/                # workspace / chat / knowledge 状态
 │     ├─ src/types/                 # API 与界面共享类型
 │     ├─ src/utils/                 # Markdown、显示辅助函数
 │     └─ nginx.conf                 # 生产静态站与同源 /api 反向代理
 ├─ docs/
 │  ├─ 医学科研 AI Agent 完整架构与实施方案.md  # 产品与多 Agent 目标架构
+│  ├─ DYNAMIC_STATISTICAL_PLAN_FORMS.md         # Skill 驱动统计方案表单契约与安全边界
 │  ├─ ARCHITECTURE_GAP_ANALYSIS.md            # 方案与当前实现的差距、阶段状态
 │  ├─ STATEFUL_AGENT_FOUNDATION.md             # 状态、版本、SSE、Prompt、模型路由契约
 │  ├─ METHOD_SYNTHESIS_AND_REPRODUCTION.md     # 多文献 Map-Reduce 与保守复现映射
@@ -24,6 +26,7 @@ MedStatForge/
 │  ├─ api/
 │  │  ├─ app/
 │  │  │  ├─ main.py                 # FastAPI 路由、项目隔离、持久化边界
+│  │  │  ├─ analysis_module_catalog.py # registry -> 专用表单 schema、安全配置生成
 │  │  │  ├─ database.py             # SQLAlchemy 领域表；不再 create_all
 │  │  │  ├─ db_migrations.py        # API 启动时调用 Alembic upgrade
 │  │  │  ├─ artifact_versions.py    # append-only 制品版本哈希与父版本链

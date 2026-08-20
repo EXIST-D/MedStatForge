@@ -1,20 +1,94 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { request } from '@/utils/api'
 import { useWorkspaceStore } from '@/stores/workspace'
-import type { Plan } from '@/types/workspace'
 import AppIcon from '@/components/AppIcon.vue'
-const workspace = useWorkspaceStore(); const { selected, plans, datasets } = storeToRefs(workspace)
-const question = ref(''); const reviewed = ref<Plan | null>(null)
-const form = reactive({ analysis_goal: '', population: '', exposure: '', primary_outcome: '', covariates: '', event_level: '1', missing_data_strategy: 'module_complete_case', sensitivity_analyses: '' })
-function edit(plan: Plan) { reviewed.value = plan; const saved = plan.config?.analysis_spec || {}; const skill = plan.config?.skill_config || {}; const logistic = skill.analysis?.parameters?.['logistic-regression'] || {}; Object.assign(form, { analysis_goal: saved.analysis_goal || skill.research?.primary_question || plan.research_question, population: saved.population || skill.research?.design || '', exposure: saved.exposure || logistic.predictors?.[0] || '', primary_outcome: saved.primary_outcome || logistic.outcome || '', covariates: saved.covariates || logistic.predictors?.slice(1).join(', ') || '', event_level: saved.event_level || logistic.event_level || '1', missing_data_strategy: saved.missing_data_strategy || 'module_complete_case', sensitivity_analyses: saved.sensitivity_analyses || '' }) }
-async function create() { if (!selected.value || question.value.trim().length < 5) return; const plan = await request<Plan>(`/api/projects/${selected.value.id}/plans`, { method: 'POST', body: JSON.stringify({ research_question: question.value, dataset_id: datasets.value[0]?.id || null }) }); question.value = ''; await workspace.refreshCurrentProject(); edit(plan); workspace.notice = '方案草案已创建，请补充并审阅关键变量。' }
-async function save() { if (!reviewed.value) return; if (!form.primary_outcome || !form.exposure) { workspace.notice = '请至少填写主要结局与暴露/主要自变量。'; return }; const config = { ...reviewed.value.config, analysis_spec: { ...form }, review_state: 'human_reviewed' }; const saved = await request<Plan>(`/api/plans/${reviewed.value.id}`, { method: 'PUT', body: JSON.stringify({ research_question: form.analysis_goal, config }) }); reviewed.value = { ...reviewed.value, ...saved, config }; await workspace.refreshCurrentProject(); workspace.notice = '可审阅的统计方案已保存。' }
+import ModulePlanEditor from '@/components/plans/ModulePlanEditor.vue'
+import type { AnalysisModuleCatalogue, Dataset, Plan } from '@/types/workspace'
+import type { ModuleFormState } from '@/components/plans/analysisModuleForm'
+
+const workspace = useWorkspaceStore()
+const { selected, plans, datasets } = storeToRefs(workspace)
+const question = ref('')
+const selectedDatasetId = ref('')
+const reviewed = ref<Plan | null>(null)
+const catalogue = ref<AnalysisModuleCatalogue>({ schema_version: 'analysis-module-catalog/v1', modules: [] })
+const loadingCatalogue = ref(false)
+const saving = ref(false)
+
+const activeDataset = computed<Dataset | null>(() => {
+  const preferred = selectedDatasetId.value || reviewed.value?.dataset_id
+  return datasets.value.find((dataset) => dataset.id === preferred) || datasets.value[0] || null
+})
+const title = computed(() => reviewed.value ? `方案 · ${reviewed.value.id.slice(0, 8)}` : '新建专业方案')
+
+async function loadCatalogue() {
+  if (!selected.value || !activeDataset.value) { catalogue.value = { schema_version: 'analysis-module-catalog/v1', modules: [] }; return }
+  loadingCatalogue.value = true
+  try {
+    catalogue.value = await request<AnalysisModuleCatalogue>(`/api/projects/${selected.value.id}/analysis-modules?dataset_id=${encodeURIComponent(activeDataset.value.id)}`)
+  } catch (error) {
+    workspace.notice = error instanceof Error ? error.message : '无法加载统计模块目录。'
+  } finally { loadingCatalogue.value = false }
+}
+
+function edit(plan: Plan) {
+  reviewed.value = plan
+  selectedDatasetId.value = plan.dataset_id || selectedDatasetId.value || datasets.value[0]?.id || ''
+}
+
+async function create() {
+  if (!selected.value || question.value.trim().length < 5) { workspace.notice = '请填写至少 5 个字符的研究问题。'; return }
+  if (!selectedDatasetId.value) { workspace.notice = '请先在数据盘点页面上传并选择一个研究数据集。'; return }
+  try {
+    const plan = await request<Plan>(`/api/projects/${selected.value.id}/plans`, {
+      method: 'POST', body: JSON.stringify({ research_question: question.value.trim(), dataset_id: selectedDatasetId.value }),
+    })
+    question.value = ''; reviewed.value = plan
+    await workspace.refreshCurrentProject()
+    const refreshed = workspace.plans.find((item) => item.id === plan.id)
+    if (refreshed) reviewed.value = refreshed
+    workspace.notice = '方案草案已创建。请从模块目录选择统计方法并完成专用表单。'
+  } catch (error) { workspace.notice = error instanceof Error ? error.message : '创建方案草案失败。' }
+}
+
+async function saveModuleForm(payload: ModuleFormState & { dataset_id: string }) {
+  if (!selected.value || !reviewed.value) return
+  saving.value = true
+  try {
+    const saved = await request<Plan>(`/api/projects/${selected.value.id}/plans/${reviewed.value.id}/module-form`, { method: 'PUT', body: JSON.stringify(payload) })
+    reviewed.value = saved
+    selectedDatasetId.value = saved.dataset_id || payload.dataset_id
+    await workspace.refreshCurrentProject()
+    const refreshed = workspace.plans.find((item) => item.id === saved.id)
+    if (refreshed) reviewed.value = { ...refreshed, ...saved }
+    const validation = saved.config?.module_form_validation
+    workspace.notice = validation?.valid ? '专业统计方案已保存，可进入确定性校验与人工确认。' : '方案已保存；请根据待补充项继续完成审阅。'
+  } catch (error) { workspace.notice = error instanceof Error ? error.message : '保存专业方案失败。' }
+  finally { saving.value = false }
+}
+
+watch([selected, datasets, activeDataset], loadCatalogue, { immediate: true })
 watch(plans, (items) => { if (!reviewed.value && items[0]) edit(items[0]) }, { immediate: true })
-const title = computed(() => reviewed.value ? `审阅方案 · ${reviewed.value.id.slice(0, 8)}` : '新建分析方案')
 </script>
 
 <template>
-  <section class="content-workspace"><header class="view-intro"><p class="panel-eyebrow">STATISTICAL PLAN AGENT</p><h3>分析方案</h3><p>方案由自然语言需求生成，研究者以表单审阅后再进入推荐或执行队列。</p></header><section class="plan-create"><input v-model="question" placeholder="例如：评估年龄与 30 天再入院的关联" @keyup.enter="create"><button type="button" @click="create"><AppIcon name="add" :size="16" />创建草案</button></section><div class="plan-layout"><aside class="plan-list"><button v-for="plan in plans" :key="plan.id" :class="{ active: reviewed?.id === plan.id }" type="button" @click="edit(plan)"><strong>{{ plan.research_question }}</strong><small><AppIcon :name="plan.status === 'confirmed' ? 'success' : 'review'" :size="13" />{{ plan.status === 'confirmed' ? '已确认' : '待审阅' }}</small></button><p v-if="!plans.length">还没有方案草案。</p></aside><form class="plan-review" @submit.prevent="save"><div class="section-heading"><div><p class="panel-eyebrow">HUMAN REVIEW</p><h4>{{ title }}</h4></div><span class="status-chip">{{ reviewed?.status || 'draft' }}</span></div><label>研究目标<textarea v-model="form.analysis_goal" rows="2" placeholder="明确主要研究问题"></textarea></label><div class="form-grid"><label>研究人群<input v-model="form.population" placeholder="队列 / 横断面 / RCT"></label><label>主要结局<input v-model="form.primary_outcome" placeholder="outcome"></label><label>暴露 / 主要自变量<input v-model="form.exposure" placeholder="exposure"></label><label>协变量<input v-model="form.covariates" placeholder="age, sex, …"></label></div><label>缺失值策略<select v-model="form.missing_data_strategy"><option value="module_complete_case">完全案例分析</option><option value="multiple_imputation">多重插补</option></select></label><label>敏感性分析<textarea v-model="form.sensitivity_analyses" rows="2" placeholder="可选的稳健性验证"></textarea></label><button type="submit" :disabled="!reviewed"><AppIcon name="success" :size="16" />保存审阅方案</button></form></div></section>
+  <section class="content-workspace plans-workspace">
+    <header class="view-intro plan-view-intro"><div><p class="panel-eyebrow">STATISTICAL PLAN AGENT</p><h3>分析方案</h3><p>选择由医学统计 Skill 提供的专业模块，逐项完成变量绑定、方法设置与审阅。任何保存均不会跳过人工确认或直接执行分析。</p></div><span class="module-count-chip"><AppIcon name="workflow" :size="15" />{{ catalogue.modules.length || '—' }} 个就绪模块</span></header>
+
+    <section class="plan-create">
+      <input v-model="question" placeholder="例如：评估治疗与 30 天再入院的调整后关联" @keyup.enter="create">
+      <select v-model="selectedDatasetId" :disabled="!datasets.length"><option value="" disabled>选择已盘点数据集</option><option v-for="dataset in datasets" :key="dataset.id" :value="dataset.id">{{ dataset.name }} · {{ dataset.profile.rows }} 行</option></select>
+      <button type="button" :disabled="!datasets.length" @click="create"><AppIcon name="add" :size="16" />创建专业方案</button>
+    </section>
+
+    <div v-if="!datasets.length" class="plan-prerequisite"><AppIcon name="data" :size="20" /><div><strong>先上传研究数据</strong><p>模块化表单只展示数据盘点的聚合变量名称；请前往“数据盘点”上传私有研究数据。</p></div></div>
+
+    <div v-else class="plan-layout module-plan-layout">
+      <aside class="plan-list"><div class="plan-list-heading"><span>方案草案</span><small>{{ plans.length }}</small></div><button v-for="plan in plans" :key="plan.id" :class="{ active: reviewed?.id === plan.id }" type="button" @click="edit(plan)"><strong>{{ plan.research_question }}</strong><span><small><AppIcon :name="plan.status === 'confirmed' ? 'success' : plan.config?.module_form_validation?.valid ? 'review' : 'validation'" :size="13" />{{ plan.status === 'confirmed' ? '已确认' : plan.config?.module_form_validation?.valid ? '待确认' : '待补充' }}</small><em>{{ plan.config?.module_form?.selected_modules?.length || 0 }} 模块</em></span></button><p v-if="!plans.length">创建研究问题后，会生成一个可审阅方案草案。</p></aside>
+
+      <section class="plan-review module-review"><div v-if="loadingCatalogue" class="module-catalog-loading"><AppIcon name="running" :size="19" />正在读取医学统计 Skill 模块目录…</div><div v-else-if="!reviewed" class="module-editor-empty"><AppIcon name="review" :size="24" /><h4>{{ title }}</h4><p>在上方填写研究问题并关联数据集，即可进入模块化方案编排。</p></div><ModulePlanEditor v-else-if="activeDataset && catalogue.modules.length" :key="`${reviewed.id}-${activeDataset.id}`" :plan="reviewed" :dataset="activeDataset" :datasets="datasets" :catalogue="catalogue" :saving="saving" @save="saveModuleForm" @change-dataset="selectedDatasetId = $event" /></section>
+    </div>
+  </section>
 </template>

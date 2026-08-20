@@ -122,6 +122,14 @@ def test_module_form_builds_a_safe_executable_skill_config_and_typed_plan() -> N
     assert saved["status"] == "draft"
     assert response.json()["form_validation"]["valid"] is True
 
+    # Saving through the visual form must produce the real Skill YAML contract,
+    # not merely a UI-only JSON draft.  Confirmation remains an explicit human
+    # gate and performs the upstream Skill validation without executing R.
+    confirmed = client.post(f"/api/plans/{plan['id']}/confirm", json={"confirmed_by": "local-researcher"})
+    assert confirmed.status_code == 200
+    assert confirmed.json()["status"] == "confirmed"
+    assert confirmed.json()["config"]["skill_config"]["approval"]["confirmed"] is True
+
 
 def test_module_form_rejects_unknown_variables_and_cross_project_plan_access() -> None:
     client = TestClient(app)
@@ -146,6 +154,34 @@ def test_module_form_rejects_unknown_variables_and_cross_project_plan_access() -
     assert invalid.status_code == 422
     assert "不存在" in str(invalid.json()["detail"])
     assert foreign.status_code == 404
+
+
+def test_module_form_can_bind_a_dataset_to_an_existing_agent_draft() -> None:
+    """A plan created by the research assistant can enter the visual studio later."""
+    client = TestClient(app)
+    project_id, dataset_id = _project_with_dataset(client)
+    response = client.post(
+        f"/api/projects/{project_id}/plans",
+        json={"research_question": "描述当前队列的基线特征"},
+    )
+    assert response.status_code == 201
+    plan = response.json()
+
+    saved = client.put(
+        f"/api/projects/{project_id}/plans/{plan['id']}/module-form",
+        json={
+            "dataset_id": dataset_id,
+            "research": {"primary_question": "描述当前队列的基线特征"},
+            "variables": {"categorical": ["sex", "treatment"]},
+            "data_handling": {"missing_strategy": "report_only"},
+            "selected_modules": ["descriptive"],
+            "module_parameters": {"descriptive": {"continuous": ["age"], "categorical": ["sex", "treatment"]}},
+        },
+    )
+
+    assert saved.status_code == 200
+    assert saved.json()["dataset_id"] == dataset_id
+    assert saved.json()["config"]["skill_config"]["analysis"]["modules"] == ["descriptive"]
 
 
 def test_complex_module_form_preserves_structured_scales_syntax_edges_and_communities() -> None:

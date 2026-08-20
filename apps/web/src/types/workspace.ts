@@ -6,10 +6,25 @@ export type DatasetProfileSummary = {
   columns: number
   source_format?: string
   source_name?: string
-  variables?: Array<{ name: string; missing_n: number; missing_pct: number }>
+  variables?: Array<{ name: string; missing_n: number; missing_pct: number; dtype?: string; possible_role?: string[] }>
 }
 export type Dataset = { id: string; name: string; profile: DatasetProfileSummary }
 export type Plan = { id: string; research_question: string; status: string; dataset_id?: string; config: Record<string, any> }
+export type ModuleFieldKind = 'variable' | 'variables' | 'multiselect' | 'select' | 'boolean' | 'integer' | 'number' | 'text' | 'textarea' | 'model-syntax' | 'reference-levels' | 'threshold-map' | 'scale-map' | 'variable-map' | 'edge-list'
+export type ModuleField = {
+  path: string; label: string; kind: ModuleFieldKind; required?: boolean; helper?: string
+  options?: Array<{ value: string; label: string }>; minimum?: number; maximum?: number; step?: number
+  visible_when?: { path: string; equals: unknown }
+}
+export type AnalysisModule = {
+  id: string; name_zh: string; version: string; status: string; group: string; description: string; clinical_note: string
+  methods: string[]; required_config: string[]; outputs: { tables?: string[]; figures?: string[]; model_objects?: string[] }
+  form: { defaults: Record<string, unknown>; sections: Array<{ id: string; title: string; description: string; fields: ModuleField[] }> }
+}
+export type AnalysisModuleCatalogue = {
+  schema_version: 'analysis-module-catalog/v1'; modules: AnalysisModule[]
+  dataset?: { id: string; rows: number; columns: number; variables: Array<{ name: string; dtype?: string; semantic_type?: string | null; missing_rate?: number; possible_role?: string[]; warnings?: string[] }>; suggestions: Record<string, string[]>; warnings: string[] }
+}
 export type Run = { id: string; status: string; message: string; job_type: string; artifacts?: { path: string }[]; results?: Record<string, any>; created_at?: string }
 export type Resource = {
   id: string; name: string; resource_type: string; mime_type?: string; created_at: string
