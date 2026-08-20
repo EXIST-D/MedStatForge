@@ -97,6 +97,68 @@ def _without_interrupt_metadata(state: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in state.items() if key != "__interrupt__"}
 
 
+def _durable_specialist_observation(run) -> dict[str, Any]:
+    """Serialize a specialist result without its transient evidence bundle.
+
+    A MethodProfile carries only chunk identifiers as evidence references.  The
+    detailed RAG excerpts held in ``SpecialistRun.metadata`` are useful while a
+    request is executing but must never become a LangGraph checkpoint, workflow
+    row, or artifact-version payload.
+    """
+    output = run.output.model_dump(mode="json") if run.output else None
+    safe_events = [
+        {key: event[key] for key in ("event", "at", "recall_count", "trace_status", "model", "prompt_version", "error") if key in event}
+        for event in run.state.events
+    ]
+    return {
+        "status": "success" if run.result.status == "success" else "warning",
+        "summary": run.result.summary,
+        "next_actions": run.result.unresolved_questions,
+        "artifacts": run.result.artifact_refs,
+        "agent_result": {
+            "task_id": run.result.task_id,
+            "agent_type": run.result.agent_type,
+            "status": run.result.status,
+            "artifact_refs": run.result.artifact_refs,
+            "evidence_refs": run.result.evidence_refs,
+            "unresolved_questions": run.result.unresolved_questions,
+            "schema_valid": run.result.schema_valid,
+            "quality_score": run.result.quality_score,
+        },
+        "contract": output,
+        "working_state": {
+            "task_id": run.state.task_id,
+            "agent_type": run.state.agent_type,
+            "status": run.state.status,
+            "events": safe_events,
+            "model_applied": run.state.model_applied,
+            "model_error": run.state.model_error,
+        },
+        "metadata": {
+            key: run.metadata[key]
+            for key in ("model", "applied", "elapsed_ms", "error", "prompt_key", "prompt_version", "reducer")
+            if key in run.metadata
+        },
+    }
+
+
+def _durable_rag_observation(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep retrieval audit identifiers/metrics, never retrieved text."""
+    trace = result.get("trace") or {}
+    safe_trace = {
+        key: trace[key]
+        for key in (
+            "trace_id", "retrieval_status", "retrieval_mode", "candidate_count", "rerank_status",
+            "evidence_confidence", "merge_count", "elapsed_ms", "rewritten", "subquestion_count",
+        )
+        if key in trace
+    }
+    return {
+        "trace": safe_trace,
+        "result_chunk_ids": [str(item.get("id")) for item in result.get("results", []) if item.get("id")],
+    }
+
+
 def build_research_workflow_graph(
     runtime_context: WorkflowRuntimeContext,
     *,
@@ -137,7 +199,7 @@ def build_research_workflow_graph(
     def rag(state: ResearchWorkflowState) -> dict[str, Any]:
         emit("正在执行项目私有知识库检索")
         result = run_rag(state["project_id"], state["question"], runtime_context.chunks, on_step=on_step)
-        return {"rag": result, "status": "completed", "response": "已完成私有知识库证据检索。"}
+        return {"rag": _durable_rag_observation(result), "status": "completed", "response": "已完成私有知识库证据检索。"}
 
     def methods(state: ResearchWorkflowState, *, reduce_profiles: bool = True) -> dict[str, Any]:
         resource_ids = state.get("resource_ids") or [None]
@@ -147,7 +209,7 @@ def build_research_workflow_graph(
             project_context=runtime_context.project_context,
         )
         runs = run_methodology_many(context, resource_ids=[item for item in resource_ids if item], on_step=on_step)
-        result: dict[str, Any] = {"methodology_runs": [run.as_observation() for run in runs], "status": "completed", "response": "已完成 MethodProfile 提取。"}
+        result: dict[str, Any] = {"methodology_runs": [_durable_specialist_observation(run) for run in runs], "status": "completed", "response": "已完成 MethodProfile 提取。"}
         profiles = [run.output for run in runs if run.output]
         # A method-only request may still cover several papers.  The reducer
         # remains deterministic and contract-only, with no data mapping here.
@@ -155,7 +217,7 @@ def build_research_workflow_graph(
             synthesis_run = synthesize_methodology_profiles(context, resource_ids=[item for item in resource_ids if item], profiles=profiles, on_step=on_step)
             if synthesis_run.output:
                 result["method_synthesis"] = synthesis_run.output.model_dump(mode="json")
-                result["method_synthesis_run"] = synthesis_run.as_observation()
+                result["method_synthesis_run"] = _durable_specialist_observation(synthesis_run)
                 result["response"] = "已完成 MethodProfile 提取与多篇论文方法综合。"
         return result
 
@@ -165,7 +227,7 @@ def build_research_workflow_graph(
             project_id=state["project_id"], question=state["question"], project_context=runtime_context.project_context,
             dataset_id=state.get("dataset_id"),
         ), on_step=on_step)
-        return {"dataset_run": run.as_observation(), "status": "completed", "response": "已完成 DatasetProfile 盘点。"}
+        return {"dataset_run": _durable_specialist_observation(run), "status": "completed", "response": "已完成 DatasetProfile 盘点。"}
 
     def research_context(state: ResearchWorkflowState) -> dict[str, Any]:
         emit("正在并行汇总文献方法与数据可行性")
@@ -186,7 +248,7 @@ def build_research_workflow_graph(
                 if synthesis_run.output:
                     synthesis = synthesis_run.output
                     result["method_synthesis"] = synthesis.model_dump(mode="json")
-                    result["method_synthesis_run"] = synthesis_run.as_observation()
+                    result["method_synthesis_run"] = _durable_specialist_observation(synthesis_run)
             if synthesis is not None:
                 dataset_observation = data_result.get("dataset_run") or {}
                 if dataset_observation.get("contract"):
@@ -212,7 +274,7 @@ def build_research_workflow_graph(
             dataset_id=state.get("dataset_id"), method_profiles=profiles,
             method_synthesis=state.get("method_synthesis"), reproduction_plan=state.get("reproduction_plan"),
         ), on_step=on_step)
-        return {"analysis_plan": run.output.model_dump(mode="json"), "planning_run": run.as_observation()}
+        return {"analysis_plan": run.output.model_dump(mode="json"), "planning_run": _durable_specialist_observation(run)}
 
     def validate(state: ResearchWorkflowState) -> dict[str, Any]:
         emit("正在进行确定性方案校验")

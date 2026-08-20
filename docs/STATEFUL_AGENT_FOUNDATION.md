@@ -29,6 +29,7 @@ ProjectRecord + domain tables
 当前覆盖的持久制品包括：
 
 - 知识资源、MethodProfile、数据集与 DatasetProfile；
+- MethodSynthesis、ReproductionPlan；
 - AnalysisPlan、AnalysisRun、导入结果状态；
 - RAG Trace、Research Workflow、Workflow Replay、Agent Trace、Agent Evaluation；
 - ResultInterpretation、EvidenceMap、ScientificDraft；

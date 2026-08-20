@@ -1,5 +1,14 @@
 # 工作进度
 
+## 2026-08-20：多篇论文方法综合与复现映射（方案第 14/15/57/58 节）
+
+- 实现 `Methodology Agent × N -> MethodProfile[] -> MethodSynthesis`：最多 4 路并行，随后只以 Pydantic Contract 做确定性 Reduce；输出共同/差异方法、结局/协变量、预处理/敏感性模式、冲突、未知项与医学统计 skill 候选。所选文献的检索无命中时，仅在其自身章节块内保守回退，不会误报无方法证据。
+- 实现 `ReproductionPlan`：使用 MethodSynthesis、MethodProfile 与只读 DatasetProfile 做变量绑定，区分 `directly_reproducible`、`adapted_methods`、`non_reproducible_methods`；记录 target module、缺失变量、适配原因和假设。映射本身不能创建、确认或运行统计分析。
+- 新增 `method_syntheses`、`reproduction_plans` 领域表和 Alembic revision `20260820_04`；两类制品进入 append-only `artifact_versions`、ProjectState 的 ID/URI 聚合、项目范围 API 与主 Agent 受限 function tools。
+- Parent Graph 现在按 `Methodology × N || Data Explorer -> MethodSynthesis -> ReproductionPlan -> Statistical Planner` 编排；Map/数据盘点并行，Reduce/变量映射串行。所有 workflow/checkpoint 仅保存 Contract/ID，新增回归确认 `evidence_text` 与文献原句不会落入持久状态。
+- TDD：先提交 RED 覆盖 `8d7735d`，再在 `8df596a` 实现首版；新增 workflow 脱敏回归后，隔离 Docker API 全量回归为 **69 passed, 5 skipped**。
+- 详细契约、API 和安全边界见 [docs/METHOD_SYNTHESIS_AND_REPRODUCTION.md](docs/METHOD_SYNTHESIS_AND_REPRODUCTION.md)。
+
 ## 2026-08-20：Stateful Agent Foundation（方案第 3–8 项）
 
 - 完成统一 `ProjectState`：从项目、资源、Profile、数据集、方案、运行、RAG、Workflow、结果和写作领域表构建 reference-only Contract；新增 `project_state_snapshots` 不可变 revision 与状态历史 API。状态和版本索引不保存文献正文、分块或患者行。

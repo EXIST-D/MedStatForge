@@ -40,6 +40,10 @@ method, code, scale, or knowledge-base questions, call search_knowledge_base or
 delegate_methodology_agent. For dataset questions, use delegate_data_explorer_agent.
 For analysis-plan questions, use delegate_statistical_planning_agent after reading
 the available dataset and method profiles.
+For requests to compare two or more selected papers, use synthesize_multi_paper_methods.
+For a reproducibility check against a selected dataset, first create or read a
+MethodSynthesis, then use create_method_reproduction_mapping. These tools only
+produce auditable review artifacts; they cannot confirm or execute analysis.
 Do not call search_knowledge_base more than once. Once it returns, immediately
 produce the final answer: do not call any other tool. Cite retrieved chunks
 inline using [1], [2], and so on. Base factual claims only on retrieved chunks.

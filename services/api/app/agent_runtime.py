@@ -40,6 +40,8 @@ SPECIALIST_TOOLS = [
     {"name": "search_knowledge_base", "agent": "文献方法 Agent", "description": "检索当前项目私有文献、代码、量表或规范，并返回带章节引用的证据。"},
     {"name": "inspect_dataset", "agent": "数据探索 Agent", "description": "读取已保存数据集的聚合变量和缺失盘点；绝不返回患者级行。"},
     {"name": "summarize_statistical_methods", "agent": "文献方法 Agent", "description": "从指定资源的块级证据生成统计方法摘要。"},
+    {"name": "synthesize_multi_paper_methods", "agent": "Methodology Agent", "description": "并行提取多个私有资源的 MethodProfile，并以结构化证据综合为 MethodSynthesis；不能执行统计。"},
+    {"name": "create_method_reproduction_mapping", "agent": "方法复现 Agent", "description": "将 MethodSynthesis 与 DatasetProfile 映射为保守 ReproductionPlan；只生成审阅制品，不能确认或执行。"},
     {"name": "create_analysis_plan_draft", "agent": "统计方案 Agent", "description": "根据研究问题、数据盘点和文献证据创建可编辑草案；不能确认或执行。"},
     {"name": "explain_analysis_results", "agent": "结果解释 Agent", "description": "解释已导入的统一结果对象和审计产物，不生成未实际运行的结论。"},
 ]
@@ -153,6 +155,8 @@ def _offline_reply(
     pending_hitl: dict[str, Any] | None = None,
     project_context: dict[str, Any] | None = None,
     draft_creator: Any | None = None,
+    method_synthesis_creator: Any | None = None,
+    reproduction_plan_creator: Any | None = None,
     session_id: str | None = None,
 ) -> AgentReply:
     if _safe_execution_request(message):
@@ -223,6 +227,8 @@ def _model_agent_reply(
     *,
     project_context: dict[str, Any] | None = None,
     draft_creator: Any | None = None,
+    method_synthesis_creator: Any | None = None,
+    reproduction_plan_creator: Any | None = None,
     on_event: Any | None = None,
     on_token: Any | None = None,
     model_context: ModelCallContext | None = None,
@@ -239,6 +245,8 @@ def _model_agent_reply(
     traces: list[dict[str, Any]] = []
     sources: list[dict[str, Any]] = []
     drafts: list[dict[str, Any]] = []
+    method_syntheses: list[dict[str, Any]] = []
+    reproduction_plans: list[dict[str, Any]] = []
     context_data = project_context or {}
 
     def emit(kind: str | dict[str, Any], **payload: Any) -> None:
@@ -366,6 +374,44 @@ def _model_agent_reply(
             method_profile_contracts=contracts,
         )
 
+    @tool("synthesize_multi_paper_methods")
+    def synthesize_multi_paper_methods(resource_ids: list[str], research_question: str) -> str:
+        """Create a durable MethodSynthesis from 2-12 current-project private resources."""
+        if not allow("synthesize_multi_paper_methods"):
+            return _tool_observation("本轮工具调用预算已用尽。", status="warning")
+        if method_synthesis_creator is None:
+            return _tool_observation("当前会话无法创建多篇论文方法综合。", status="error", next_actions=["从研究工作流发起综合"])
+        try:
+            created = method_synthesis_creator(resource_ids, research_question)
+        except ValueError as exc:
+            return _tool_observation(str(exc), status="warning", next_actions=["选择同一项目内至少两份知识资源"])
+        method_syntheses.append(created)
+        synthesis = created["method_synthesis"]
+        return _tool_observation(
+            "已完成多篇私有文献的方法综合。",
+            next_actions=["查看共同方法与冲突", "选择数据集生成保守复现映射"],
+            artifacts=[str(synthesis["synthesis_id"])], method_synthesis=synthesis,
+        )
+
+    @tool("create_method_reproduction_mapping")
+    def create_method_reproduction_mapping(method_synthesis_id: str, dataset_id: str, research_question: str) -> str:
+        """Create a review-only ReproductionPlan from current-project artifact IDs."""
+        if not allow("create_method_reproduction_mapping"):
+            return _tool_observation("本轮工具调用预算已用尽。", status="warning")
+        if reproduction_plan_creator is None:
+            return _tool_observation("当前会话无法创建方法复现映射。", status="error", next_actions=["从复现映射页面发起"])
+        try:
+            created = reproduction_plan_creator(method_synthesis_id, dataset_id, research_question)
+        except ValueError as exc:
+            return _tool_observation(str(exc), status="warning", next_actions=["选择当前项目的方法综合和数据集"])
+        reproduction_plans.append(created)
+        plan = created["reproduction_plan"]
+        return _tool_observation(
+            "已创建保守的变量与方法复现映射；尚未创建或确认统计执行。",
+            next_actions=["审阅缺失信息与适配假设", "按需生成可编辑 AnalysisPlanDraft"],
+            artifacts=[str(plan["reproduction_plan_id"])], reproduction_plan=plan,
+        )
+
     @tool("create_analysis_plan_draft")
     def create_analysis_plan_draft(research_question: str, dataset_id: str = "") -> str:
         """Create a review-only analysis-plan draft. It cannot confirm or execute a plan."""
@@ -416,7 +462,8 @@ def _model_agent_reply(
                 tools=[
                     delegate_methodology_agent, delegate_data_explorer_agent, delegate_statistical_planning_agent,
                     delegate_result_interpretation_agent, search_knowledge_base, inspect_dataset,
-                    summarize_statistical_methods, create_analysis_plan_draft, explain_analysis_results,
+                    summarize_statistical_methods, synthesize_multi_paper_methods, create_method_reproduction_mapping,
+                    create_analysis_plan_draft, explain_analysis_results,
                 ],
                 system_prompt=spec.render(budget=MAX_TOOL_CALLS),
             )
@@ -456,6 +503,8 @@ def respond(
     pending_hitl: dict[str, Any] | None = None,
     project_context: dict[str, Any] | None = None,
     draft_creator: Any | None = None,
+    method_synthesis_creator: Any | None = None,
+    reproduction_plan_creator: Any | None = None,
     session_id: str | None = None,
 ) -> AgentReply:
     if _safe_execution_request(message):
@@ -466,7 +515,9 @@ def respond(
         try:
             return _model_agent_reply(
                 project_id, message, history, note, chunks, project_context=project_context,
-                draft_creator=draft_creator, model_context=ModelCallContext(project_id=project_id, session_id=session_id),
+                draft_creator=draft_creator, method_synthesis_creator=method_synthesis_creator,
+                reproduction_plan_creator=reproduction_plan_creator,
+                model_context=ModelCallContext(project_id=project_id, session_id=session_id),
             )
         except Exception:
             # Do not expose provider internals or keys. Trace remains truthful
@@ -485,6 +536,8 @@ def stream_reply(
     pending_hitl: dict[str, Any] | None = None,
     project_context: dict[str, Any] | None = None,
     draft_creator: Any | None = None,
+    method_synthesis_creator: Any | None = None,
+    reproduction_plan_creator: Any | None = None,
     session_id: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """SuperMew-style request stream: run the Agent in a worker thread and
@@ -507,6 +560,7 @@ def stream_reply(
                 holder["reply"] = _model_agent_reply(
                     project_id, message, history, note, chunks,
                     project_context=project_context, draft_creator=draft_creator, on_event=emit,
+                    method_synthesis_creator=method_synthesis_creator, reproduction_plan_creator=reproduction_plan_creator,
                     on_token=lambda token: emit(_events("content", content=token)),
                     model_context=ModelCallContext(project_id=project_id, session_id=session_id),
                 )

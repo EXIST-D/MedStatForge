@@ -15,6 +15,7 @@ MedStatForge/
 │  ├─ 医学科研 AI Agent 完整架构与实施方案.md  # 产品与多 Agent 目标架构
 │  ├─ ARCHITECTURE_GAP_ANALYSIS.md            # 方案与当前实现的差距、阶段状态
 │  ├─ STATEFUL_AGENT_FOUNDATION.md             # 状态、版本、SSE、Prompt、模型路由契约
+│  ├─ METHOD_SYNTHESIS_AND_REPRODUCTION.md     # 多文献 Map-Reduce 与保守复现映射
 │  └─ CURRENT_PROJECT_DIRECTORY.md             # 本文件：实际项目框架索引
 ├─ integrations/
 │  └─ medical-analysis-skill/      # 随 Worker 镜像发布的医学统计 skill 快照
@@ -32,6 +33,7 @@ MedStatForge/
 │  │  │  ├─ model_router.py         # role route、fallback、无敏感模型调用遥测
 │  │  │  ├─ research_workflow.py    # Parent LangGraph、PostgresSaver、interrupt/resume
 │  │  │  ├─ agent_runtime.py        # 会话型主 Agent、受限 Tool、SSE
+│  │  │  ├─ method_reproduction.py  # MethodProfile Reduce、skill 模块匹配与变量映射
 │  │  │  ├─ specialist_agents/      # 方法、数据、统计规划、结果、科研写作 Agent
 │  │  │  ├─ contracts/              # Pydantic Contract 与旧 MVP 适配器
 │  │  │  ├─ rag_orchestrator.py     # RAG 图：改写、并行检索、证据评分、HITL
@@ -40,7 +42,7 @@ MedStatForge/
 │  │  │  ├─ worker.py               # Redis Worker 入口与结果导入
 │  │  │  └─ scientific_outputs.py   # 结果解释、EvidenceMap、写作质量门
 │  │  ├─ migrations/                # 不可变 Alembic 应用迁移
-│  │  │  └─ versions/               # 01 legacy adoption、02 artifact、03 state/event/prompt/model
+│  │  │  └─ versions/               # 01 legacy、02 version、03 state、04 synthesis/reproduction
 │  │  ├─ tests/                     # API、RAG、Agent、Contract、持久恢复回归
 │  │  ├─ alembic.ini                # Alembic 配置
 │  │  ├─ requirements.txt           # API 容器唯一 Python 依赖清单

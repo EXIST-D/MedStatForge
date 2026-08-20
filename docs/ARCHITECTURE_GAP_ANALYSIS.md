@@ -82,7 +82,15 @@ AgentTask / AgentResult
 
 ### 3.4 长期项目状态已经统一为引用聚合
 
-`ProjectState` / `SessionState` 已将领域表投影为可恢复的 Contract；消息历史不再承担科研事实库角色。后续只需在下一阶段增加多篇论文综合和方法复现映射的专用 artifact，不应重新引入非结构化状态。
+`ProjectState` / `SessionState` 已将领域表投影为可恢复的 Contract；消息历史不再承担科研事实库角色。`MethodSynthesis` / `ReproductionPlan` 已作为专用 artifact 接入状态、版本链与 Parent Graph，不引入非结构化状态。
+
+### 3.5 多篇论文方法综合与方法复现映射已完成
+
+- [x] 同一个 Methodology Agent 支持最多 4 路并行 `MethodProfile` 提取，随后以 Contract-only reduce 生成 `MethodSynthesis`。
+- [x] 综合产物保留共同/差异方法、共同结局/协变量、预处理/敏感性模式、变量角色冲突、未知信息和已注册 skill 候选。
+- [x] `ReproductionPlan` 只读取 MethodProfile、MethodSynthesis 与聚合 `DatasetProfile`，逐方法报告精确绑定、适配、缺失字段和假设；生存时间/事件不作泛化 outcome 替换。
+- [x] API、主 Agent function tool、ProjectState、artifact_versions、Alembic revision 和 Parent Graph 全部接入；不会创建、确认或执行统计任务。
+- [x] Durable workflow regression 验证 Methodology evidence 片段不进入 checkpoint / workflow state。
 
 ### 3.5 质量门仍缺少黄金质量评测
 

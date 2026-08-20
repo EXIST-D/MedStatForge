@@ -561,6 +561,80 @@ def _create_agent_plan_draft(session, project_id: str, research_question: str, d
     return _plan_dict(plan)
 
 
+def _create_agent_method_synthesis(
+    session,
+    project_id: str,
+    resource_ids: list[str],
+    research_question: str,
+) -> dict[str, object]:
+    """Request-scoped Main-Agent tool implementation with server-owned scope."""
+    selected = [str(item) for item in resource_ids]
+    if len(selected) < 2 or len(selected) > 12 or len(set(selected)) != len(selected):
+        raise ValueError("请选择同一项目内 2–12 份不重复的知识资源")
+    resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(selected))).all()
+    resource_by_id = {item.id: item for item in resources}
+    if len(resource_by_id) != len(selected) or any(item.project_id != project_id for item in resources):
+        raise ValueError("所选知识资源不属于当前项目")
+    context = SpecialistContext(
+        project_id=project_id, question=research_question.strip()[:5_000], chunks=_project_chunks(session, project_id),
+        project_context=_agent_project_context(session, project_id),
+    )
+    runs = run_methodology_many(context, resource_ids=selected)
+    profiles = [run.output for run in runs if run.output]
+    if not profiles:
+        raise ValueError("所选资源未产生可审阅的 MethodProfile")
+    synthesis_run = synthesize_methodology_profiles(context, resource_ids=selected, profiles=profiles)
+    if synthesis_run.output is None:
+        raise ValueError("未能生成多篇论文方法综合")
+    persisted_profiles = [
+        _persist_typed_method_profile(session, resource_by_id[profile.document_id], profile, reason="agent_method_synthesis_profile")
+        for profile in profiles
+        if profile.document_id in resource_by_id
+    ]
+    if len(persisted_profiles) != len(profiles):
+        raise ValueError("MethodProfile 与所选私有资源不一致")
+    synthesis = synthesis_run.output.model_copy(update={"profile_ids": [item.profile_id for item in persisted_profiles]})
+    _persist_method_synthesis(session, synthesis, reason="agent_method_synthesis")
+    persist_project_state(session, project_id, reason="agent_method_synthesis")
+    return {
+        "method_synthesis": synthesis.model_dump(mode="json"),
+        "methodology_runs": [_safe_methodology_observation(run) for run in runs],
+    }
+
+
+def _create_agent_reproduction_plan(
+    session,
+    project_id: str,
+    method_synthesis_id: str,
+    dataset_id: str,
+    research_question: str,
+) -> dict[str, object]:
+    """Request-scoped read-only mapping; it cannot create an executable plan."""
+    synthesis_row = session.get(MethodSynthesisRecord, method_synthesis_id)
+    if synthesis_row is None or synthesis_row.project_id != project_id:
+        raise ValueError("指定的多篇论文方法综合不属于当前项目")
+    dataset = session.get(DatasetRecord, dataset_id)
+    if dataset is None or dataset.project_id != project_id:
+        raise ValueError("指定数据集不属于当前项目")
+    synthesis = MethodSynthesis.model_validate(json.loads(synthesis_row.synthesis_json))
+    resource_ids = [str(item) for item in json.loads(synthesis_row.resource_ids_json or "[]")]
+    profiles: list[MethodProfile] = []
+    for resource_id in resource_ids:
+        resource = session.get(ResourceRecord, resource_id)
+        profile_row = session.get(MethodProfileRecord, resource_id)
+        if resource is None or resource.project_id != project_id or profile_row is None:
+            raise ValueError("综合结果引用的 MethodProfile 已不可用")
+        profiles.append(_typed_method_profile(profile_row, resource_id=resource_id))
+    dataset_profile = dataset_profile_from_legacy(json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256)
+    plan = build_reproduction_plan(
+        project_id=project_id, research_question=research_question.strip()[:5_000], dataset=dataset_profile,
+        method_synthesis=synthesis, profiles=profiles,
+    )
+    _persist_reproduction_plan(session, plan, reason="agent_reproduction_plan")
+    persist_project_state(session, project_id, reason="agent_reproduction_plan")
+    return {"reproduction_plan": plan.model_dump(mode="json")}
+
+
 def _session_intent(*, tool_calls: list[str], has_rag: bool, has_plan: bool = False) -> str:
     """Convert bounded Agent/Graph observations into a durable route label.
 
@@ -569,9 +643,13 @@ def _session_intent(*, tool_calls: list[str], has_rag: bool, has_plan: bool = Fa
     without creating a competing research-memory source.
     """
     calls = set(tool_calls)
+    if "create_method_reproduction_mapping" in calls:
+        return "method_reproduction"
     if has_plan or {"create_analysis_plan_draft", "delegate_statistical_planning_agent"} & calls:
         return "analysis_planning"
     if "delegate_methodology_agent" in calls or "summarize_statistical_methods" in calls:
+        return "method_extraction"
+    if "synthesize_multi_paper_methods" in calls:
         return "method_extraction"
     if "delegate_data_explorer_agent" in calls or "inspect_dataset" in calls:
         return "data_exploration"
@@ -591,6 +669,8 @@ def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionReco
         project_id, message, history, record.persistent_note, _project_chunks(session, project_id), pending_hitl=pending,
         project_context=_agent_project_context(session, project_id), session_id=record.id,
         draft_creator=lambda question, dataset_id: _create_agent_plan_draft(session, project_id, question, dataset_id),
+        method_synthesis_creator=lambda resource_ids, question: _create_agent_method_synthesis(session, project_id, resource_ids, question),
+        reproduction_plan_creator=lambda synthesis_id, dataset_id, question: _create_agent_reproduction_plan(session, project_id, synthesis_id, dataset_id, question),
     )
     metadata = {"tool_calls": reply.tool_calls, "rag_trace": reply.trace, "sources": reply.sources or []}
     session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=reply.message, metadata_json=json.dumps(metadata, ensure_ascii=False)))
@@ -1299,9 +1379,16 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
             def draft_creator(question: str, dataset_id: str | None) -> dict[str, object]:
                 return _create_agent_plan_draft(session, project_id, question, dataset_id)
 
+            def method_synthesis_creator(resource_ids: list[str], question: str) -> dict[str, object]:
+                return _create_agent_method_synthesis(session, project_id, resource_ids, question)
+
+            def reproduction_plan_creator(synthesis_id: str, dataset_id: str, question: str) -> dict[str, object]:
+                return _create_agent_reproduction_plan(session, project_id, synthesis_id, dataset_id, question)
+
             for event in stream_reply(
                 project_id, message, history, note, chunks, pending_hitl=pending, project_context=project_context,
-                draft_creator=draft_creator, session_id=session_id,
+                draft_creator=draft_creator, method_synthesis_creator=method_synthesis_creator,
+                reproduction_plan_creator=reproduction_plan_creator, session_id=session_id,
             ):
                 envelope = normalize_event(event, project_id=project_id, session_id=session_id)
                 events.append(envelope)
