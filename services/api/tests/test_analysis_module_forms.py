@@ -1,0 +1,178 @@
+"""Acceptance coverage for the Skill-driven statistical plan editor.
+
+The catalogue is deliberately server-owned: browser clients render a public
+form schema but never decide which medical-analysis Skill parameters exist.
+"""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def _project_with_dataset(client: TestClient, name: str = "Dynamic plan form") -> tuple[str, str]:
+    project = client.post("/api/projects", json={"name": name}).json()
+    dataset = client.post(
+        f"/api/projects/{project['id']}/datasets/csv",
+        json={
+            "name": "cohort.csv",
+            "content": (
+                "patient_id,age,sex,treatment,outcome,time,event,marker,q1,q2,q3\n"
+                "1,44,F,0,0,3,0,0.1,2,3,4\n"
+                "2,58,M,1,1,7,1,0.9,3,4,5\n"
+                "3,63,F,1,1,5,1,0.8,4,4,3\n"
+            ),
+        },
+    ).json()
+    return project["id"], dataset["id"]
+
+
+def _plan(client: TestClient, project_id: str, dataset_id: str) -> dict[str, object]:
+    response = client.post(
+        f"/api/projects/{project_id}/plans",
+        json={
+            "research_question": "治疗与临床结局的关联及预测性能如何？",
+            "dataset_id": dataset_id,
+        },
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+def test_skill_module_catalog_exposes_all_ready_modules_and_specialized_fields() -> None:
+    client = TestClient(app)
+    project_id, dataset_id = _project_with_dataset(client)
+
+    response = client.get(f"/api/projects/{project_id}/analysis-modules", params={"dataset_id": dataset_id})
+
+    assert response.status_code == 200
+    payload = response.json()
+    modules = {item["id"]: item for item in payload["modules"]}
+    assert payload["schema_version"] == "analysis-module-catalog/v1"
+    assert len(modules) == 19
+    assert set(modules) >= {
+        "descriptive", "logistic-regression", "survival", "factor-analysis",
+        "propensity-score", "sem", "network", "bayesian",
+    }
+    assert modules["logistic-regression"]["form"]["sections"]
+    assert any(field["path"] == "event_level" for section in modules["logistic-regression"]["form"]["sections"] for field in section["fields"])
+    assert any(field["kind"] == "scale-map" for section in modules["reliability-validity"]["form"]["sections"] for field in section["fields"])
+    assert any(field["kind"] == "model-syntax" for section in modules["sem"]["form"]["sections"] for field in section["fields"])
+    assert any(field["kind"] == "edge-list" for section in modules["bayesian"]["form"]["sections"] for field in section["fields"])
+    assert payload["dataset"]["id"] == dataset_id
+    assert {item["name"] for item in payload["dataset"]["variables"]} >= {"outcome", "treatment", "time"}
+
+
+def test_module_form_builds_a_safe_executable_skill_config_and_typed_plan() -> None:
+    client = TestClient(app)
+    project_id, dataset_id = _project_with_dataset(client)
+    plan = _plan(client, project_id, dataset_id)
+
+    response = client.put(
+        f"/api/projects/{project_id}/plans/{plan['id']}/module-form",
+        json={
+            "research": {
+                "title": "治疗与结局研究",
+                "primary_question": "治疗是否与临床结局有关？",
+                "design": "retrospective cohort",
+                "primary_objective": "估计治疗与结局的调整后关联",
+                "estimand_or_target": "adjusted odds ratio",
+            },
+            "variables": {
+                "id": "patient_id",
+                "primary_outcome": "outcome",
+                "secondary_outcomes": [],
+                "exposures": ["treatment"],
+                "covariates": ["age", "sex"],
+                "categorical": ["sex", "treatment"],
+                "grouping": [],
+                "time": "time",
+                "event": "event",
+                "reference_levels": {"treatment": "0", "sex": "F"},
+            },
+            "data_handling": {
+                "missing_strategy": "module_complete_case",
+                "multiple_testing_method": "holm",
+                "family_definition": "primary analysis family",
+            },
+            "selected_modules": ["descriptive", "logistic-regression"],
+            "module_parameters": {
+                "descriptive": {"continuous": ["age"], "categorical": ["sex", "treatment", "outcome"], "stratify_by": "treatment"},
+                "logistic-regression": {
+                    "outcome": "outcome", "event_level": "1", "predictors": ["treatment", "age", "sex"],
+                    "categorical": ["treatment", "sex"], "reference_levels": {"treatment": "0", "sex": "F"},
+                    "separation_strategy": "warn", "calibration_method": "apparent", "confidence_level": 0.95,
+                },
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    saved = response.json()
+    config = saved["config"]
+    skill = config["skill_config"]
+    assert skill["analysis"]["modules"] == ["descriptive", "logistic-regression"]
+    assert skill["analysis"]["parameters"]["logistic-regression"]["event_level"] == "1"
+    assert skill["input"]["path"].endswith("analysis.csv")
+    assert skill["runtime"]["auto_install_missing_packages"] is False
+    assert config["module_form"]["schema_version"] == "analysis-module-form/v1"
+    assert saved["analysis_plan"]["primary_outcomes"] == ["outcome"]
+    assert [step["method"] for step in saved["analysis_plan"]["analysis_steps"]] == ["descriptive", "logistic-regression"]
+    assert saved["status"] == "draft"
+    assert response.json()["form_validation"]["valid"] is True
+
+
+def test_module_form_rejects_unknown_variables_and_cross_project_plan_access() -> None:
+    client = TestClient(app)
+    project_id, dataset_id = _project_with_dataset(client)
+    plan = _plan(client, project_id, dataset_id)
+    invalid = client.put(
+        f"/api/projects/{project_id}/plans/{plan['id']}/module-form",
+        json={
+            "research": {"primary_question": "年龄与结局关系"},
+            "variables": {"primary_outcome": "not_in_dataset"},
+            "data_handling": {"missing_strategy": "module_complete_case"},
+            "selected_modules": ["linear-regression"],
+            "module_parameters": {"linear-regression": {"outcome": "not_in_dataset", "predictors": ["age"]}},
+        },
+    )
+    other_project_id, _ = _project_with_dataset(client, "Other private project")
+    foreign = client.put(
+        f"/api/projects/{other_project_id}/plans/{plan['id']}/module-form",
+        json={"research": {"primary_question": "不应访问"}, "selected_modules": ["descriptive"], "module_parameters": {"descriptive": {}}},
+    )
+
+    assert invalid.status_code == 422
+    assert "不存在" in str(invalid.json()["detail"])
+    assert foreign.status_code == 404
+
+
+def test_complex_module_form_preserves_structured_scales_syntax_edges_and_communities() -> None:
+    client = TestClient(app)
+    project_id, dataset_id = _project_with_dataset(client)
+    plan = _plan(client, project_id, dataset_id)
+    response = client.put(
+        f"/api/projects/{project_id}/plans/{plan['id']}/module-form",
+        json={
+            "research": {"primary_question": "验证量表结构并探索变量网络"},
+            "variables": {"primary_outcome": "outcome", "categorical": ["sex"]},
+            "data_handling": {"missing_strategy": "multiple_imputation", "multiple_testing_method": "holm"},
+            "selected_modules": ["reliability-validity", "factor-analysis", "sem", "network", "bayesian"],
+            "module_parameters": {
+                "reliability-validity": {"scales": {"Core scale": ["q1", "q2", "q3"]}, "ordinal_items": ["q1", "q2", "q3"]},
+                "factor-analysis": {"items": ["q1", "q2", "q3"], "efa": {"enabled": True, "factors": 1}, "cfa": {"enabled": False}},
+                "sem": {"model": "latent =~ q1 + q2 + q3\noutcome ~ latent", "ordered": ["q1", "q2", "q3"]},
+                "network": {"nodes": ["q1", "q2", "q3"], "communities": {"symptom": ["q1", "q2", "q3"]}},
+                "bayesian": {"nodes": ["age", "treatment", "outcome"], "whitelist": [["treatment", "outcome"]], "blacklist": [["outcome", "age"]]},
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    parameters = response.json()["config"]["skill_config"]["analysis"]["parameters"]
+    assert parameters["reliability-validity"]["scales"]["Core scale"] == ["q1", "q2", "q3"]
+    assert parameters["factor-analysis"]["efa"]["factors"] == 1
+    assert "latent =~" in parameters["sem"]["model"]
+    assert parameters["network"]["communities"]["symptom"] == ["q1", "q2", "q3"]
+    assert parameters["bayesian"]["whitelist"] == [["treatment", "outcome"]]
