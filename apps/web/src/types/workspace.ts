@@ -5,6 +5,7 @@ export type DatasetProfileSummary = {
   rows: number
   columns: number
   source_format?: string
+  source_name?: string
   variables?: Array<{ name: string; missing_n: number; missing_pct: number }>
 }
 export type Dataset = { id: string; name: string; profile: DatasetProfileSummary }

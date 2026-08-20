@@ -75,6 +75,6 @@ MedStatForge/
 - 数据库结构仅由 Alembic 升级；LangGraph checkpointer 表由 `PostgresSaver` 管理。
 - `artifact_versions` 仅保存 canonical JSON 的哈希、版本关系与安全元数据，不保存患者级行、文献块或 extracted text。
 - 前端 Research Review Dock 只是 ProjectState / SessionState / SSE 的受限可视化投影：它可启动工作流、恢复 HITL、查阅制品和证据，但不能绕过“统计方案”页的独立执行确认。
-- 数据盘点支持 CSV、TSV、TXT、DAT、XLSX、JSON、JSONL：原始私有文件与规范化 `analysis.csv` 同时存放于项目卷，只有后者进入 Worker；无法可靠识别 DAT/TXT 分隔符时会拒绝而不猜测字段。
+- 数据盘点采用格式注册表，覆盖分隔文本、XLSX/XLS/XLSB/ODS、Parquet/Feather/Arrow/ORC、SPSS/Stata/SAS、R、ARFF、SQLite、HTML/XML 与 Avro；原始私有文件与规范化 `analysis.csv` 同时存放于项目卷，只有后者进入 Worker。多表容器必须显式选择数据表，无法可靠识别 DAT/TXT 分隔符时会拒绝而不猜测字段。
 
-详细模块索引见 [docs/CURRENT_PROJECT_DIRECTORY.md](docs/CURRENT_PROJECT_DIRECTORY.md)，前端审阅交互见 [docs/FRONTEND_RESEARCH_REVIEW.md](docs/FRONTEND_RESEARCH_REVIEW.md)，状态治理细节见 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [docs/ARCHITECTURE_GAP_ANALYSIS.md](docs/ARCHITECTURE_GAP_ANALYSIS.md)。
+详细模块索引见 [docs/CURRENT_PROJECT_DIRECTORY.md](docs/CURRENT_PROJECT_DIRECTORY.md)，前端审阅交互见 [docs/FRONTEND_RESEARCH_REVIEW.md](docs/FRONTEND_RESEARCH_REVIEW.md)，数据格式与安全边界见 [docs/DATA_INGESTION_FORMATS.md](docs/DATA_INGESTION_FORMATS.md)，状态治理细节见 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [docs/ARCHITECTURE_GAP_ANALYSIS.md](docs/ARCHITECTURE_GAP_ANALYSIS.md)。

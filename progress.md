@@ -207,3 +207,10 @@
 - API 在项目私有卷保存原始文件，再确定性规范化为 UTF-8 `analysis.csv`；DatasetProfile 继续只保存样本量、变量数和缺失汇总，不保留行值。Worker 始终只读取规范化路径，既有统计执行链路无需为格式分叉。
 - `.dat` / `.txt` 必须通过一致字段数与可靠分隔符检测；不明确、单列或字段数不一致时返回可理解的 422，不会静默猜测字段。XLSX 读取首个非空工作表；JSON/JSONL 仅接受对象记录集合。
 - 容器 API 新增 XLSX、DAT 和歧义 DAT 回归；隔离全量 API 为 `75 passed, 5 skipped`。Vue 单测及生产构建通过，API/Web 镜像均已重建。
+
+## 2026-08-20：研究数据格式注册表扩展
+
+- 数据盘点从少量文本格式升级为容器内格式注册表：支持 CSV/TSV/TAB/TXT/DAT/PSV、JSON/JSONL/NDJSON、XLSX/XLS/XLSM/XLSB/ODS、Parquet/PQ/Feather/Arrow/IPC/ORC、SPSS SAV/ZSAV/POR、Stata DTA、SAS SAS7BDAT/S7BDAT/XPT、R RDS/RDA/RDATA、ARFF、SQLite、HTML/XML、Avro，以及受上限保护的 CSV/JSON GZIP。
+- 所有来源都在 API 容器的只读解析器中转换为 UTF-8 `analysis.csv`；原始私有文件保留用于审计，Redis Worker 与医学统计 skill 保持只读取这一标准输入。新增格式不会让患者行、工作簿宏、数据库 SQL 或 Python/R 序列化对象进入 Agent。
+- 多工作表 Excel、多对象 RData、多表 SQLite、多 HTML 表不会默认选取首个表；API 返回候选名称，前端提供“工作表 / 数据表名称”重试入口。文件仍受 50MB 上传、250MB 解压/规范化、200 万行和 2,000 列保护。
+- TDD：先以 `69a74ae` 提交格式注册与 Stata/Parquet RED 覆盖；后续容器回归验证 SPSS、SAS XPT、RDS、Feather、Arrow、ORC、Avro、SQLite、ARFF、HTML/XML、GZIP 和多表显式选择，`9 passed`。

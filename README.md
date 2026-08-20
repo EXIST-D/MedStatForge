@@ -8,9 +8,11 @@
 2. 上传 PDF、DOCX、XLSX、CSV、Markdown、R/Python 或纯文本，提取文本并按章节持久化切块。
 3. 将资源块写入 Milvus 的稠密索引，并与项目内 BM25 通过 RRF 融合；Milvus 不可用时 API 明确返回 `lexical_fallback`。
 4. 根据块级引用生成可审阅的 `MethodProfile`，不会把模型结论当作文献事实。
-5. CSV 数据只产生聚合盘点；原始患者级行不会包含在 profile 响应中。
+5. CSV、Excel、SPSS、Stata、SAS、R、Parquet/Feather/Arrow/ORC、SQLite、ARFF、HTML/XML 与 Avro 等表格数据只产生聚合盘点；原始患者级行不会包含在 profile 响应中。所有格式会被私有地规范化为内部 CSV，再交给 Worker。
 6. Redis Worker 运行仓库内固定的 `medical-analysis-orchestrator` 快照的 `inspect → recommend → confirm → execute` 脚本；未经确认的方案不能执行。
 7. Vue 3 源码提供项目、知识库、数据盘点、自然语言方案入口、表单化 Logistic 方案审阅、确认门和运行状态界面。
+
+数据格式、上限、多表选择和拒绝格式见 [docs/DATA_INGESTION_FORMATS.md](docs/DATA_INGESTION_FORMATS.md)。
 
 ## 启动
 
