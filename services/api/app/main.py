@@ -29,6 +29,7 @@ from app.database import (
 from app.contracts import AnalysisPlanDraft, DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan, ScientificWritingRequirements
 from app.contracts.adapters import dataset_profile_from_legacy, method_profile_from_legacy
 from app.document_parser import document_chunks, section_chunks
+from app.dataset_ingestion import DatasetFormatError, SUPPORTED_DATASET_SUFFIXES, normalize_dataset
 from app.profiles import csv_profile, method_profile
 from app.queueing import enqueue
 from app.skill_adapter import confirm as confirm_skill
@@ -73,7 +74,7 @@ from app.workflow_replay import replay_workflow_state
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
 allowed_resource_suffixes = {".txt", ".md", ".csv", ".py", ".r", ".pdf", ".docx", ".xlsx", ".xls", ".html", ".htm"}
-allowed_dataset_suffixes = {".csv"}
+allowed_dataset_suffixes = SUPPORTED_DATASET_SUFFIXES
 cors_origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if item.strip()]
 app = FastAPI(title="MedStatForge API", version="0.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
@@ -1975,6 +1976,42 @@ def inspect_csv_dataset(project_id: str, payload: CsvDatasetInput) -> dict[str, 
         "name": dataset.name,
         "storage_path": dataset.storage_path,
         "profile": profile,
+        "dataset_profile": dataset_profile_from_legacy(profile, dataset_id=dataset.id, sha256=dataset.content_sha256).model_dump(mode="json"),
+    }
+
+
+@app.post("/api/projects/{project_id}/datasets/upload", status_code=status.HTTP_201_CREATED)
+async def upload_dataset(project_id: str, file: UploadFile = File(...)) -> dict[str, object]:
+    """Keep the original private source, but run every Worker path on normalized CSV."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+    filename = Path(file.filename or "dataset").name
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=422, detail="数据文件不能为空")
+    if len(raw) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="数据文件超过 50MB 上限")
+    try:
+        normalized = normalize_dataset(raw, filename)
+        profile = csv_profile(normalized.csv_content)
+    except (DatasetFormatError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    dataset = DatasetRecord(id=_id(), project_id=project_id, name=filename, storage_path="", content_sha256=_digest(raw), profile_json=json.dumps({**profile, "source_format": normalized.source_format}, ensure_ascii=False))
+    dataset_dir = storage_root / "projects" / project_id / "datasets" / dataset.id
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+    (dataset_dir / f"source{Path(filename).suffix.lower()}").write_bytes(raw)
+    normalized_path = dataset_dir / "analysis.csv"
+    normalized_path.write_text(normalized.csv_content, encoding="utf-8", newline="")
+    dataset.storage_path = str(normalized_path)
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        session.add(dataset)
+        session.flush([dataset])
+        _record_dataset_artifacts(session, dataset, profile, reason="dataset_normalized")
+        persist_project_state(session, project_id, reason="dataset_normalized")
+    return {
+        "id": dataset.id, "name": dataset.name, "storage_path": dataset.storage_path,
+        "source_format": normalized.source_format, "profile": {**profile, "source_format": normalized.source_format},
         "dataset_profile": dataset_profile_from_legacy(profile, dataset_id=dataset.id, sha256=dataset.content_sha256).model_dump(mode="json"),
     }
 
