@@ -35,6 +35,7 @@ MedStatForge/
 │  │  ├─ contracts/                   # Pydantic 研究/统计 Contract
 │  │  ├─ state_service.py             # 统一 ProjectState / SessionState 与不可变快照
 │  │  ├─ trace_events.py              # sse-event/v1 信封、事件脱敏与 timeline
+│  │  ├─ agent_evaluations.py         # 黄金 Specialist 指标、版本化评测报告
 │  │  ├─ prompts.py                   # 代码审阅下的 prompt key/version/hash
 │  │  ├─ prompt_registry.py           # prompt_definitions 启动登记与审计
 │  │  ├─ model_router.py              # 角色模型路由、fallback 与无敏感遥测
@@ -64,6 +65,7 @@ MedStatForge/
 - `ProjectState` 和 `SessionState` 只保存项目制品引用、摘要、当前结构化意图、选择与 HITL；正文块、原始数据和模型输入输出不进入状态对象或版本索引。
 - `MethodSynthesis` / `ReproductionPlan` 是独立、版本化的研究制品：前者并行汇总私有论文的结构化方法，后者仅把方法需求保守映射到 DatasetProfile；二者都不能确认或执行统计。
 - SSE 使用兼容的 `sse-event/v1` 信封；token 为临时传输事件，持久 timeline 只保留脱敏操作事件。
+- `research-agent-golden-v1` 以合成 Contract fixture 真实运行五类 Specialist，并以 suite hash、阈值和 append-only artifact 记录指标；`sse-sequence/v1` 对 wire 与回放 timeline 执行顺序验证。
 - Prompt 是 Git 审阅的 code-owned 版本；模型路由可按角色的 `.env` JSON/覆盖变量配置，遥测从不保存密钥、输入或输出正文。
 - Agent 只能使用受限读取/草案 Tool；`confirm` 与 `execute` 不属于 LLM Tool。
 - 统计执行固定为 `inspect -> recommend -> validate -> human confirm -> Redis Worker -> skill`。

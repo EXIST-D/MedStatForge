@@ -86,9 +86,13 @@ class ResearchAgentUpgradeTests(unittest.TestCase):
             [],
         ))
 
-        self.assertEqual(events[0]["type"], "rag_step")
-        self.assertEqual(events[0]["step"]["label"], "请求已接收，正在准备回答")
+        self.assertEqual(events[0]["type"], "task_created")
+        self.assertEqual(events[1]["type"], "route_selected")
+        self.assertEqual(events[2]["type"], "agent_started")
+        opening = next(event for event in events if event["type"] == "rag_step")
+        self.assertEqual(opening["step"]["label"], "请求已接收，正在准备回答")
         self.assertTrue(any(event["type"] == "content" for event in events))
+        self.assertEqual(events[-2]["type"], "agent_completed")
         self.assertEqual(events[-1]["type"], "done")
 
     def test_complex_rag_uses_a_langgraph_orchestration_graph(self) -> None:

@@ -84,6 +84,11 @@ class SpecialistContext:
     interpretation: dict[str, Any] | None = None
     evidence_map: dict[str, Any] | None = None
     writing_requirements: dict[str, Any] | None = None
+    # Golden/replay evaluation uses the exact Specialist code path but must be
+    # reproducible and never spend a configured provider budget.  This flag
+    # disables optional model enrichment only; it does not change a
+    # Specialist's Contract, tools or safety boundaries.
+    allow_model: bool = True
 
 
 @dataclass
@@ -140,8 +145,13 @@ def invoke_structured_model(
     payload: dict[str, Any],
     state: SpecialistWorkingState,
     model_context: ModelCallContext | None = None,
+    allow_model: bool = True,
 ) -> tuple[T | None, dict[str, Any]]:
     """Optionally enrich a deterministic artifact with a typed model response."""
+    if not allow_model:
+        state.model_error = "disabled_by_runtime_context"
+        state.emit("model_skipped", reason="disabled_by_runtime_context")
+        return None, {"model": None, "applied": False, "error": "disabled_by_runtime_context"}
     route_context = model_context or ModelCallContext(project_id=state.project_id, task_id=state.task_id)
     spec = prompt(definition.prompt_key)
     routes = list(chat_models(definition.model_role))

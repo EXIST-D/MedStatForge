@@ -16,6 +16,7 @@ MedStatForge/
 │  ├─ ARCHITECTURE_GAP_ANALYSIS.md            # 方案与当前实现的差距、阶段状态
 │  ├─ STATEFUL_AGENT_FOUNDATION.md             # 状态、版本、SSE、Prompt、模型路由契约
 │  ├─ METHOD_SYNTHESIS_AND_REPRODUCTION.md     # 多文献 Map-Reduce 与保守复现映射
+│  ├─ GOLDEN_EVALUATION_AND_SSE_REGRESSION.md  # 黄金指标、SSE 生命周期和 E2E 契约
 │  └─ CURRENT_PROJECT_DIRECTORY.md             # 本文件：实际项目框架索引
 ├─ integrations/
 │  └─ medical-analysis-skill/      # 随 Worker 镜像发布的医学统计 skill 快照
@@ -28,6 +29,7 @@ MedStatForge/
 │  │  │  ├─ artifact_versions.py    # append-only 制品版本哈希与父版本链
 │  │  │  ├─ state_service.py        # reference-only ProjectState/SessionState 与快照
 │  │  │  ├─ trace_events.py         # sse-event/v1 信封、脱敏 timeline 事件
+│  │  │  ├─ agent_evaluations.py    # 合成黄金 fixture、专业指标和评测报告
 │  │  │  ├─ prompts.py              # code-owned prompt key/version/SHA-256
 │  │  │  ├─ prompt_registry.py      # prompt_definitions 不可变登记
 │  │  │  ├─ model_router.py         # role route、fallback、无敏感模型调用遥测

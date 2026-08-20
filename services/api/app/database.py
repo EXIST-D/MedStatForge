@@ -186,6 +186,8 @@ class EvaluationRunRecord(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     suite_version: Mapped[str] = mapped_column(String(40), nullable=False)
+    suite_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    run_kind: Mapped[str] = mapped_column(String(48), nullable=False, default="agent_regression", index=True)
     report_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -269,6 +271,7 @@ class WorkflowEventRecord(Base):
     schema_version: Mapped[str] = mapped_column(String(40), nullable=False, default="sse-event/v1")
     payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     user_visible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    sequence_no: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

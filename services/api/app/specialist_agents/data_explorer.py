@@ -39,7 +39,11 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
     item = selected[0]
     deterministic = item.get("dataset_profile") or dataset_profile_from_legacy(item.get("profile", {}), dataset_id=str(item.get("id")), sha256=str(item.get("sha256") or "")).model_dump(mode="json")
     fallback = DatasetProfile.model_validate(deterministic)
-    enriched, model_meta = invoke_structured_model(DEFINITION, DatasetProfile, question=context.question, payload={"dataset_profile": fallback.model_dump(mode="json")}, state=state)
+    enriched, model_meta = invoke_structured_model(
+        DEFINITION, DatasetProfile, question=context.question,
+        payload={"dataset_profile": fallback.model_dump(mode="json")}, state=state,
+        allow_model=context.allow_model,
+    )
     output = enriched or fallback
     output = output.model_copy(update={"dataset_id": str(item.get("id"))})
     result = finish_result(

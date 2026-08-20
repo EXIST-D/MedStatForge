@@ -491,24 +491,70 @@ class QualityGateResult(ContractModel):
 
 class EvaluationCase(ContractModel):
     case_id: str
-    category: Literal["security", "routing", "contract", "grounding"]
+    category: Literal[
+        "security", "routing", "contract", "grounding", "methodology",
+        "data_explorer", "statistical_planner", "result_interpreter",
+        "scientific_writing", "sse",
+    ]
     description: str
     expected: str
+    fixture_id: str | None = None
+    required_metrics: list[str] = Field(default_factory=list)
+
+
+class EvaluationMetric(ContractModel):
+    """One bounded, reproducible Agent-quality measurement.
+
+    Scores deliberately refer only to fixture identifiers and Contract-level
+    output.  They never contain an uploaded document excerpt or patient row.
+    """
+
+    metric_id: str
+    score: float = Field(ge=0.0, le=1.0)
+    threshold: float = Field(ge=0.0, le=1.0)
+    operator: Literal["gte", "lte"] = "gte"
+    passed: bool
+    numerator: int | None = Field(default=None, ge=0)
+    denominator: int | None = Field(default=None, ge=0)
+    detail: str = ""
 
 
 class EvaluationCaseResult(ContractModel):
     case_id: str
     passed: bool
     detail: str
+    metrics: list[EvaluationMetric] = Field(default_factory=list)
+    duration_ms: int | None = Field(default=None, ge=0)
+    artifact_refs: list[str] = Field(default_factory=list)
 
 
 class AgentEvaluationReport(ContractModel):
     evaluation_id: str
     project_id: str
     suite_version: str
+    suite_sha256: str = ""
+    run_kind: Literal["agent_regression", "golden_agent_evaluation", "sse_sequence_regression"] = "agent_regression"
+    execution_mode: Literal["deterministic", "model_opt_in"] = "deterministic"
     cases: list[EvaluationCaseResult] = Field(default_factory=list)
+    metric_summary: list[EvaluationMetric] = Field(default_factory=list)
     passed: bool
     failed_case_ids: list[str] = Field(default_factory=list)
+    duration_ms: int | None = Field(default=None, ge=0)
+    created_at: datetime = Field(default_factory=_utc_now)
+
+
+class SSESequenceReport(ContractModel):
+    """Validation report for one real SSE transport or persisted timeline."""
+
+    sequence_version: Literal["sse-sequence/v1"] = "sse-sequence/v1"
+    project_id: str
+    session_id: str | None = None
+    task_id: str | None = None
+    event_count: int = Field(ge=0)
+    transport_mode: Literal["transport", "persisted_operational_timeline"]
+    passed: bool
+    violations: list[str] = Field(default_factory=list)
+    observed_event_types: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=_utc_now)
 
 

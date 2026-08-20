@@ -67,12 +67,13 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
         plan_id=task.task_id,
         project_id=context.project_id,
         research_question=context.question,
-        study_design="待研究者确认",
+        study_design=next((item.study_design for item in method_contracts if item.study_design), "待研究者确认"),
         primary_outcomes=dataset.candidate_outcomes if dataset else [],
         exposures=dataset.candidate_exposures if dataset else [],
         groups=dataset.candidate_groups if dataset else [],
         covariates=dataset.candidate_covariates if dataset else [],
         analysis_steps=steps,
+        missing_data_strategy=next((item.missing_data_strategy for item in method_contracts if item.missing_data_strategy), None),
         data_feasibility=[
             "仅基于聚合盘点，变量语义和可用性仍需研究者确认",
             *([f"已参考 MethodSynthesis：{synthesis.synthesis_id}"] if synthesis else []),
@@ -91,6 +92,7 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
                  "reproduction_plan": reproduction.model_dump(mode="json") if reproduction else None,
                  "draft": deterministic.model_dump(mode="json")},
         state=state,
+        allow_model=context.allow_model,
     )
     output = enriched or deterministic
     output = output.model_copy(update={"plan_id": deterministic.plan_id, "project_id": context.project_id, "status": "draft"})

@@ -1,5 +1,14 @@
 # 工作进度
 
+## 2026-08-20：黄金评测与 SSE 顺序回归
+
+- 新增 `research-agent-golden-v1`：5 个 code-owned 合成 Contract fixture 实际运行 Methodology、Data Explorer、Statistical Planner、Result Interpretation、Scientific Writing Specialist；测试过程不发送用户文献、患者行或 Prompt 正文，也不调用模型。
+- 将方案要求的专业指标落地为有阈值的结构化 `EvaluationMetric`：方法设计/召回/精确率/证据锚定、数据变量/角色/质量、方案适切性/运行时兼容/安全、结果数字/方向/CI/因果边界、写作声明/引用/一致性。
+- `agent_evaluations` 增加 `suite_sha256` 与 `run_kind`，Alembic `20260820_05` 管理升级；Alembic `20260820_06` 让每个持久 SSE 会话拥有显式、连续的 `sequence_no`，不再依赖同微秒时间戳排序。黄金报告和 SSE 报告均写入 append-only `artifact_versions`，仅保存分数、阈值、ID 与制品引用。
+- SSE 协议补齐 `task.created -> route.selected -> agent.started -> ... -> agent.completed -> response.completed` 生命周期；每次 stream 生成独立 `task_id`，长期会话的 sequence audit 默认只验证最近一次流（也可定向 task），保留 Vue 兼容 legacy `type`，并新增 `sse-sequence/v1` wire/持久 timeline 校验。
+- 新增真实 API E2E：创建项目与会话、消费 `/chat/stream`、验证 SSE 包络与顺序、重载持久会话/时间线、运行 sequence audit，并验证跨项目 session 拒绝。
+- 文档：`docs/GOLDEN_EVALUATION_AND_SSE_REGRESSION.md`。
+
 ## 2026-08-20：多篇论文方法综合与复现映射（方案第 14/15/57/58 节）
 
 - 实现 `Methodology Agent × N -> MethodProfile[] -> MethodSynthesis`：最多 4 路并行，随后只以 Pydantic Contract 做确定性 Reduce；输出共同/差异方法、结局/协变量、预处理/敏感性模式、冲突、未知项与医学统计 skill 候选。所选文献的检索无命中时，仅在其自身章节块内保守回退，不会误报无方法证据。

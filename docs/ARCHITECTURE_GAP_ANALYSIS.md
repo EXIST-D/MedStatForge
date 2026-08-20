@@ -51,7 +51,7 @@ Research Orchestrator
 | Worker | Redis `BLPOP` 消费，调用独立 medical-analysis skill | 与方案的 Runtime 边界一致 |
 | SSE | 已有 token、tool、RAG trace、HITL、done 事件 | 需要扩展为 Parent Graph 事件，但协议不能退化 |
 | 项目隔离 | 资源、数据、计划、运行、解读、EvidenceMap、草稿均按 `project_id` 查询 | Phase 5 已补充结果与草稿的隔离测试 |
-| 可观测与评测 | `agent_traces`、`workflow_replays`、`agent_evaluations` | Phase 6 已完成确定性基线，模型质量评测仍待 fixture |
+| 可观测与评测 | `agent_traces`、`workflow_replays`、`agent_evaluations`、SSE sequence validator | Phase 6 已完成确定性基线、五类 Specialist 黄金 Contract fixture 与真实 SSE E2E 回归 |
 
 ## 3. 当前缺失或不完整
 
@@ -92,9 +92,13 @@ AgentTask / AgentResult
 - [x] API、主 Agent function tool、ProjectState、artifact_versions、Alembic revision 和 Parent Graph 全部接入；不会创建、确认或执行统计任务。
 - [x] Durable workflow regression 验证 Methodology evidence 片段不进入 checkpoint / workflow state。
 
-### 3.5 质量门仍缺少黄金质量评测
+### 3.5 黄金评测与 SSE 顺序回归已完成
 
-统计确认门、运行回放、统一 artifact 版本索引与 SSE 顺序回归现已具备；尚缺基于黄金文献/结果的 grounding、引用完整性、方法一致性和成本质量评测。
+- [x] `research-agent-golden-v1` 用合成、版本化 Contract fixture 真实运行五类 Specialist，不读取用户文献/数据也不调用模型。
+- [x] 覆盖方案指定的 Methodology、Data Explorer、Planner、Result Interpreter、Writing 的专业质量指标；正向质量和不安全率使用独立阈值。
+- [x] 每个报告保存 suite SHA-256、运行类型、指标、耗时与制品引用，并进入 `artifact_versions`。
+- [x] `sse-sequence/v1` 校验 wire 与持久化 timeline 的开始、先后关系、ID、时间和完成语义；真实 API E2E 覆盖会话恢复及跨项目拒绝。
+- [ ] 真实模型的盲测集、人工标注 adjudication、token 用量/成本上报属于显式 opt-in 的后续 suite，不能混入确定性基线。
 
 ## 4. 重要架构决策
 
@@ -151,14 +155,16 @@ AgentTask / AgentResult
 - [x] `evidence_maps`、`scientific_drafts` 持久化，项目隔离和审批哈希失效都有回归测试
 - [ ] 接入有人工审阅记录的稿件版本和文献 EvidenceBundle 引用
 
-### Phase 6：Evaluation + Observability（已完成确定性基线）
+### Phase 6：Evaluation + Observability（已完成确定性基线与黄金 Contract 评测）
 
 - [x] Session、SSE 与 Parent Workflow 写入不含正文/token 的项目级 Agent Trace
 - [x] Trace API 按 project/session 隔离，跨项目 ID 不泄漏
 - [x] Workflow replay 仅校验持久化 Contract、工具白名单和状态指纹，不重跑模型或统计任务
 - [x] Agent regression v1 覆盖安全权限、路由、Specialist Contract 与结果/写作产物边界
 - [x] Phase 6 Trace、回放、评测端到端回归测试
-- [ ] 基于黄金文献与黄金结果的模型质量 fixture、召回/grounding 指标及成本报告
+- [x] 基于合成黄金 Contract 的方法/数据/方案/结果/写作质量 fixture、grounding 与安全指标报告
+- [x] 真实 `/chat/stream` wire + 持久化 timeline 的 SSE 生命周期顺序 E2E 回归
+- [ ] 真实模型的人工标注盲测、检索语料集和 token 成本报告（需单独 opt-in，避免把私有资料或成本混入基线）
 - [x] HITL 暂停、项目范围恢复、重复恢复拒绝与 SQLite 测试替代 saver 回归
 
 ### 后续阶段

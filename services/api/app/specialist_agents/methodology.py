@@ -58,8 +58,21 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
         on_step({"type": "specialist_step", "agent": DEFINITION.agent_type, "label": "正在提取文献方法", "task_id": task.task_id})
 
     scoped_chunks = [item for item in context.chunks if not context.resource_id or item.get("resource_id") == context.resource_id]
-    rag_result = run_rag(context.project_id, context.question, scoped_chunks, top_k=12, on_step=on_step)
-    trace, docs = rag_result["trace"], rag_result["results"]
+    if context.allow_model:
+        rag_result = run_rag(context.project_id, context.question, scoped_chunks, top_k=12, on_step=on_step)
+        trace, docs = rag_result["trace"], rag_result["results"]
+    else:
+        # Deterministic regression fixtures are deliberately pre-scoped to one
+        # synthetic document.  Skipping the model-assisted RAG graph here
+        # keeps the evaluation hermetic even when a local deployment has real
+        # FAST/GRADE models configured; it does not relax the Specialist's
+        # evidence-only Contract.
+        trace, docs = {
+            "trace_id": None,
+            "retrieval_status": "fixture_pre_scoped",
+            "recall_count": len(scoped_chunks),
+            "evaluation_mode": "deterministic",
+        }, list(scoped_chunks)
     state.emit("retrieval_completed", recall_count=len(docs), trace_status=trace.get("retrieval_status"))
     # A paper selected explicitly by the researcher is already a bounded
     # private scope.  If a natural-language query has no lexical/vector hit
@@ -89,6 +102,7 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
         question=context.question,
         payload={"deterministic_profile": deterministic.model_dump(mode="json"), "evidence": bundle.model_dump(mode="json")},
         state=state,
+        allow_model=context.allow_model,
     )
     output = enriched or deterministic
     # Identity and project scope are controlled by the application, never by
@@ -136,6 +150,7 @@ def run_many(
             project_context=context.project_context,
             dataset_id=context.dataset_id,
             resource_id=resource_id,
+            allow_model=context.allow_model,
         )
         return run(scoped_context, on_step=on_step)
 

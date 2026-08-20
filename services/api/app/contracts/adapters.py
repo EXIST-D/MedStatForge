@@ -12,6 +12,7 @@ from .models import (
     DatasetProfile,
     MethodProfile,
     StatisticalMethod,
+    VariableRole,
     VariableProfile,
 )
 
@@ -52,6 +53,16 @@ def method_profile_from_legacy(profile: Mapping[str, Any], *, resource_id: str |
             "profile_id": contract.profile_id or str(resource_id or "unknown"),
             "document_id": str(resource_id or contract.document_id or "unknown"),
         })
+    variables: list[VariableRole] = []
+    for item in profile.get("variables") or []:
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("name") or "").strip()
+        role = str(item.get("role") or "unknown")
+        if name and role in {"outcome", "exposure", "predictor", "covariate", "mediator", "moderator", "group", "time", "event", "unknown"}:
+            variables.append(VariableRole(name=name, role=role, evidence_type="extracted"))
+    outcomes = [item.name for item in variables if item.role == "outcome"]
+    covariates = [item.name for item in variables if item.role == "covariate"]
     methods: list[StatisticalMethod] = []
     evidence_refs: list[str] = []
     for index, item in enumerate(profile.get("methods") or []):
@@ -63,6 +74,8 @@ def method_profile_from_legacy(profile: Mapping[str, Any], *, resource_id: str |
         methods.append(StatisticalMethod(
             method=str(item.get("label") or "unknown"),
             purpose="论文证据中的统计方法",
+            outcome=outcomes,
+            covariates=covariates,
             evidence_refs=[ref],
             evidence_type="extracted",
         ))
@@ -70,6 +83,11 @@ def method_profile_from_legacy(profile: Mapping[str, Any], *, resource_id: str |
     return MethodProfile(
         profile_id=identifier,
         document_id=str(profile.get("resource_id") or resource_id or "unknown"),
+        study_design=str(profile["study_design"]) if profile.get("study_design") else None,
+        sample_size=int(profile["sample_size"]) if profile.get("sample_size") else None,
+        primary_outcomes=outcomes,
+        variables=variables,
+        missing_data_strategy=str(profile["missing_data_strategy"]) if profile.get("missing_data_strategy") else None,
         statistical_methods=methods,
         evidence_refs=evidence_refs,
         confidence=0.5 if methods else 0.0,
@@ -97,6 +115,25 @@ def dataset_profile_from_legacy(profile: Mapping[str, Any], *, dataset_id: str, 
     excluded = {name for name in names if lower_names[name] in {"id", "patient_id", "subject_id", "编号"}}
     exposures = [name for name in names if name not in excluded and name not in outcomes and name not in groups][:1]
     covariates = [name for name in names if name not in excluded and name not in outcomes and name not in groups and name not in exposures]
+    time_values = [name for name in names if any(token in lower_names[name] for token in ("time", "followup", "duration", "时间"))]
+    event_values = [name for name in names if any(token in lower_names[name] for token in ("event", "death", "status", "事件", "结局"))]
+    role_map: dict[str, list[str]] = {name: [] for name in names}
+    for name in outcomes:
+        role_map[name].append("outcome")
+    for name in groups:
+        role_map[name].append("group")
+    for name in exposures:
+        role_map[name].append("exposure")
+    for name in covariates:
+        role_map[name].append("covariate")
+    for name in time_values:
+        role_map[name].append("time")
+    for name in event_values:
+        role_map[name].append("event")
+    variables = [item.model_copy(update={
+        "possible_role": role_map.get(item.name, []),
+        "semantic_type": "identifier" if item.name in excluded else ("outcome" if item.name in outcomes else None),
+    }) for item in variables]
     return DatasetProfile(
         dataset_id=dataset_id,
         sha256=sha256,
@@ -107,6 +144,8 @@ def dataset_profile_from_legacy(profile: Mapping[str, Any], *, dataset_id: str, 
         candidate_exposures=exposures,
         candidate_groups=groups,
         candidate_covariates=covariates,
+        candidate_time_variables=time_values,
+        candidate_event_variables=event_values,
         data_quality_warnings=["MVP 盘点只返回聚合信息，变量语义仍需研究者确认"],
     )
 

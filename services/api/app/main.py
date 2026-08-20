@@ -50,7 +50,7 @@ from app.state_service import (
     build_project_state, build_session_state, persist_project_state, project_state_snapshot_dict,
     update_session_state,
 )
-from app.trace_events import list_events, normalize_event, persist_event
+from app.trace_events import list_events, normalize_event, persist_event, validate_sse_sequence
 from app.scientific_outputs import (
     build_evidence_map,
     result_bundle_from_records,
@@ -59,7 +59,15 @@ from app.scientific_outputs import (
     validate_result_bundle,
     validate_scientific_draft,
 )
-from app.agent_evaluations import SUITE_VERSION, catalog as evaluation_catalog, run_agent_regression
+from app.agent_evaluations import (
+    GOLDEN_SUITE_VERSION,
+    SUITE_VERSION,
+    catalog as evaluation_catalog,
+    golden_catalog as golden_evaluation_catalog,
+    golden_suite_sha256,
+    run_agent_regression,
+    run_golden_evaluation,
+)
 from app.workflow_replay import replay_workflow_state
 
 
@@ -1344,10 +1352,10 @@ def update_research_session_state(project_id: str, session_id: str, payload: Ses
 
 
 @app.get("/api/projects/{project_id}/sessions/{session_id}/events")
-def list_session_events(project_id: str, session_id: str, limit: int = 200) -> dict[str, object]:
+def list_session_events(project_id: str, session_id: str, task_id: str | None = None, limit: int = 200) -> dict[str, object]:
     with SessionLocal() as session:
         _session_or_404(session, project_id, session_id)
-        return {"events": list_events(session, project_id=project_id, session_id=session_id, limit=limit)}
+        return {"events": list_events(session, project_id=project_id, session_id=session_id, task_id=task_id, limit=limit)}
 
 
 @app.post("/api/projects/{project_id}/sessions/{session_id}/messages")
@@ -1372,6 +1380,7 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
         note = record.persistent_note
         project_context = _agent_project_context(session, project_id)
         session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=message, metadata_json="{}"))
+        stream_task_id = _id()
 
     def generate():
         events: list[dict[str, object]] = []
@@ -1390,7 +1399,7 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
                 draft_creator=draft_creator, method_synthesis_creator=method_synthesis_creator,
                 reproduction_plan_creator=reproduction_plan_creator, session_id=session_id,
             ):
-                envelope = normalize_event(event, project_id=project_id, session_id=session_id)
+                envelope = normalize_event(event, project_id=project_id, session_id=session_id, task_id=stream_task_id)
                 events.append(envelope)
                 yield f"id: {envelope['event_id']}\nevent: {envelope['event_type']}\ndata: {json.dumps(envelope, ensure_ascii=False)}\n\n"
             # ``content`` is deliberately token-streamed (the same contract as
@@ -1420,6 +1429,7 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
                 persist_event(session, event)
             update_session_state(
                 session, record, pending_hitl=hitl or {},
+                active_task_id=stream_task_id,
                 current_intent=_session_intent(
                     tool_calls=calls, has_rag=bool(trace),
                     has_plan="create_analysis_plan_draft" in calls,
@@ -1478,19 +1488,99 @@ def get_agent_evaluation_cases() -> dict[str, object]:
     return {"suite_version": SUITE_VERSION, "cases": [item.model_dump(mode="json") for item in evaluation_catalog()]}
 
 
+@app.get("/api/evaluations/golden-cases")
+def get_golden_evaluation_cases() -> dict[str, object]:
+    """Expose fixture metadata, never fixture source text or patient-level data."""
+    return {
+        "suite_version": GOLDEN_SUITE_VERSION,
+        "suite_sha256": golden_suite_sha256(),
+        "execution_mode": "deterministic",
+        "cases": [item.model_dump(mode="json") for item in golden_evaluation_catalog()],
+    }
+
+
+def _persist_evaluation_report(session, project_id: str, report, *, artifact_reason: str) -> None:
+    session.add(EvaluationRunRecord(
+        id=report.evaluation_id,
+        project_id=project_id,
+        suite_version=report.suite_version,
+        suite_sha256=report.suite_sha256,
+        run_kind=report.run_kind,
+        report_json=json.dumps(report.model_dump(mode="json"), ensure_ascii=False),
+    ))
+    record_artifact_version(
+        session,
+        project_id=project_id,
+        artifact_type="agent_evaluation",
+        artifact_id=report.evaluation_id,
+        payload=report.model_dump(mode="json"),
+        metadata={"suite_version": report.suite_version, "suite_sha256": report.suite_sha256, "run_kind": report.run_kind},
+        reason=artifact_reason,
+    )
+    persist_project_state(session, project_id, reason=artifact_reason)
+
+
 @app.post("/api/projects/{project_id}/evaluations/agent-regression", status_code=status.HTTP_201_CREATED)
 def run_project_agent_regression(project_id: str) -> dict[str, object]:
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
         report = run_agent_regression(project_id)
-        session.add(EvaluationRunRecord(
-            id=report.evaluation_id, project_id=project_id, suite_version=report.suite_version,
-            report_json=json.dumps(report.model_dump(mode="json"), ensure_ascii=False),
-        ))
-        record_artifact_version(session, project_id=project_id, artifact_type="agent_evaluation", artifact_id=report.evaluation_id,
-                                payload=report.model_dump(mode="json"), metadata={"suite_version": report.suite_version}, reason="agent_evaluated")
-        persist_project_state(session, project_id, reason="agent_evaluated")
+        _persist_evaluation_report(session, project_id, report, artifact_reason="agent_evaluated")
         return {"report": report.model_dump(mode="json")}
+
+
+@app.post("/api/projects/{project_id}/evaluations/golden", status_code=status.HTTP_201_CREATED)
+def run_project_golden_evaluation(project_id: str) -> dict[str, object]:
+    """Run the five Specialist quality fixtures without a model/provider call."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        report = run_golden_evaluation(project_id)
+        _persist_evaluation_report(session, project_id, report, artifact_reason="golden_agent_evaluated")
+        return {"report": report.model_dump(mode="json")}
+
+
+@app.post("/api/projects/{project_id}/sessions/{session_id}/evaluations/sse-sequence", status_code=status.HTTP_201_CREATED)
+def evaluate_persisted_sse_sequence(project_id: str, session_id: str, task_id: str | None = None) -> dict[str, object]:
+    """Validate the durable operational timeline after a real stream completed.
+
+    Token deltas are intentionally absent from the stored timeline, so this
+    checks the same protocol in persisted-operational mode.  Wire-level delta
+    ordering is covered by the API E2E regression suite.
+    """
+    with SessionLocal.begin() as session:
+        _session_or_404(session, project_id, session_id)
+        if task_id is None:
+            timeline = list_events(session, project_id=project_id, session_id=session_id, limit=500)
+            task_id = next((str(item["task_id"]) for item in reversed(timeline) if item.get("event_type") == "response.completed" and item.get("task_id")), None)
+        scoped_events = list_events(
+            session, project_id=project_id, session_id=session_id, task_id=task_id, limit=500,
+        ) if task_id else []
+        if not scoped_events:
+            raise HTTPException(status_code=422, detail="当前会话没有可审计的已完成 SSE stream")
+        sequence = validate_sse_sequence(scoped_events, require_transient_delta=False)
+        evaluation_id = _id()
+        suite_version = "sse-sequence-regression-v1"
+        suite_sha256 = hashlib.sha256(b"sse-sequence/v1:persisted-operational-timeline").hexdigest()
+        serialized = {
+            "evaluation_id": evaluation_id,
+            "project_id": project_id,
+            "suite_version": suite_version,
+            "suite_sha256": suite_sha256,
+            "run_kind": "sse_sequence_regression",
+            "sequence": sequence.model_dump(mode="json"),
+        }
+        session.add(EvaluationRunRecord(
+            id=evaluation_id, project_id=project_id, suite_version=suite_version,
+            suite_sha256=suite_sha256, run_kind="sse_sequence_regression",
+            report_json=json.dumps(serialized, ensure_ascii=False),
+        ))
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="sse_sequence_evaluation", artifact_id=evaluation_id,
+            payload=serialized, metadata={"session_id": session_id, "task_id": task_id, "suite_version": suite_version},
+            reason="sse_sequence_evaluated",
+        )
+        persist_project_state(session, project_id, reason="sse_sequence_evaluated")
+        return {"report": {"evaluation_id": evaluation_id, **sequence.model_dump(mode="json")}}
 
 
 @app.get("/api/projects/{project_id}/evaluations")
@@ -1501,7 +1591,16 @@ def list_project_evaluations(project_id: str) -> dict[str, list[dict[str, object
             select(EvaluationRunRecord).where(EvaluationRunRecord.project_id == project_id)
             .order_by(EvaluationRunRecord.created_at.desc())
         ).all()
-        return {"evaluations": [{"id": row.id, **json.loads(row.report_json)} for row in rows]}
+        return {"evaluations": [
+            {
+                "id": row.id,
+                "suite_version": row.suite_version,
+                "suite_sha256": row.suite_sha256,
+                "run_kind": row.run_kind,
+                **json.loads(row.report_json),
+            }
+            for row in rows
+        ]}
 
 
 @app.post("/api/projects/{project_id}/resources/text", status_code=status.HTTP_201_CREATED)

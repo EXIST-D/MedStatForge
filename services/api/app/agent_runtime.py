@@ -25,6 +25,7 @@ from app.contracts.adapters import (
     method_profile_from_legacy,
 )
 from app.rag_orchestrator import run_rag
+from app.request_router import route_request
 from app.specialist_agents import SpecialistContext, run_specialist
 from app.model_router import ModelCallContext, chat_models, invoke_text, model_route, record_chat_result
 from app.prompts import prompt
@@ -267,6 +268,7 @@ def _model_agent_reply(
         """Search the current project's private knowledge base for cited evidence."""
         if not allow("search_knowledge_base"):
             return _tool_observation("本轮工具调用预算已用尽，请基于已有证据给出结论。", status="warning")
+        emit("retrieval_started", tool="search_knowledge_base")
         trace, docs = _tool_search(project_id, query, chunks, on_step=on_event)
         traces.append(trace)
         sources.extend(docs[:8])
@@ -546,6 +548,18 @@ def stream_reply(
     The persistent API transaction remains owned by ``main.py``; this iterator
     only turns the request-scoped tool/runtime signals into SSE events.
     """
+    context_data = project_context or {}
+    route = route_request(
+        message,
+        has_dataset=bool(context_data.get("datasets", [])),
+        has_documents=bool(chunks),
+    )
+    # These lifecycle records are additive: legacy ``type`` values below are
+    # retained for the current Vue workbench while the normalized envelope
+    # exposes one stable, replayable SSE protocol.
+    yield _events("task_created", status="accepted")
+    yield _events("route_selected", route=route.model_dump(mode="json"))
+    yield _events("agent_started", agent="orchestrator", status="running")
     yield _events("rag_step", step={"icon": "📨", "label": "请求已接收，正在准备回答", "detail": "", "elapsed_ms": 0, "stage_elapsed_ms": 0})
     event_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
     holder: dict[str, Any] = {}
@@ -570,6 +584,7 @@ def stream_reply(
                 offline_search = _needs_knowledge(message) and not _safe_execution_request(message)
                 if offline_search:
                     emit(_events("tool_call", name="search_knowledge_base", status="running"))
+                    emit(_events("retrieval_started", tool="search_knowledge_base"))
                 holder["reply"] = _offline_reply(
                     project_id, message, chunks, pending_hitl=pending_hitl,
                     project_context=project_context, draft_creator=draft_creator,
@@ -607,4 +622,5 @@ def stream_reply(
     if not holder.get("content_streamed"):
         for fragment in re.findall(r"\S+\s*", reply.message):
             yield _events("content", content=fragment)
+    yield _events("agent_completed", agent="orchestrator", status="completed")
     yield _events("done")
