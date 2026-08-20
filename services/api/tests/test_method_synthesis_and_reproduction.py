@@ -167,3 +167,28 @@ def test_reproduction_plan_api_enforces_project_scope_and_records_versions() -> 
             "research_question": "越权复现",
         },
     ).status_code == 404
+
+
+def test_parent_workflow_keeps_method_evidence_out_of_durable_graph_state() -> None:
+    """LangGraph checkpoints may retain contracts and IDs, never source excerpts."""
+    client = TestClient(app)
+    project_id = _project(client, "Workflow privacy boundary")
+    first = _resource(client, project_id, "first.txt", "Methods. Logistic regression was used.")
+    second = _resource(client, project_id, "second.txt", "Methods. Logistic regression adjusted for age was used.")
+    dataset = client.post(
+        f"/api/projects/{project_id}/datasets/csv",
+        json={"name": "cohort.csv", "content": "id,age,exposure,outcome\n1,45,1,0\n2,57,0,1\n"},
+    ).json()
+    response = client.post(
+        f"/api/projects/{project_id}/workflows/research",
+        json={
+            "message": "参考这两篇论文复现统计分析", "dataset_id": dataset["id"],
+            "resource_ids": [first["id"], second["id"]],
+        },
+    )
+    assert response.status_code == 201
+    workflow = client.get(f"/api/projects/{project_id}/workflows/{response.json()['workflow_id']}").json()
+    serialized = str(workflow["state"])
+    assert "evidence_text" not in serialized
+    assert "Methods. Logistic regression" not in serialized
+    assert "project_context" not in serialized
