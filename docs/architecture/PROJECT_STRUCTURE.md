@@ -25,8 +25,9 @@ MedStatForge/
 │  ├─ src/components/chat/            # SSE 对话、Markdown、思考过程、引用
 │  ├─ src/components/knowledge/       # 上传进度、资源表、块/索引状态
 │  ├─ src/components/data/            # 数据盘点与格式选择
-│  ├─ src/components/plans/           # 方案审阅、ModulePlanEditor、ModuleField
-│  ├─ src/components/runs/            # 运行历史与结果入口
+│  ├─ src/components/plans/           # 方案审阅、ResearcherReviewDialog、ModulePlanEditor、ModuleField
+│  ├─ src/components/runs/            # 运行历史、审阅包入口与 Worker 状态
+│  ├─ src/components/results/         # ResultBundle、解释、制品下载与 ZIP 交付中心
 │  ├─ src/components/research-review/ # 工作流审阅、HITL、制品版本、证据/追踪 Dock
 │  ├─ src/assets/iconsax-free.json    # 项目内静态 Iconsax Free 功能图标子集
 │  ├─ src/stores/                     # workspace、chat、knowledge、researchReview 状态
@@ -51,6 +52,7 @@ MedStatForge/
 │  │  ├─ document_parser.py           # PDF/DOCX/XLSX/HTML 清洗与三级分块
 │  │  ├─ milvus_store.py              # Dense + Sparse Hybrid/RRF
 │  │  ├─ artifact_versions.py         # 制品不可变版本索引及原始内容拒绝策略
+│  │  ├─ result_delivery.py           # 受控制品 allow-list、ZIP manifest、下载边界
 │  │  └─ worker.py                    # Redis 消费与结果导入
 │  ├─ migrations/versions/            # 不可变 Alembic 迁移
 │  └─ tests/                          # API、RAG、Agent、Contract、持久恢复回归
@@ -84,5 +86,6 @@ MedStatForge/
 - 前端 Research Review Dock 只是 ProjectState / SessionState / SSE 的受限可视化投影：它可启动工作流、恢复 HITL、查阅制品和证据，但不能绕过“统计方案”页的独立执行确认。
 - 数据盘点采用格式注册表，覆盖分隔文本、XLSX/XLS/XLSB/ODS、Parquet/Feather/Arrow/ORC、SPSS/Stata/SAS、R、ARFF、SQLite、HTML/XML 与 Avro；原始私有文件与规范化 `analysis.csv` 同时存放于项目卷，只有后者进入 Worker。多表容器必须显式选择数据表，无法可靠识别 DAT/TXT 分隔符时会拒绝而不猜测字段。
 - 统计方案页面由后端医学统计 Skill registry 驱动，当前 19 个 ready 模块均有专用动态字段。浏览器只接收变量摘要和表单 schema；配置必须经参数白名单、变量绑定、确定性校验、人工确认和哈希门，不能直接编辑 YAML 或执行 R。
+- 统计执行的正式确认是 `researcher-review/v1` 审阅包签名：数据范围、方法、风险三项确认与当前审阅包/方案哈希必须同时成立；API 和 Redis Worker 双重校验。结果交付只接受 Worker 声明且位于精确项目运行目录的制品，患者级/源数据及模型二进制文件均被排除。
 
 详细模块索引见 [CURRENT_PROJECT_DIRECTORY.md](CURRENT_PROJECT_DIRECTORY.md)，目录演进方案见 [TARGET_REPOSITORY_ARCHITECTURE.md](TARGET_REPOSITORY_ARCHITECTURE.md)，动态统计表单见 [../features/DYNAMIC_STATISTICAL_PLAN_FORMS.md](../features/DYNAMIC_STATISTICAL_PLAN_FORMS.md)，前端审阅交互见 [../agent/FRONTEND_RESEARCH_REVIEW.md](../agent/FRONTEND_RESEARCH_REVIEW.md)，数据格式与安全边界见 [../features/DATA_INGESTION_FORMATS.md](../features/DATA_INGESTION_FORMATS.md)，状态治理细节见 [STATEFUL_AGENT_FOUNDATION.md](STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [ARCHITECTURE_GAP_ANALYSIS.md](ARCHITECTURE_GAP_ANALYSIS.md)。

@@ -228,3 +228,11 @@
 - 所有来源都在 API 容器的只读解析器中转换为 UTF-8 `analysis.csv`；原始私有文件保留用于审计，Redis Worker 与医学统计 skill 保持只读取这一标准输入。新增格式不会让患者行、工作簿宏、数据库 SQL 或 Python/R 序列化对象进入 Agent。
 - 多工作表 Excel、多对象 RData、多表 SQLite、多 HTML 表不会默认选取首个表；API 返回候选名称，前端提供“工作表 / 数据表名称”重试入口。文件仍受 50MB 上传、250MB 解压/规范化、200 万行和 2,000 列保护。
 - TDD：先以 `69a74ae` 提交格式注册与 Stata/Parquet RED 覆盖；后续容器回归验证 SPSS、SAS XPT、RDS、Feather、Arrow、ORC、Avro、SQLite、ARFF、HTML/XML、GZIP 和多表显式选择，`9 passed`。
+## 2026-08-21：研究审阅—结果—下载闭环
+
+- 挂载全局 `ResearchReviewDock`；审阅、timeline、HITL、RAG 证据和 `ArtifactVersion` 不再局限于聊天页。
+- 新增正式 `researcher-review-packet/v1`：审阅包只含数据汇总、方法 Contract、风险/限制和哈希。研究者必须确认数据范围、方法、风险三项，旧 `/api/plans/{plan_id}/confirm` 固定返回 `410 Gone`。
+- API 排队前和 Redis Worker 实际调用 R/Skill 前均复核 `researcher-review/v1`、当前方案哈希、审阅包哈希、确认项和审阅人；缺一项即安全失败，不执行统计。
+- 新增 `result_exports` Alembic `20260821_07`、`result_delivery.py`、单制品安全下载与项目私有 ZIP 导出。ZIP 自动生成 `EXPORT_MANIFEST.json`、SHA-256、方案哈希和排除清单；患者级/源数据与模型二进制不进入下载列表或 ZIP。
+- Vue 新增“结果与交付”工作台及 `ResearcherReviewDialog`，接入已验证 ResultBundle、受控结果解释、允许制品、Artifact Version 与 ZIP 下载。历史完成运行可以查看/下载，不能凭旧确认重新执行。
+- 隔离回归：API `92 passed, 5 skipped`；Vue `8 passed` 且生产构建通过。Compose API/Web/Worker 已重建；数据库已迁移至 `20260821_07`。

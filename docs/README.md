@@ -9,7 +9,7 @@
 | [`product/`](product/) | 产品负责人、研究者 | MVP 范围、验收边界与非目标 |
 | [`architecture/`](architecture/) | 开发者、维护者 | 当前实现、运行边界、状态治理、差距审查、目标目录演进 |
 | [`agent/`](agent/) | Agent/RAG 开发者 | 医学科研 Agent 总方案、方法复现、SSE/评测、前端研究审阅 |
-| [`features/`](features/) | 功能开发者、研究者 | 数据导入、动态统计方案等用户可见功能契约 |
+| [`features/`](features/) | 功能开发者、研究者 | 数据导入、动态统计方案、审阅/结果交付等用户可见功能契约 |
 | [`development/`](development/) | 项目维护者 | 阶段计划、探索发现、按日期的实施与验收记录 |
 | [`assets/`](assets/) | 前端维护者、法务审阅 | 第三方图标及素材的来源与许可 |
 
@@ -20,6 +20,7 @@
 3. [当前真实目录索引](architecture/CURRENT_PROJECT_DIRECTORY.md)
 4. [目标仓库架构与迁移方案](architecture/TARGET_REPOSITORY_ARCHITECTURE.md)
 5. [医学科研 AI Agent 完整架构与实施方案](agent/%E5%8C%BB%E5%AD%A6%E7%A7%91%E7%A0%94%20AI%20Agent%20%E5%AE%8C%E6%95%B4%E6%9E%B6%E6%9E%84%E4%B8%8E%E5%AE%9E%E6%96%BD%E6%96%B9%E6%A1%88.md)
+6. [研究审阅、结果与交付闭环](features/REVIEW_RESULT_DELIVERY.md)
 
 ## 维护约定
 
