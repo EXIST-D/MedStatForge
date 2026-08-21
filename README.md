@@ -10,9 +10,13 @@
 4. 根据块级引用生成可审阅的 `MethodProfile`，不会把模型结论当作文献事实。
 5. CSV、Excel、SPSS、Stata、SAS、R、Parquet/Feather/Arrow/ORC、SQLite、ARFF、HTML/XML 与 Avro 等表格数据只产生聚合盘点；原始患者级行不会包含在 profile 响应中。所有格式会被私有地规范化为内部 CSV，再交给 Worker。
 6. Redis Worker 运行仓库内固定的 `medical-analysis-orchestrator` 快照的 `inspect → recommend → confirm → execute` 脚本；未经确认的方案不能执行。
-7. Vue 3 源码提供项目、知识库、数据盘点、自然语言方案入口、表单化 Logistic 方案审阅、确认门和运行状态界面。
+7. Vue 3 源码提供项目、知识库、数据盘点、自然语言方案入口、由医学统计 Skill 驱动的模块化方案审阅、确认门和运行状态界面。
 
-数据格式、上限、多表选择和拒绝格式见 [docs/DATA_INGESTION_FORMATS.md](docs/DATA_INGESTION_FORMATS.md)。
+数据格式、上限、多表选择和拒绝格式见 [docs/features/DATA_INGESTION_FORMATS.md](docs/features/DATA_INGESTION_FORMATS.md)。
+
+## 文档导航
+
+完整文档入口见 [docs/README.md](docs/README.md)：包含产品边界、当前/目标架构、Agent 设计、功能契约、开发记录与第三方素材许可。根目录只保留本 README；说明性 Markdown 不再与部署配置、服务代码混放。
 
 ## 启动
 
@@ -65,7 +69,7 @@ docker compose build worker
 docker compose up -d --force-recreate worker
 ```
 
-`bootstrap-internal-images.sh` 从 Canonical OCI Ubuntu rootfs 和官方 Node 发行包构建项目内部基础镜像；API、Worker、前端构建与 skill 运行均不会调用宿主机 Node、Python、R 或 SuperMew 环境。构建状态和验收记录在 `progress.md` 与 `task_plan.md`。
+`bootstrap-internal-images.sh` 从 Canonical OCI Ubuntu rootfs 和官方 Node 发行包构建项目内部基础镜像；API、Worker、前端构建与 skill 运行均不会调用宿主机 Node、Python、R 或 SuperMew 环境。构建状态和验收记录在 [docs/development/PROGRESS.md](docs/development/PROGRESS.md) 与 [docs/development/TASK_PLAN.md](docs/development/TASK_PLAN.md)。
 
 ## RAG 模型配置（可选）
 

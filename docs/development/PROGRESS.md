@@ -1,12 +1,18 @@
 # 工作进度
 
+## 2026-08-21：文档信息架构与根目录收口
+
+- 将根目录全部说明性 Markdown 归档至 `docs/`，根目录仅保留面向部署者的 `README.md`；Compose、Docker、服务代码、私有 `.env` 与运行时目录未移动。
+- `docs/` 按产品、架构、Agent、功能、开发记录和第三方资产分类，并新增 `docs/README.md` 作为唯一文档导航。
+- 新增目标仓库架构档案，明确当前模块职责、未来按 API/Application/Domain/Infrastructure 拆分的边界、迁移门槛和禁止大爆炸重构的约束；本轮不改变任何运行时导入路径。
+
 ## 2026-08-21：Skill 驱动的专业统计方案表单
 
 - 统计方案页由固定的“关联分析 / Logistic 回归”表单升级为 server-owned 的模块目录。`analysis_module_catalog.py` 从医学统计 skill 的 registry 与各 `module.yml` 读取真实模块、版本、产物与 readiness，并强制当前 19 个 ready 模块均有对应专用表单定义。
 - Vue 新增 `ModulePlanEditor` 与通用但类型明确的 `ModuleField`：支持变量绑定、分类参照、阈值、量表/网络社区映射、嵌套 EFA/CFA、SEM 语法、贝叶斯边白名单/黑名单等专业输入；以干净的临床工作台布局组织研究 Contract、模块目录、专用参数和人类审阅提示。
 - 新增项目范围目录 API `GET /api/projects/{project_id}/analysis-modules` 与安全保存 API `PUT /api/projects/{project_id}/plans/{plan_id}/module-form`。服务端以数据集变量摘要约束所有引用，拒绝跨项目资源、未知字段/模块、任意 YAML 或患者级数据；允许研究助手先创建方案草案、研究者随后在页面绑定数据集。
 - 保存会生成真实 typed `AnalysisPlanDraft`、确定性校验结果和私有 Skill YAML；不完整设计只以“待补充”草案保存。确认依旧独立调用 `confirm_plan.py`，执行依旧只能由确认哈希匹配的 Redis Worker 发起。
-- 验收：隔离 API 容器 **86 passed, 5 skipped**；动态表单/API 定向 **19 passed**；Vue **6 passed**，生产构建通过。详细契约见 [docs/DYNAMIC_STATISTICAL_PLAN_FORMS.md](docs/DYNAMIC_STATISTICAL_PLAN_FORMS.md)。
+- 验收：隔离 API 容器 **86 passed, 5 skipped**；动态表单/API 定向 **19 passed**；Vue **6 passed**，生产构建通过。详细契约见 [../features/DYNAMIC_STATISTICAL_PLAN_FORMS.md](../features/DYNAMIC_STATISTICAL_PLAN_FORMS.md)。
 
 ## 2026-08-20：黄金评测与 SSE 顺序回归
 
@@ -15,7 +21,7 @@
 - `agent_evaluations` 增加 `suite_sha256` 与 `run_kind`，Alembic `20260820_05` 管理升级；Alembic `20260820_06` 让每个持久 SSE 会话拥有显式、连续的 `sequence_no`，不再依赖同微秒时间戳排序。黄金报告和 SSE 报告均写入 append-only `artifact_versions`，仅保存分数、阈值、ID 与制品引用。
 - SSE 协议补齐 `task.created -> route.selected -> agent.started -> ... -> agent.completed -> response.completed` 生命周期；每次 stream 生成独立 `task_id`，长期会话的 sequence audit 默认只验证最近一次流（也可定向 task），保留 Vue 兼容 legacy `type`，并新增 `sse-sequence/v1` wire/持久 timeline 校验。
 - 新增真实 API E2E：创建项目与会话、消费 `/chat/stream`、验证 SSE 包络与顺序、重载持久会话/时间线、运行 sequence audit，并验证跨项目 session 拒绝。
-- 文档：`docs/GOLDEN_EVALUATION_AND_SSE_REGRESSION.md`。
+- 文档：[../agent/GOLDEN_EVALUATION_AND_SSE_REGRESSION.md](../agent/GOLDEN_EVALUATION_AND_SSE_REGRESSION.md)。
 
 ## 2026-08-20：多篇论文方法综合与复现映射（方案第 14/15/57/58 节）
 
@@ -24,7 +30,7 @@
 - 新增 `method_syntheses`、`reproduction_plans` 领域表和 Alembic revision `20260820_04`；两类制品进入 append-only `artifact_versions`、ProjectState 的 ID/URI 聚合、项目范围 API 与主 Agent 受限 function tools。
 - Parent Graph 现在按 `Methodology × N || Data Explorer -> MethodSynthesis -> ReproductionPlan -> Statistical Planner` 编排；Map/数据盘点并行，Reduce/变量映射串行。所有 workflow/checkpoint 仅保存 Contract/ID，新增回归确认 `evidence_text` 与文献原句不会落入持久状态。
 - TDD：先提交 RED 覆盖 `8d7735d`，再在 `8df596a` 实现首版；新增 workflow 脱敏回归后，隔离 Docker API 全量回归为 **69 passed, 5 skipped**。
-- 详细契约、API 和安全边界见 [docs/METHOD_SYNTHESIS_AND_REPRODUCTION.md](docs/METHOD_SYNTHESIS_AND_REPRODUCTION.md)。
+- 详细契约、API 和安全边界见 [../agent/METHOD_SYNTHESIS_AND_REPRODUCTION.md](../agent/METHOD_SYNTHESIS_AND_REPRODUCTION.md)。
 
 ## 2026-08-20：Stateful Agent Foundation（方案第 3–8 项）
 
@@ -36,7 +42,7 @@
 - 实现统一 Model Router：覆盖 orchestrator、五类 Specialist、FAST/GRADE RAG 和 evidence synthesis；支持角色级主模型/一次 fallback、超时、重试、输出上限与无敏感 `model_invocations` 遥测。Docker `.env` 可用 `MODEL_ROUTE_CONFIG_JSON` 为任一角色集中设置策略，显式覆盖变量优先。主 Agent、RAG、Specialist 已接入；不记录密钥、输入、输出或私有文献正文。
 - Worker 启动同样经过 Alembic forward-only gate，避免 API/Worker 并发启动时旧 schema 消费已排队的研究任务；开发期新增内部 Worker runtime overlay，仍完全使用 Docker 中的 Python/R/skill，不读取 WSL 依赖。
 - 按 TDD 新增 `test_stateful_agent_foundation.py`，先在缺失持久化模型时确认 RED 并提交 `5667eb2`；实现后隔离 API 完整回归为 **65 passed, 5 skipped**，API Python 编译和 Vue Docker 生产构建均通过。Compose 已实测重建并运行，PostgreSQL 当前 revision 为 `20260820_03 (head)`。
-- 新增 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，并更新项目结构与架构差距审查。
+- 新增 [../architecture/STATEFUL_AGENT_FOUNDATION.md](../architecture/STATEFUL_AGENT_FOUNDATION.md)，并更新项目结构与架构差距审查。
 
 ## 2026-08-18：Agent Phase 6 评测、回放与可观测性基线
 
@@ -70,7 +76,7 @@
 
 ## 2026-08-18：Agent Phase 2 Specialist 拆分
 
-- 审阅 `docs/医学科研 AI Agent 完整架构与实施方案.md`，确认采用兼容迁移，不重写成熟 RAG、SSE、Redis Worker 和统计确认门。
+- 审阅 `../agent/医学科研 AI Agent 完整架构与实施方案.md`，确认采用兼容迁移，不重写成熟 RAG、SSE、Redis Worker 和统计确认门。
 - 新增 `services/api/app/specialist_agents/`：Methodology Agent、Data Explorer Agent、Statistical Planning Agent。
 - 每个 Specialist 具备独立 Definition、Prompt、允许工具、`SpecialistWorkingState`、`AgentTask`/`AgentResult` 和结构化 Contract 输出。
 - 主 Agent 新增 bounded delegation tools；`confirm_plan`、`execute_analysis` 仍未注册给 LLM。
@@ -85,9 +91,9 @@
 - 完成 SuperMew 与 medical-analysis-orchestrator 的只读探索。
 - 与用户确认：首版单研究者本地部署、私有知识库、通用医学统计场景、前后端分离、主 Agent + 专门 Agent/Tool、表单化方案编辑与审阅。
 - 当前开始整理 MVP 规格；尚未修改任何业务代码或两个源项目。
-- 形成 `MVP_SPEC.md`：明确 Agent+RAG 双引擎、三种入口、知识资源类型、MethodProfile、表单化方案、Worker 隔离、WSL2+Docker 基线、MVP 范围与验收标准。
-- 形成 `task_plan.md`、`findings.md`、`progress.md` 作为后续持续迭代的规划记忆；未修改 SuperMew 或医学 skill。
-- 新增 `PROJECT_STRUCTURE.md`：给出前端、API、编排、RAG 核心、Worker、医学 skill 适配器、基础设施、测试和 Docker Compose 的带注释代码框架与技术栈。
+- 形成 `../product/MVP_SPEC.md`：明确 Agent+RAG 双引擎、三种入口、知识资源类型、MethodProfile、表单化方案、Worker 隔离、WSL2+Docker 基线、MVP 范围与验收标准。
+- 形成 `TASK_PLAN.md`、`FINDINGS.md`、`PROGRESS.md` 作为后续持续迭代的规划记忆；后续已统一归档在 `docs/development/`，未修改 SuperMew 或医学 skill。
+- 新增 `../architecture/PROJECT_STRUCTURE.md`：给出前端、API、编排、RAG 核心、Worker、医学 skill 适配器、基础设施、测试和 Docker Compose 的带注释代码框架与技术栈。
 
 ## 2026-08-11
 
@@ -192,11 +198,11 @@
 - 新增 `artifact_versions` append-only 版本索引与查询 API；已接入分析方案、Research Workflow、Workflow Replay、Agent Evaluation、结果解读、EvidenceMap、科研写作草稿。每条记录保存 canonical JSON 哈希、版本号与父版本，不保存原始患者数据。
 - 新增持续回归 `test_durable_workflow_and_migrations.py`：验证 HITL 暂停/恢复、跨项目隔离/重复恢复拒绝、Alembic 表与方案 v1 制品记录。完整隔离 API 回归：`59 passed, 5 skipped`。
 - 部署验收：运行中 PostgreSQL 已有 `alembic_version`、`artifact_versions` 与 LangGraph 的 `checkpoints`/`checkpoint_blobs`/`checkpoint_writes`。以独立 Graph probe 实测“interrupt → 强制重建 API 容器 → Command(resume)”成功返回原始状态和审阅决策。
-- 新增 `docs/CURRENT_PROJECT_DIRECTORY.md`，记录当前实际代码目录、职责、运行时边界与关键安全约束。
+- 新增 `../architecture/CURRENT_PROJECT_DIRECTORY.md`，记录当前实际代码目录、职责、运行时边界与关键安全约束。
 
 ## 2026-08-19：项目结构收口与清理
 
-- `PROJECT_STRUCTURE.md` 已从目标态目录草图改为当前实际目录、运行架构、技术栈和安全边界；不再列出不存在的 `packages/`、`orchestrator/` 或虚构的路由拆分。
+- `../architecture/PROJECT_STRUCTURE.md` 已从目标态目录草图改为当前实际目录、运行架构、技术栈和安全边界；不再列出不存在的 `packages/`、`orchestrator/` 或虚构的路由拆分。
 - 删除过期交接文档、Windows `Zone.Identifier` 元数据、未被 Compose 引用的 Worker runtime Dockerfile，以及可再生成的本地 `.venv`、Python 缓存、前端 `node_modules/dist`。
 - `.dockerignore` 不再反向纳入前端 `dist`，前端构建完全在 Docker Node 阶段完成；Docker 内 Vue 生产构建通过，Web 容器已重建并返回 HTTP 200。
 
@@ -206,7 +212,7 @@
 - 新增完整研究工作流发起表单，可选择研究问题、已有数据集和至多 12 份项目私有知识资源，真实调用既有 Parent Research Workflow API；完成后从会话状态、工作流与 SSE timeline 恢复界面。
 - HITL 事件会自动唤起研究者审阅窗口，支持 approve/revise/cancel 的跨进程工作流恢复；页面明确声明这只恢复编排，不会直接启动医学统计执行。
 - 新增 `researchReview` Pinia Store：实现事件去重、序列保护、最高制品版本、会话水合和无正文的安全 UI 投影；`response.delta`、患者级数据、原始文献块和链式推理不进入该 Store。
-- 从 Iconsax 官方 Free npm 包在项目内部 Docker Node 环境中机械筛选 36 个实际使用图标，作为项目内静态子集交由 `AppIcon.vue` 统一渲染；无运行时第三方请求、无 Pro 图标和无 API Key。许可记录见 `docs/THIRD_PARTY_ASSETS.md`。
+- 从 Iconsax 官方 Free npm 包在项目内部 Docker Node 环境中机械筛选 36 个实际使用图标，作为项目内静态子集交由 `AppIcon.vue` 统一渲染；无运行时第三方请求、无 Pro 图标和无 API Key。许可记录见 `../assets/THIRD_PARTY_ASSETS.md`。
 - 视觉验收：在真实 `http://127.0.0.1:5173` 上验证助手三栏布局、审阅抽屉、工作流发起表单、知识库与上传入口；1440px、768px、375px 均无横向溢出，移动端启动表单保持在可视范围内。Vue Docker 内单测与生产构建均通过，Web 容器已重建。
 
 ## 2026-08-20：多格式数据盘点

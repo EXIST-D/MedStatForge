@@ -4,6 +4,12 @@
 
 项目正式命名为 `MedStatForge`：`Med` 表示医学/临床研究，`Stat` 表示医学统计，`Forge` 表示将文献、方法和数据锻造成可执行分析，而不是停留在问答。
 
+## 文档与目录治理（2026-08-21）
+
+- 根目录只保留运行与文档入口 `README.md`；所有解释性 Markdown 按稳定职责归档到 `docs/`，而非与 Compose、镜像和源码混放。
+- `docs/` 的分类是产品范围（`product`）、当前和目标架构（`architecture`）、Agent 设计与评测（`agent`）、用户可见功能契约（`features`）、开发过程记录（`development`）和第三方资产（`assets`）。
+- 当前 API 的扁平模块已具备清晰职责，但不应仅为目录美观立即迁移。未来只有在 API 路由、应用编排、领域 Contract 和基础设施适配出现重复耦合时，才按测试保护的渐进式路径拆分。
+
 ## SuperMew
 
 - WSL2 路径：`/home/exist/workspace/SuperMew`。

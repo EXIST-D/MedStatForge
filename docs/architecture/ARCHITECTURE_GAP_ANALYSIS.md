@@ -1,6 +1,6 @@
 # MedStatForge Agent 架构差距审查
 
-> 审查对象：`docs/医学科研 AI Agent 完整架构与实施方案.md` 与当前仓库实现
+> 审查对象：[`../agent/医学科研 AI Agent 完整架构与实施方案.md`](../agent/医学科研%20AI%20Agent%20完整架构与实施方案.md) 与当前仓库实现
 >
 > 结论日期：2026-08-20
 

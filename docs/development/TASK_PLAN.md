@@ -23,6 +23,7 @@
 - [completed] 阶段 14：重建并部署完整 API/Web 容器，使默认全栈使用新版 RAG，并完成真实入库—Hybrid 检索验收
 - [completed] 阶段 15：构建会话型 LangChain/LangGraph 主研究 Agent、受控工具调用、持久记忆、SSE 与会话级 HITL
 - [completed] 阶段 16：重构亮色 Vue 研究工作台、组件/Pinia Store、可追踪知识库入库任务与证据联动
+- [completed] 阶段 17：归档全部项目文档、建立分类导航，并形成当前/目标目录职责与渐进式演进方案
 
 ## 当前约束
 
@@ -62,3 +63,4 @@
 | 国内 PyPI 镜像没有可安装的 `torch==2.6.0+cpu` wheel | 通用依赖仍使用阿里云 PyPI；CPU-only PyTorch 改由官方 CPU wheel index 下载，以满足 Transformers 对 `pytorch_model.bin` 的安全版本要求。 |
 | 手工升级 PyTorch 后的本地镜像保留了临时 `pip install && tail` Cmd | 在 Compose 为 `embedding` 固定 `command: ["python", "entrypoint.py"]`，并以单元测试防回归；服务已健康启动。 |
 | 重建完整 API 镜像时 BuildKit 长时间无层级输出 | 已停止本次孤立构建，不影响已验证的 embedding 容器。用挂载当前 API 源码的隔离容器完成私网调用验证；后续网络稳定时重建 API 即可把同一已验证适配层固化进镜像。 |
+| 初次运行 Markdown 链接校验时将 Python 循环压缩为单行，随后 orchestration 层不可用 `Buffer` | 改用 PowerShell 编码的多行只读 Python 脚本；全部本地 Markdown 链接已验证通过。 |

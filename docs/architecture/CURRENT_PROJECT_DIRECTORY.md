@@ -13,13 +13,13 @@ MedStatForge/
 │     ├─ src/utils/                 # Markdown、显示辅助函数
 │     └─ nginx.conf                 # 生产静态站与同源 /api 反向代理
 ├─ docs/
-│  ├─ 医学科研 AI Agent 完整架构与实施方案.md  # 产品与多 Agent 目标架构
-│  ├─ DYNAMIC_STATISTICAL_PLAN_FORMS.md         # Skill 驱动统计方案表单契约与安全边界
-│  ├─ ARCHITECTURE_GAP_ANALYSIS.md            # 方案与当前实现的差距、阶段状态
-│  ├─ STATEFUL_AGENT_FOUNDATION.md             # 状态、版本、SSE、Prompt、模型路由契约
-│  ├─ METHOD_SYNTHESIS_AND_REPRODUCTION.md     # 多文献 Map-Reduce 与保守复现映射
-│  ├─ GOLDEN_EVALUATION_AND_SSE_REGRESSION.md  # 黄金指标、SSE 生命周期和 E2E 契约
-│  └─ CURRENT_PROJECT_DIRECTORY.md             # 本文件：实际项目框架索引
+│  ├─ README.md                       # 文档导航、分类约定和维护规则
+│  ├─ product/MVP_SPEC.md             # MVP 范围、验收与非目标
+│  ├─ architecture/                   # 当前/目标目录、状态治理、差距审查
+│  ├─ agent/                          # 多 Agent 总体方案、审阅、评测、方法复现
+│  ├─ features/                       # 数据导入与动态统计方案功能契约
+│  ├─ development/                    # 计划、发现、按日期进度日志
+│  └─ assets/                         # 第三方前端资产记录
 ├─ integrations/
 │  └─ medical-analysis-skill/      # 随 Worker 镜像发布的医学统计 skill 快照
 ├─ services/
@@ -47,7 +47,7 @@ MedStatForge/
 │  │  │  ├─ worker.py               # Redis Worker 入口与结果导入
 │  │  │  └─ scientific_outputs.py   # 结果解释、EvidenceMap、写作质量门
 │  │  ├─ migrations/                # 不可变 Alembic 应用迁移
-│  │  │  └─ versions/               # 01 legacy、02 version、03 state、04 synthesis/reproduction
+│  │  │  └─ versions/               # 01–06：legacy、版本、状态、复现、评测、SSE 顺序
 │  │  ├─ tests/                     # API、RAG、Agent、Contract、持久恢复回归
 │  │  ├─ alembic.ini                # Alembic 配置
 │  │  ├─ requirements.txt           # API 容器唯一 Python 依赖清单
@@ -60,11 +60,7 @@ MedStatForge/
 ├─ scripts/
 │  └─ bootstrap-internal-images.sh  # 构建可复用的内部基础镜像
 ├─ compose.yaml                     # Web、API、Worker、Postgres、Redis、Milvus、Embedding
-├─ PROJECT_STRUCTURE.md             # 初始设计与技术栈说明
-├─ MVP_SPEC.md                      # MVP 范围、验收与非目标
-├─ task_plan.md                     # 项目持续任务规划
-├─ findings.md                      # 探索与设计决策记录
-└─ progress.md                      # 按日期的开发进度日志
+└─ README.md                        # 唯一根目录说明、启动和文档入口
 ```
 
 ## 运行时边界

@@ -41,7 +41,7 @@
 - 所有导航、流程阶段和制品行为均使用原生 `button`、`label`、`fieldset`、`dialog` 语义和可见焦点。
 - 1440px 以上为三栏并排；1300px 以下 Dock 变为右侧覆盖抽屉；760px 以下侧栏压缩为图标栏、Dock 与两个审阅表单使用全宽抽屉。
 - 动画尊重 `prefers-reduced-motion`。
-- 图标由项目内静态的 Iconsax Free 子集提供，具体来源与许可记录见 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md)。
+- 图标由项目内静态的 Iconsax Free 子集提供，具体来源与许可记录见 [../assets/THIRD_PARTY_ASSETS.md](../assets/THIRD_PARTY_ASSETS.md)。
 
 ## 明确边界
 

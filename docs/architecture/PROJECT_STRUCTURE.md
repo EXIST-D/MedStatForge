@@ -58,11 +58,15 @@ MedStatForge/
 ├─ services/worker/                   # Dockerfile.r 与 runtime Worker 镜像定义
 ├─ integrations/medical-analysis-skill/ # 被镜像化的医学统计 skill 快照
 ├─ scripts/bootstrap-internal-images.sh # 内部基础镜像初始化
-├─ docs/                              # 方案、差距分析、当前目录
+├─ docs/                              # 分门别类的产品、架构、Agent、功能与开发文档
+│  ├─ product/                        # MVP 范围、验收边界
+│  ├─ architecture/                   # 当前实现、差距审查、目标目录演进
+│  ├─ agent/                          # Agent 总体方案、审阅、评测、方法复现
+│  ├─ features/                       # 数据导入、RAG/统计方案等功能契约
+│  ├─ development/                    # 计划、发现与按日期进度记录
+│  └─ assets/                         # 第三方素材来源与许可
 ├─ compose.yaml                       # 全部本地服务编排
-├─ MVP_SPEC.md                        # 已冻结 MVP 边界
-├─ findings.md / task_plan.md         # 设计发现与长期计划
-└─ progress.md                        # 按日期记录的实施与验收日志
+└─ README.md                          # 唯一根目录说明与使用入口
 ```
 
 ## 关键边界
@@ -81,4 +85,4 @@ MedStatForge/
 - 数据盘点采用格式注册表，覆盖分隔文本、XLSX/XLS/XLSB/ODS、Parquet/Feather/Arrow/ORC、SPSS/Stata/SAS、R、ARFF、SQLite、HTML/XML 与 Avro；原始私有文件与规范化 `analysis.csv` 同时存放于项目卷，只有后者进入 Worker。多表容器必须显式选择数据表，无法可靠识别 DAT/TXT 分隔符时会拒绝而不猜测字段。
 - 统计方案页面由后端医学统计 Skill registry 驱动，当前 19 个 ready 模块均有专用动态字段。浏览器只接收变量摘要和表单 schema；配置必须经参数白名单、变量绑定、确定性校验、人工确认和哈希门，不能直接编辑 YAML 或执行 R。
 
-详细模块索引见 [docs/CURRENT_PROJECT_DIRECTORY.md](docs/CURRENT_PROJECT_DIRECTORY.md)，动态统计表单见 [docs/DYNAMIC_STATISTICAL_PLAN_FORMS.md](docs/DYNAMIC_STATISTICAL_PLAN_FORMS.md)，前端审阅交互见 [docs/FRONTEND_RESEARCH_REVIEW.md](docs/FRONTEND_RESEARCH_REVIEW.md)，数据格式与安全边界见 [docs/DATA_INGESTION_FORMATS.md](docs/DATA_INGESTION_FORMATS.md)，状态治理细节见 [docs/STATEFUL_AGENT_FOUNDATION.md](docs/STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [docs/ARCHITECTURE_GAP_ANALYSIS.md](docs/ARCHITECTURE_GAP_ANALYSIS.md)。
+详细模块索引见 [CURRENT_PROJECT_DIRECTORY.md](CURRENT_PROJECT_DIRECTORY.md)，目录演进方案见 [TARGET_REPOSITORY_ARCHITECTURE.md](TARGET_REPOSITORY_ARCHITECTURE.md)，动态统计表单见 [../features/DYNAMIC_STATISTICAL_PLAN_FORMS.md](../features/DYNAMIC_STATISTICAL_PLAN_FORMS.md)，前端审阅交互见 [../agent/FRONTEND_RESEARCH_REVIEW.md](../agent/FRONTEND_RESEARCH_REVIEW.md)，数据格式与安全边界见 [../features/DATA_INGESTION_FORMATS.md](../features/DATA_INGESTION_FORMATS.md)，状态治理细节见 [STATEFUL_AGENT_FOUNDATION.md](STATEFUL_AGENT_FOUNDATION.md)，阶段完成度见 [ARCHITECTURE_GAP_ANALYSIS.md](ARCHITECTURE_GAP_ANALYSIS.md)。
