@@ -164,6 +164,10 @@ def test_module_form_binds_the_execution_fingerprint_to_normalized_analysis_csv(
     saved = client.put(
         f"/api/projects/{project['id']}/plans/{plan['id']}/module-form",
         json={
+            # The Vue editor serializes its declared form-contract version.
+            # The API must accept this known field while still rejecting any
+            # undeclared client-supplied configuration.
+            "schema_version": "analysis-module-form/v1",
             "research": {"primary_question": "描述研究队列的基线特征"},
             "variables": {"id": "patient_id", "categorical": ["group"]},
             "data_handling": {"missing_strategy": "report_only"},
