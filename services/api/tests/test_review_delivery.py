@@ -149,3 +149,13 @@ def test_export_is_manifested_downloadable_and_never_contains_patient_level_arti
     assert "01_数据整理/05_清洁分析数据.csv" not in names
     assert manifest["run_id"] == run_id
     assert manifest["excluded_patient_level_artifacts"]
+
+    history = client.get(f"/api/projects/{project_id}/runs/{run_id}/exports")
+    assert history.status_code == 200
+    assert history.json()["exports"][0]["id"] == export["id"]
+    assert history.json()["exports"][0]["manifest"]["contains_patient_level_data"] is False
+    versions = client.get(f"/api/projects/{project_id}/artifacts/result_export/{export['id']}/versions")
+    assert versions.status_code == 200
+    assert versions.json()["versions"][-1]["version"] == 1
+    other_project = client.post("/api/projects", json={"name": "Foreign export history project"}).json()["id"]
+    assert client.get(f"/api/projects/{other_project}/runs/{run_id}/exports").status_code == 404
