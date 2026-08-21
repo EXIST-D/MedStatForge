@@ -9,6 +9,7 @@ import { artifactLabel, humanBytes, resultHighlights } from './deliveryModel'
 type Artifact = { artifact_id: string; path: string; bytes: number; sha256: string; media_type: string }
 type ResultBundle = { status: string; sample_summary: Record<string, unknown>; diagnostics: Array<Record<string, unknown>>; warnings: string[]; tables: string[]; figures: string[]; model_results?: Array<Record<string, unknown>>; effect_estimates?: Array<Record<string, unknown>> }
 type Interpretation = { main_findings: string[]; effect_interpretations: string[]; diagnostic_findings: string[]; sensitivity_findings: string[]; limitations: string[]; prohibited_inferences: string[]; warnings: string[] }
+type DeliveryExport = { id: string; filename: string; sha256: string; artifact_version?: number | null; created_at: string; manifest: { artifacts: unknown[]; contains_patient_level_data?: boolean } }
 
 const workspace = useWorkspaceStore()
 const { selected, runs } = storeToRefs(workspace)
@@ -16,6 +17,7 @@ const selectedRunId = ref('')
 const bundle = ref<ResultBundle | null>(null)
 const artifacts = ref<Artifact[]>([])
 const excluded = ref<string[]>([])
+const exports = ref<DeliveryExport[]>([])
 const interpretation = ref<Interpretation | null>(null)
 const loading = ref(false)
 const interpreting = ref(false)
@@ -29,11 +31,12 @@ async function loadRun(runId = selectedRunId.value) {
   if (!selected.value || !runId) return
   selectedRunId.value = runId; loading.value = true; error.value = ''; exportNotice.value = ''
   try {
-    const [result, artifactList] = await Promise.all([
+    const [result, artifactList, exportHistory] = await Promise.all([
       request<{ result_bundle: ResultBundle }>(`/api/projects/${selected.value.id}/runs/${runId}/result-bundle`),
       request<{ artifacts: Artifact[]; excluded_patient_level_artifacts: string[] }>(`/api/projects/${selected.value.id}/runs/${runId}/artifacts`),
+      request<{ exports: DeliveryExport[] }>(`/api/projects/${selected.value.id}/runs/${runId}/exports`),
     ])
-    bundle.value = result.result_bundle; artifacts.value = artifactList.artifacts; excluded.value = artifactList.excluded_patient_level_artifacts
+    bundle.value = result.result_bundle; artifacts.value = artifactList.artifacts; excluded.value = artifactList.excluded_patient_level_artifacts; exports.value = exportHistory.exports
     try { interpretation.value = (await request<{ interpretation: Interpretation }>(`/api/projects/${selected.value.id}/runs/${runId}/interpretation`)).interpretation }
     catch { interpretation.value = null }
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '无法读取已验证结果' }
@@ -50,15 +53,20 @@ async function createExport() {
   if (!selected.value || !selectedRunId.value || exporting.value) return
   exporting.value = true; error.value = ''; exportNotice.value = ''
   try {
-    const response = await request<{ export: { id: string; filename: string; manifest: { artifacts: unknown[] } } }>(`/api/projects/${selected.value.id}/runs/${selectedRunId.value}/exports`, { method: 'POST', body: JSON.stringify({ include_runtime: true }) })
+    const response = await request<{ export: DeliveryExport }>(`/api/projects/${selected.value.id}/runs/${selectedRunId.value}/exports`, { method: 'POST', body: JSON.stringify({ include_runtime: true }) })
+    exports.value = [response.export, ...exports.value.filter((item) => item.id !== response.export.id)]
     exportNotice.value = `已生成 ${response.export.manifest.artifacts.length} 个安全制品的交付包。`
-    window.open(`${api}/api/projects/${selected.value.id}/exports/${response.export.id}/download`, '_blank', 'noopener')
+    downloadExport(response.export)
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '生成交付包失败' }
   finally { exporting.value = false }
 }
 function download(artifact: Artifact) {
   if (!selected.value || !selectedRunId.value) return
   window.open(`${api}/api/projects/${selected.value.id}/runs/${selectedRunId.value}/artifacts/${artifact.artifact_id}/download`, '_blank', 'noopener')
+}
+function downloadExport(record: DeliveryExport) {
+  if (!selected.value) return
+  window.open(`${api}/api/projects/${selected.value.id}/exports/${record.id}/download`, '_blank', 'noopener')
 }
 watch(completedRuns, (items) => { if (!selectedRunId.value && items[0]) void loadRun(items[0].id) }, { immediate: true })
 </script>
@@ -78,6 +86,7 @@ watch(completedRuns, (items) => { if (!selectedRunId.value && items[0]) void loa
       </section>
       <section class="delivery-card results-card"><div class="delivery-card-heading"><div><span class="panel-eyebrow">QUALITY & PROVENANCE</span><h4>诊断、表格与图形来源</h4></div><span>run {{ selectedRunId.slice(0, 8) }}</span></div><div class="delivery-provenance"><div><strong>诊断</strong><p v-for="item in bundle.diagnostics" :key="JSON.stringify(item)">{{ item.diagnostic || item.name || '模型诊断' }}：{{ item.status || item.value || '已导入' }}</p><p v-if="!bundle.diagnostics.length">未提供结构化诊断。</p></div><div><strong>结果引用</strong><p v-for="item in [...bundle.figures, ...bundle.tables]" :key="item">{{ item }}</p><p v-if="!(bundle.figures.length || bundle.tables.length)">请在制品列表中查看可用交付物。</p></div><div><strong>运行警告</strong><p v-for="item in bundle.warnings" :key="item">{{ item }}</p><p v-if="!bundle.warnings.length">未报告结构化警告。</p></div></div>
       </section>
+      <section class="delivery-card export-history-card"><div class="delivery-card-heading"><div><span class="panel-eyebrow">PERSISTED DELIVERY ARCHIVES</span><h4>交付包与版本索引</h4></div><span>{{ exports.length }} 个交付包</span></div><p class="export-history-intro">每次导出均有独立 SHA-256 与 Artifact Version 记录；刷新或重开项目后仍可在此下载。</p><div v-if="exports.length" class="export-history-list"><button v-for="record in exports" :key="record.id" type="button" @click="downloadExport(record)"><AppIcon name="document" :size="18" /><span><strong>{{ record.filename }}</strong><small>{{ record.created_at?.replace('T', ' ').slice(0, 16) || '刚刚生成' }} · {{ record.manifest.artifacts.length }} 项制品 · {{ record.sha256.slice(0, 10) }}…</small></span><em>v{{ record.artifact_version || '—' }}</em><AppIcon name="expand" :size="16" /></button></div><p v-else class="delivery-placeholder">尚未生成交付包。交付包内包含 `EXPORT_MANIFEST.json`，并明确记录被排除的敏感制品。</p></section>
     </template>
   </section>
 </template>

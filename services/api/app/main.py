@@ -658,7 +658,7 @@ def _confirm_reviewed_plan(
     return _plan_dict(plan)
 
 
-def _export_dict(row: ResultExportRecord) -> dict[str, object]:
+def _export_dict(row: ResultExportRecord, *, artifact_version: int | None = None) -> dict[str, object]:
     return {
         "id": row.id,
         "project_id": row.project_id,
@@ -667,6 +667,7 @@ def _export_dict(row: ResultExportRecord) -> dict[str, object]:
         "filename": row.filename,
         "sha256": row.content_sha256,
         "manifest": json.loads(row.manifest_json or "{}"),
+        "artifact_version": artifact_version,
         "created_at": row.created_at.isoformat(),
     }
 
@@ -2542,6 +2543,31 @@ def download_result_artifact(project_id: str, run_id: str, artifact_id: str):
         return FileResponse(artifact.absolute_path, media_type=artifact.media_type, filename=Path(artifact.path).name)
 
 
+@app.get("/api/projects/{project_id}/runs/{run_id}/exports")
+def list_result_exports(project_id: str, run_id: str) -> dict[str, object]:
+    """Restore the completed delivery archives for one validated result run."""
+    with SessionLocal() as session:
+        run, _, _, _, _ = _validated_result_bundle_or_error(session, project_id, run_id)
+        rows = session.scalars(
+            select(ResultExportRecord)
+            .where(ResultExportRecord.project_id == project_id, ResultExportRecord.run_id == run.id)
+            .order_by(ResultExportRecord.created_at.desc())
+        ).all()
+        versions = session.scalars(
+            select(ArtifactVersionRecord)
+            .where(
+                ArtifactVersionRecord.project_id == project_id,
+                ArtifactVersionRecord.artifact_type == "result_export",
+                ArtifactVersionRecord.artifact_id.in_([row.id for row in rows]),
+            )
+            .order_by(ArtifactVersionRecord.artifact_id, ArtifactVersionRecord.version.desc())
+        ).all() if rows else []
+        latest_versions: dict[str, int] = {}
+        for version in versions:
+            latest_versions.setdefault(version.artifact_id, version.version)
+        return {"run_id": run.id, "exports": [_export_dict(row, artifact_version=latest_versions.get(row.id)) for row in rows]}
+
+
 @app.post("/api/projects/{project_id}/runs/{run_id}/exports", status_code=status.HTTP_201_CREATED)
 def create_result_export(project_id: str, run_id: str, payload: ExportInput) -> dict[str, object]:
     """Create a manifest-backed ZIP from safe result deliverables only."""
@@ -2564,7 +2590,7 @@ def create_result_export(project_id: str, run_id: str, payload: ExportInput) -> 
             manifest_json=json.dumps(manifest, ensure_ascii=False),
         )
         session.add(row)
-        record_artifact_version(
+        artifact_version = record_artifact_version(
             session,
             project_id=project_id,
             artifact_type="result_export",
@@ -2575,7 +2601,7 @@ def create_result_export(project_id: str, run_id: str, payload: ExportInput) -> 
             schema_version="result-delivery/v1",
         )
         persist_project_state(session, project_id, reason="result_delivery_exported")
-        return {"export": _export_dict(row)}
+        return {"export": _export_dict(row, artifact_version=artifact_version.version)}
 
 
 @app.get("/api/projects/{project_id}/exports/{export_id}/download")

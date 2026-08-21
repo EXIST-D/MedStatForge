@@ -153,6 +153,7 @@ def test_export_is_manifested_downloadable_and_never_contains_patient_level_arti
     history = client.get(f"/api/projects/{project_id}/runs/{run_id}/exports")
     assert history.status_code == 200
     assert history.json()["exports"][0]["id"] == export["id"]
+    assert history.json()["exports"][0]["artifact_version"] == 1
     assert history.json()["exports"][0]["manifest"]["contains_patient_level_data"] is False
     versions = client.get(f"/api/projects/{project_id}/artifacts/result_export/{export['id']}/versions")
     assert versions.status_code == 200
