@@ -25,18 +25,31 @@ RUN pip install --no-cache-dir -r requirements.txt Pillow==11.1.0
 COPY services/api ./
 COPY integrations/medical-analysis-skill /opt/medical-skill
 
-# The first release executes common descriptive and regression workflows.
+# qgraph pulls Hmisc/rmarkdown via its declared dependency graph; `fs` in
+# that graph compiles against libuv and `jpeg` needs the image-format headers.
+# Install all of them before resolving R dependencies, never in a study run.
+RUN apt-get update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      libuv1-dev libpng-dev libtiff-dev libjpeg-dev libwebp-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 # Packages are installed at image-build time, never dynamically in a study run.
-RUN R -q -e 'install.packages(c("yaml", "jsonlite", "digest", "openxlsx2", "ggplot2", "patchwork", "ragg", "svglite", "png"), repos="https://cloud.r-project.org")'
+# `qgraph` is required by the ready network-analysis module (EBICglasso and
+# bootstrap re-estimation), so it belongs in the isolated execution image.
+RUN R -q -e 'install.packages(c("yaml", "jsonlite", "digest", "openxlsx2", "ggplot2", "patchwork", "svglite", "png", "qgraph"), repos="https://cloud.r-project.org")' \
+    && R -q -e 'stopifnot(requireNamespace("qgraph", quietly=TRUE), packageVersion("qgraph") >= "1.9.8")'
+
+# The Skill records a run-local `renv.lock` after execution.  Bundle renv in
+# the image so this audit step never attempts a network installation during a
+# confirmed study run.
+RUN R -q -e 'install.packages("renv", repos="https://cloud.r-project.org")' \
+    && R -q -e 'stopifnot(requireNamespace("renv", quietly=TRUE))'
 
 # ragg needs image-format headers that are intentionally not pulled by the R
 # distribution.  Install it in a separate cached layer so a failed optional
 # device compilation never forces a re-download of all other R packages.
-RUN apt-get update -qq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libpng-dev libtiff-dev libjpeg-dev libwebp-dev \
-    && R -q -e 'install.packages("ragg", repos="https://cloud.r-project.org")' \
-    && R -q -e 'stopifnot(requireNamespace("ragg", quietly=TRUE))' \
-    && rm -rf /var/lib/apt/lists/*
+RUN R -q -e 'install.packages("ragg", repos="https://cloud.r-project.org")' \
+    && R -q -e 'stopifnot(requireNamespace("ragg", quietly=TRUE))'
 
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --create-home app \
     && chown -R app:app /app /opt/medical-skill
