@@ -22,8 +22,6 @@ RUN apt-get update -qq \
 WORKDIR /app
 COPY services/api/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt Pillow==11.1.0
-COPY services/api ./
-COPY integrations/medical-analysis-skill /opt/medical-skill
 
 # qgraph pulls Hmisc/rmarkdown via its declared dependency graph; `fs` in
 # that graph compiles against libuv and `jpeg` needs the image-format headers.
@@ -50,6 +48,12 @@ RUN R -q -e 'install.packages("renv", repos="https://cloud.r-project.org")' \
 # device compilation never forces a re-download of all other R packages.
 RUN R -q -e 'install.packages("ragg", repos="https://cloud.r-project.org")' \
     && R -q -e 'stopifnot(requireNamespace("ragg", quietly=TRUE))'
+
+# Application and Skill sources come after the immutable language runtimes.
+# Routine code edits therefore do not invalidate the expensive R dependency
+# layers, while every final Worker image still carries a complete source copy.
+COPY services/api ./
+COPY integrations/medical-analysis-skill /opt/medical-skill
 
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --create-home app \
     && chown -R app:app /app /opt/medical-skill

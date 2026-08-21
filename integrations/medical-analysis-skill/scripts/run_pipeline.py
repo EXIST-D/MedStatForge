@@ -66,6 +66,27 @@ def python_install_plan(runtime_dir: Path) -> list[str]:
     return [str(name) for name in profile.get("missing_packages", [])]
 
 
+def ensure_inspection_artifacts(input_path: Path, run_dir: Path) -> None:
+    """Create the inspect-phase artifacts required by a direct confirmed run.
+
+    The workbench constructs a reviewed Skill configuration from its own
+    dataset profile, then invokes this pipeline in a fresh versioned run
+    directory.  It does not assume a researcher previously ran the standalone
+    CLI `inspect` command in that directory.  Running inspection here keeps
+    the full artifact chain local to the immutable execution record.
+    """
+
+    run(
+        [
+            sys.executable,
+            str(SCRIPT_DIR / "inspect_data.py"),
+            str(input_path),
+            "--output",
+            str(run_dir),
+        ]
+    )
+
+
 def normalized_renv_mode(config: dict[str, Any]) -> str:
     value = (config.get("runtime") or {}).get("use_renv", "auto")
     if value is False or str(value).lower() in {"false", "off", "disabled"}:
@@ -159,6 +180,7 @@ def main() -> int:
                 str(python_profile_path),
             ]
         )
+    ensure_inspection_artifacts(input_path, run_dir)
     run([sys.executable, str(SCRIPT_DIR / "prepare_data.py"), "--config", str(config_path)])
     # 图形方案先于 R 执行生成；该步骤只读取配置/数据 profile，不绘图、不改变数据。
     figure_plan_output = run_dir / "90_最终报告" / "figure_plan.json"
