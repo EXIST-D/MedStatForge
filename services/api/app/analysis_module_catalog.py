@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -687,13 +688,29 @@ def analysis_plan_from_module_form(
 
 
 def build_skill_config(
-    *, form: Mapping[str, Any], plan_id: str, dataset_path: Path, dataset_sha256: str, output_dir: Path,
+    *, form: Mapping[str, Any], plan_id: str, dataset_path: Path, output_dir: Path,
 ) -> dict[str, Any]:
+    """Build the Skill contract for the exact normalized file it will read.
+
+    `DatasetRecord.content_sha256` deliberately fingerprints the user-uploaded
+    source for provenance.  The Worker, however, always consumes the private
+    normalized ``analysis.csv``.  The Skill's execution gate must therefore
+    bind its precondition to the latter; comparing the two would reject every
+    non-CSV upload before any analysis starts.
+    """
+    input_path = dataset_path.resolve()
+    if not input_path.is_file():
+        raise ModuleFormError("规范化分析输入不存在，无法创建可执行方案")
+    digest = hashlib.sha256()
+    with input_path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    execution_sha256 = digest.hexdigest()
     config = _template()
     config["schema_version"] = "1.1"
     config["status"] = "proposed"
     config["run"] = {**dict(config.get("run") or {}), "run_id": plan_id, "mode": "confirm", "output_dir": str(output_dir), "random_seed": 20260726}
-    config["input"] = {**dict(config.get("input") or {}), "path": str(dataset_path), "dataset": "", "format": "auto", "encoding": "auto", "read_only": True, "expected_sha256": dataset_sha256, "prepared_data_path": "01_数据整理/05_清洁分析数据.csv"}
+    config["input"] = {**dict(config.get("input") or {}), "path": str(input_path), "dataset": "", "format": "auto", "encoding": "auto", "read_only": True, "expected_sha256": execution_sha256, "prepared_data_path": "01_数据整理/05_清洁分析数据.csv"}
     config["research"] = {**dict(config.get("research") or {}), **dict(form["research"])}
     values = form["variables"]
     config["variables"] = {

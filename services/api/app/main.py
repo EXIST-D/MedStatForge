@@ -2190,7 +2190,7 @@ def save_module_plan_form(project_id: str, plan_id: str, payload: ModuleFormInpu
         private_plan_dir = storage_root / "projects" / project_id / "plans" / plan.id
         plan_path = private_plan_dir / "analysis_plan.yml"
         skill_config = build_skill_config(
-            form=form, plan_id=plan.id, dataset_path=Path(dataset.storage_path), dataset_sha256=dataset.content_sha256,
+            form=form, plan_id=plan.id, dataset_path=Path(dataset.storage_path),
             output_dir=private_plan_dir,
         )
         # The Skill retains its own confirmation gate.  Carry any incomplete
