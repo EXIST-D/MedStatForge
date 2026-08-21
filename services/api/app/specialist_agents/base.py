@@ -8,6 +8,7 @@ runtime.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Callable
@@ -173,10 +174,41 @@ def invoke_structured_model(
             state.emit("model_completed", model=model_name, prompt_version=spec.version)
             return validated, {"model": model_name, "applied": True, "elapsed_ms": round((time.perf_counter() - started) * 1000),
                                "prompt_key": spec.key, "prompt_version": spec.version}
-        except Exception as exc:  # provider failures must fall back safely
-            record_chat_result(route, route_context, model_name=model_name, prompt_key=spec.key,
-                               prompt_version=spec.version, started=started, error=exc)
-            errors.append(type(exc).__name__)
+        except Exception as structured_error:
+            # Some OpenAI-compatible reasoning models accept ordinary chat but
+            # reject LangChain's response_format / forced tool-choice strategy.
+            # Keep the same bounded payload and schema validation, but request
+            # a plain JSON object as a provider-compatibility fallback.
+            try:
+                fallback = base_model.invoke([
+                    SystemMessage(content=(
+                        f"{spec.body}\n\n"
+                        f"兼容模式：只返回一个符合 {definition.output_schema} 的 JSON 对象，"
+                        "不要使用 Markdown、代码围栏或额外说明。"
+                    )),
+                    HumanMessage(content=f"用户问题：{question}\n\n仅使用以下结构化上下文：\n{payload}"),
+                ])
+                raw_content = getattr(fallback, "content", "")
+                parsed = json.loads(raw_content if isinstance(raw_content, str) else str(raw_content))
+                validated = schema.model_validate(parsed)
+                record_chat_result(route, route_context, model_name=model_name, prompt_key=spec.key,
+                                   prompt_version=spec.version, started=started)
+                state.model_applied = True
+                state.emit("model_completed", model=model_name, prompt_version=spec.version,
+                           transport="plain_json_fallback")
+                return validated, {
+                    "model": model_name,
+                    "applied": True,
+                    "elapsed_ms": round((time.perf_counter() - started) * 1000),
+                    "prompt_key": spec.key,
+                    "prompt_version": spec.version,
+                    "transport": "plain_json_fallback",
+                    "structured_error": type(structured_error).__name__,
+                }
+            except Exception as fallback_error:  # provider failures must fall back safely
+                record_chat_result(route, route_context, model_name=model_name, prompt_key=spec.key,
+                                   prompt_version=spec.version, started=started, error=fallback_error)
+                errors.append(type(fallback_error).__name__)
     state.model_error = errors[-1] if errors else "not_configured"
     state.emit("model_fallback", error=state.model_error)
     return None, {"model": routes[0][2] if routes else None, "applied": False, "error": state.model_error,
