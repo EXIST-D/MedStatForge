@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 from threading import Thread
+from typing import Literal
 from uuid import uuid4
 
 import yaml
@@ -125,6 +126,7 @@ class ModuleFormInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    schema_version: Literal["analysis-module-form/v1"] = "analysis-module-form/v1"
     research: dict[str, object] = Field(default_factory=dict)
     variables: dict[str, object] = Field(default_factory=dict)
     data_handling: dict[str, object] = Field(default_factory=dict)
