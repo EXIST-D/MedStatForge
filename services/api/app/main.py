@@ -2469,6 +2469,16 @@ def create_run(plan_id: str) -> dict[str, object]:
             raise HTTPException(status_code=409, detail={"message": "方案已不满足执行校验", "validation": validation.model_dump(mode="json")})
         if not plan.approved_hash or plan.approved_hash != current_hash or plan.plan_hash != current_hash:
             raise HTTPException(status_code=409, detail="方案内容已变化或审批哈希缺失；请创建新版本并重新确认")
+        try:
+            approval = json.loads(plan.approval_json or "{}")
+        except json.JSONDecodeError:
+            approval = {}
+        current_packet_hash = _review_packet(session, plan.project_id, plan)["review_packet_hash"]
+        if approval.get("schema_version") != "researcher-review/v1" or approval.get("review_packet_hash") != current_packet_hash:
+            raise HTTPException(
+                status_code=409,
+                detail="方案缺少与当前版本绑定的正式研究者审阅记录；请重新打开审阅包并确认",
+            )
         run = _queue_run(session, plan, "execute")
     delivered = enqueue(run.id)
     return {"id": run.id, "plan_id": run.plan_id, "job_type": run.job_type, "status": run.status,

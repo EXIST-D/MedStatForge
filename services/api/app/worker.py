@@ -191,15 +191,29 @@ def process_run(run_id: str) -> None:
                 )
             validation = validate_plan(contract, dataset_profile)
             current_hash = plan_hash(contract)
+            try:
+                approval = json.loads(plan.approval_json or "{}")
+            except json.JSONDecodeError:
+                approval = {}
+            review_hash = approval.get("review_packet_hash")
+            formal_review = (
+                approval.get("schema_version") == "researcher-review/v1"
+                and isinstance(review_hash, str)
+                and len(review_hash) == 64
+                and all(character in "0123456789abcdef" for character in review_hash)
+                and {"data_scope", "methods", "risks"}.issubset(set(approval.get("acknowledged_sections") or []))
+                and bool(str(approval.get("reviewed_by") or "").strip())
+            )
             if (
                 plan.status != "confirmed"
                 or not validation.valid
                 or not plan.approved_hash
                 or plan.approved_hash != current_hash
                 or plan.plan_hash != current_hash
+                or not formal_review
             ):
                 run.status = "failed"
-                run.message = "执行被安全门拒绝：方案未确认、未通过校验或审批哈希已失效"
+                run.message = "执行被安全门拒绝：方案未确认、未通过校验、未完成正式研究者审阅或审批哈希已失效"
                 run.finished_at = utc_now()
                 # Even a refused execution is a material research decision.
                 # Index only the safe status/plan reference, never validation
