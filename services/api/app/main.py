@@ -14,14 +14,14 @@ import yaml
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 
 from app.database import (
     ChunkRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord, RagTraceRecord,
     KnowledgeIngestionJobRecord, ResearchMessageRecord, ResearchSessionRecord, ResearchWorkflowRecord,
-    ResourceRecord, RunRecord, ResultInterpretationRecord, EvidenceMapRecord, ScientificDraftRecord,
+    ResourceRecord, RunRecord, ResultInterpretationRecord, ResultExportRecord, EvidenceMapRecord, ScientificDraftRecord,
     AgentTraceRecord, WorkflowReplayRecord, EvaluationRunRecord, ArtifactVersionRecord,
     MethodSynthesisRecord, ReproductionPlanRecord,
     ProjectStateSnapshotRecord,
@@ -70,6 +70,13 @@ from app.scientific_outputs import (
     validate_interpretation,
     validate_result_bundle,
     validate_scientific_draft,
+)
+from app.result_delivery import (
+    DeliveryError,
+    build_delivery_export,
+    delivery_artifact_dict,
+    delivery_artifacts,
+    resolve_delivery_artifact,
 )
 from app.agent_evaluations import (
     GOLDEN_SUITE_VERSION,
@@ -135,8 +142,17 @@ class ModuleFormInput(BaseModel):
     module_parameters: dict[str, object] = Field(default_factory=dict)
 
 
-class ConfirmInput(BaseModel):
-    confirmed_by: str = Field(default="local-researcher", min_length=1, max_length=120)
+class ResearcherConfirmationInput(BaseModel):
+    """A deliberate, hash-bound acknowledgement of one review packet."""
+
+    reviewed_by: str = Field(min_length=1, max_length=120)
+    review_packet_hash: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    acknowledged_sections: set[Literal["data_scope", "methods", "risks"]] = Field(min_length=3)
+    comment: str = Field(default="", max_length=2_000)
+
+
+class ExportInput(BaseModel):
+    include_runtime: bool = True
 
 
 class AssistantMessageInput(BaseModel):
@@ -534,6 +550,125 @@ def _validated_result_bundle_or_error(session, project_id: str, run_id: str):
             detail={"message": "运行未满足结果解释安全门", "errors": errors, "warnings": warnings},
         )
     return run, plan, analysis_plan, bundle, quality.model_copy(update={"warnings": warnings})
+
+
+def _project_plan_or_404(session, project_id: str, plan_id: str) -> PlanRecord:
+    _project_or_404(session, project_id)
+    plan = session.get(PlanRecord, plan_id)
+    if plan is None or plan.project_id != project_id:
+        # Keep the local single-user deployment project-scoped today and avoid
+        # disclosing whether a different project owns the requested plan.
+        raise HTTPException(status_code=404, detail="分析方案不存在")
+    return plan
+
+
+def _review_packet(session, project_id: str, plan: PlanRecord) -> dict[str, object]:
+    """Build the exact, reference-only payload a researcher must acknowledge."""
+    contract, validation = _validate_plan_record(session, plan)
+    dataset = session.get(DatasetRecord, plan.dataset_id) if plan.dataset_id else None
+    profile = dataset_profile_from_legacy(
+        json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
+    ) if dataset is not None and dataset.project_id == project_id else None
+    approval = approval_payload(contract, validation)
+    data_scope: dict[str, object] = {
+        "dataset_id": dataset.id if dataset is not None else None,
+        "dataset_name": dataset.name if dataset is not None else None,
+        "dataset_sha256": dataset.content_sha256 if dataset is not None else None,
+        "rows": profile.rows if profile is not None else None,
+        "columns": profile.columns if profile is not None else None,
+        "variables": [
+            {"name": item.name, "semantic_type": item.semantic_type, "missing_rate": item.missing_rate}
+            for item in (profile.variables if profile is not None else [])
+        ],
+    }
+    payload: dict[str, object] = {
+        "schema_version": "researcher-review-packet/v1",
+        "project_id": project_id,
+        "plan_id": plan.id,
+        "plan_hash": approval.plan_hash,
+        "status": "ready_for_researcher_review" if validation.valid else "needs_revision",
+        "research_question": plan.research_question,
+        "data_scope": data_scope,
+        "methods": {
+            "analysis_plan": contract.model_dump(mode="json"),
+            "executable_modules": approval.executable_modules,
+            "summary": approval.summary,
+        },
+        "risks": {
+            "validation_errors": validation.errors,
+            "warnings": approval.warnings,
+            "critical_decisions": approval.critical_decisions,
+        },
+        "required_acknowledgements": ["data_scope", "methods", "risks"],
+    }
+    return {**payload, "review_packet_hash": _canonical_digest(payload)}
+
+
+def _confirm_reviewed_plan(
+    session,
+    project_id: str,
+    plan: PlanRecord,
+    payload: ResearcherConfirmationInput,
+) -> dict[str, object]:
+    if plan.status == "confirmed":
+        raise HTTPException(status_code=409, detail="该方案已确认；如需修改请创建新版本")
+    packet = _review_packet(session, project_id, plan)
+    if packet["status"] != "ready_for_researcher_review":
+        raise HTTPException(status_code=409, detail={"message": "方案未通过确定性校验", "review_packet": packet})
+    if payload.review_packet_hash != packet["review_packet_hash"]:
+        raise HTTPException(status_code=409, detail="审阅包已过期；请刷新后重新确认")
+    required = set(packet["required_acknowledgements"])
+    if not required.issubset(payload.acknowledged_sections):
+        raise HTTPException(status_code=422, detail="必须确认数据范围、方法与风险后才能执行")
+    contract, validation = _validate_plan_record(session, plan)
+    approval = approval_payload(contract, validation)
+    config = json.loads(plan.config_json)
+    plan_path = Path(str(config.get("skill_plan_path", "")))
+    if plan_path.is_file():
+        allowed_root = (storage_root / "projects" / project_id).resolve()
+        if allowed_root not in plan_path.resolve().parents:
+            raise HTTPException(status_code=409, detail="统计 Skill 方案路径未通过项目范围校验")
+        try:
+            confirmed = confirm_skill(plan_path, payload.reviewed_by)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=f"统计 skill 拒绝确认：{exc}") from exc
+        config["skill_config"] = confirmed["skill_config"]
+        plan.config_json = json.dumps(config, ensure_ascii=False)
+    plan.status = "confirmed"
+    plan.confirmed_at = utc_now()
+    plan.validation_json = json.dumps(validation.model_dump(mode="json"), ensure_ascii=False)
+    plan.approval_json = json.dumps({
+        **approval.model_dump(mode="json"),
+        "schema_version": "researcher-review/v1",
+        "review_packet_hash": payload.review_packet_hash,
+        "acknowledged_sections": sorted(payload.acknowledged_sections),
+        "reviewed_by": payload.reviewed_by,
+        "comment": payload.comment,
+        "confirmed_at": plan.confirmed_at.isoformat(),
+    }, ensure_ascii=False)
+    plan.plan_hash = approval.plan_hash
+    plan.approved_hash = approval.plan_hash
+    record_artifact_version(
+        session, project_id=project_id, artifact_type="analysis_plan", artifact_id=plan.id,
+        payload=_plan_dict(plan),
+        metadata={"source": "researcher_review", "reviewed_by": payload.reviewed_by, "review_packet_hash": payload.review_packet_hash},
+        reason="plan_reviewed_and_confirmed",
+    )
+    persist_project_state(session, project_id, reason="plan_reviewed_and_confirmed")
+    return _plan_dict(plan)
+
+
+def _export_dict(row: ResultExportRecord) -> dict[str, object]:
+    return {
+        "id": row.id,
+        "project_id": row.project_id,
+        "run_id": row.run_id,
+        "status": row.status,
+        "filename": row.filename,
+        "sha256": row.content_sha256,
+        "manifest": json.loads(row.manifest_json or "{}"),
+        "created_at": row.created_at.isoformat(),
+    }
 
 
 def _agent_project_context(session, project_id: str) -> dict[str, object]:
@@ -2269,40 +2404,33 @@ def recommend_plan(plan_id: str) -> dict[str, object]:
             "message": run.message if delivered else "任务已持久化，Redis 暂不可用，等待重投"}
 
 
-@app.post("/api/plans/{plan_id}/confirm")
-def confirm_plan(plan_id: str, payload: ConfirmInput = ConfirmInput()) -> dict[str, object]:
+@app.get("/api/projects/{project_id}/plans/{plan_id}/review-packet")
+def get_plan_review_packet(project_id: str, plan_id: str) -> dict[str, object]:
+    """Return the current, reference-only packet for one formal review."""
+    with SessionLocal() as session:
+        plan = _project_plan_or_404(session, project_id, plan_id)
+        return _review_packet(session, project_id, plan)
+
+
+@app.post("/api/projects/{project_id}/plans/{plan_id}/confirmations")
+def confirm_plan_after_researcher_review(
+    project_id: str,
+    plan_id: str,
+    payload: ResearcherConfirmationInput,
+) -> dict[str, object]:
+    """Confirm exactly the review packet the local researcher acknowledged."""
     with SessionLocal.begin() as session:
-        plan = session.get(PlanRecord, plan_id)
-        if plan is None:
-            raise HTTPException(status_code=404, detail="分析方案不存在")
-        contract, validation = _validate_plan_record(session, plan)
-        if not validation.valid:
-            plan.status = "draft"
-            plan.validation_json = json.dumps(validation.model_dump(mode="json"), ensure_ascii=False)
-            plan.approval_json = "{}"
-            plan.plan_hash = plan_hash(contract)
-            plan.approved_hash = None
-            raise HTTPException(status_code=409, detail={"message": "方案未通过确定性校验", "validation": validation.model_dump(mode="json")})
-        approval = approval_payload(contract, validation)
-        config = json.loads(plan.config_json)
-        plan_path = Path(str(config.get("skill_plan_path", "")))
-        if plan_path.is_file():
-            try:
-                confirmed = confirm_skill(plan_path, payload.confirmed_by)
-            except RuntimeError as exc:
-                raise HTTPException(status_code=409, detail=f"统计 skill 拒绝确认：{exc}") from exc
-            config["skill_config"] = confirmed["skill_config"]
-            plan.config_json = json.dumps(config, ensure_ascii=False)
-        plan.status = "confirmed"
-        plan.confirmed_at = utc_now()
-        plan.validation_json = json.dumps(validation.model_dump(mode="json"), ensure_ascii=False)
-        plan.approval_json = json.dumps(approval.model_dump(mode="json"), ensure_ascii=False)
-        plan.plan_hash = approval.plan_hash
-        plan.approved_hash = approval.plan_hash
-        record_artifact_version(session, project_id=plan.project_id, artifact_type="analysis_plan", artifact_id=plan.id,
-                                payload=_plan_dict(plan), metadata={"source": "human_confirmation", "confirmed_by": payload.confirmed_by}, reason="plan_confirmed")
-        persist_project_state(session, plan.project_id, reason="plan_confirmed")
-        return _plan_dict(plan)
+        plan = _project_plan_or_404(session, project_id, plan_id)
+        return _confirm_reviewed_plan(session, project_id, plan, payload)
+
+
+@app.post("/api/plans/{plan_id}/confirm", status_code=status.HTTP_410_GONE)
+def retired_unsafe_plan_confirmation(plan_id: str) -> None:
+    """Reject the former one-click endpoint so it cannot bypass review evidence."""
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="该确认接口已退役；请通过项目范围内的研究者审阅包完成确认",
+    )
 
 
 @app.post("/api/plans/{plan_id}/validate")
@@ -2374,6 +2502,85 @@ def get_result_bundle(project_id: str, run_id: str) -> dict[str, object]:
     with SessionLocal() as session:
         _, _, _, bundle, quality = _validated_result_bundle_or_error(session, project_id, run_id)
         return {"result_bundle": bundle.model_dump(mode="json"), "quality": quality.model_dump(mode="json")}
+
+
+@app.get("/api/projects/{project_id}/runs/{run_id}/artifacts")
+def list_result_artifacts(project_id: str, run_id: str) -> dict[str, object]:
+    """List only allow-listed, project-owned deliverables for a completed run."""
+    with SessionLocal() as session:
+        run, plan, _, _, _ = _validated_result_bundle_or_error(session, project_id, run_id)
+        try:
+            artifacts, excluded = delivery_artifacts(storage_root, project_id, plan, run)
+        except DeliveryError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {
+            "run_id": run.id,
+            "artifacts": [delivery_artifact_dict(item) for item in artifacts],
+            "excluded_patient_level_artifacts": excluded,
+        }
+
+
+@app.get("/api/projects/{project_id}/runs/{run_id}/artifacts/{artifact_id}/download")
+def download_result_artifact(project_id: str, run_id: str, artifact_id: str):
+    """Download one opaque-ID, allow-listed artifact without exposing disk paths."""
+    with SessionLocal() as session:
+        run, plan, _, _, _ = _validated_result_bundle_or_error(session, project_id, run_id)
+        try:
+            artifact = resolve_delivery_artifact(storage_root, project_id, plan, run, artifact_id)
+        except DeliveryError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return FileResponse(artifact.absolute_path, media_type=artifact.media_type, filename=Path(artifact.path).name)
+
+
+@app.post("/api/projects/{project_id}/runs/{run_id}/exports", status_code=status.HTTP_201_CREATED)
+def create_result_export(project_id: str, run_id: str, payload: ExportInput) -> dict[str, object]:
+    """Create a manifest-backed ZIP from safe result deliverables only."""
+    with SessionLocal.begin() as session:
+        run, plan, _, _, _ = _validated_result_bundle_or_error(session, project_id, run_id)
+        try:
+            export_id, path, checksum, manifest = build_delivery_export(
+                storage_root, project_id, plan, run, include_runtime=payload.include_runtime,
+            )
+        except DeliveryError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        row = ResultExportRecord(
+            id=export_id,
+            project_id=project_id,
+            run_id=run_id,
+            status="completed",
+            filename=path.name,
+            storage_path=str(path),
+            content_sha256=checksum,
+            manifest_json=json.dumps(manifest, ensure_ascii=False),
+        )
+        session.add(row)
+        record_artifact_version(
+            session,
+            project_id=project_id,
+            artifact_type="result_export",
+            artifact_id=export_id,
+            payload={"export_id": export_id, "run_id": run_id, "sha256": checksum, "filename": path.name},
+            metadata={"artifact_count": len(manifest["artifacts"]), "contains_patient_level_data": False},
+            reason="result_delivery_exported",
+            schema_version="result-delivery/v1",
+        )
+        persist_project_state(session, project_id, reason="result_delivery_exported")
+        return {"export": _export_dict(row)}
+
+
+@app.get("/api/projects/{project_id}/exports/{export_id}/download")
+def download_result_export(project_id: str, export_id: str):
+    """Download one completed project-private delivery archive."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        row = session.get(ResultExportRecord, export_id)
+        if row is None or row.project_id != project_id or row.status != "completed":
+            raise HTTPException(status_code=404, detail="结果交付包不存在")
+        exports_root = (storage_root / "projects" / project_id / "exports").resolve()
+        path = Path(row.storage_path).resolve()
+        if exports_root not in path.parents or not path.is_file():
+            raise HTTPException(status_code=404, detail="结果交付包不存在")
+        return FileResponse(path, media_type="application/zip", filename=row.filename)
 
 
 @app.post("/api/projects/{project_id}/runs/{run_id}/interpretation", status_code=status.HTTP_201_CREATED)

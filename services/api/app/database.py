@@ -127,6 +127,26 @@ class ResultInterpretationRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
 
+class ResultExportRecord(Base):
+    """One private, manifest-backed delivery archive for a completed run.
+
+    The archive contains only the API's allow-listed research deliverables;
+    source files and patient-level working data are deliberately excluded.
+    """
+
+    __tablename__ = "result_exports"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("analysis_runs.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="completed")
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    manifest_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class EvidenceMapRecord(Base):
     """Scientific claims and their bounded evidence references."""
     __tablename__ = "evidence_maps"
