@@ -1,4 +1,4 @@
-export type View = 'assistant' | 'knowledge' | 'data' | 'plan' | 'runs'
+export type View = 'assistant' | 'knowledge' | 'data' | 'plan' | 'runs' | 'results'
 
 export type Project = { id: string; name: string; created_at?: string }
 export type DatasetProfileSummary = {
@@ -25,7 +25,7 @@ export type AnalysisModuleCatalogue = {
   schema_version: 'analysis-module-catalog/v1'; modules: AnalysisModule[]
   dataset?: { id: string; rows: number; columns: number; variables: Array<{ name: string; dtype?: string; semantic_type?: string | null; missing_rate?: number; possible_role?: string[]; warnings?: string[] }>; suggestions: Record<string, string[]>; warnings: string[] }
 }
-export type Run = { id: string; status: string; message: string; job_type: string; artifacts?: { path: string }[]; results?: Record<string, any>; created_at?: string }
+export type Run = { id: string; plan_id?: string; status: string; message: string; job_type: string; artifacts?: { path: string }[]; results?: Record<string, any>; created_at?: string; started_at?: string; finished_at?: string }
 export type Resource = {
   id: string; name: string; resource_type: string; mime_type?: string; created_at: string
   page_count?: number; chunk_counts?: { l1: number; l2: number; l3: number }
