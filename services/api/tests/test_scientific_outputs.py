@@ -29,6 +29,19 @@ def _typed_plan(project_id: str, dataset_id: str) -> dict:
     }
 
 
+def _confirm_after_review(client: TestClient, project_id: str, plan_id: str):
+    packet = client.get(f"/api/projects/{project_id}/plans/{plan_id}/review-packet")
+    assert packet.status_code == 200
+    return client.post(
+        f"/api/projects/{project_id}/plans/{plan_id}/confirmations",
+        json={
+            "reviewed_by": "local-researcher",
+            "review_packet_hash": packet.json()["review_packet_hash"],
+            "acknowledged_sections": ["data_scope", "methods", "risks"],
+        },
+    )
+
+
 def _project_and_completed_run(client: TestClient) -> tuple[str, str]:
     project_id = client.post("/api/projects", json={"name": "Scientific output project"}).json()["id"]
     dataset_id = client.post(
@@ -39,7 +52,7 @@ def _project_and_completed_run(client: TestClient) -> tuple[str, str]:
         f"/api/projects/{project_id}/plans",
         json={"research_question": "年龄与二分类结局的关联是什么？", "dataset_id": dataset_id, "config": _typed_plan(project_id, dataset_id)},
     ).json()
-    assert client.post(f"/api/plans/{plan['id']}/confirm").status_code == 200
+    assert _confirm_after_review(client, project_id, plan["id"]).status_code == 200
     run = client.post(f"/api/plans/{plan['id']}/runs").json()
     with SessionLocal.begin() as session:
         row = session.get(RunRecord, run["id"])

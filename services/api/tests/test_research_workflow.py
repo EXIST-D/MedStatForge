@@ -1,5 +1,7 @@
 """Phase 3/4 workflow and approval-boundary regression tests."""
 
+import json
+
 from fastapi.testclient import TestClient
 
 from app.database import PlanRecord, SessionLocal
@@ -28,6 +30,19 @@ def _project_and_dataset(client: TestClient) -> tuple[str, str]:
     return project_id, dataset_id
 
 
+def _confirm_after_review(client: TestClient, project_id: str, plan_id: str):
+    packet = client.get(f"/api/projects/{project_id}/plans/{plan_id}/review-packet")
+    assert packet.status_code == 200
+    return client.post(
+        f"/api/projects/{project_id}/plans/{plan_id}/confirmations",
+        json={
+            "reviewed_by": "local-researcher",
+            "review_packet_hash": packet.json()["review_packet_hash"],
+            "acknowledged_sections": ["data_scope", "methods", "risks"],
+        },
+    )
+
+
 def test_request_router_distinguishes_research_workflow() -> None:
     route = route_request("参考我上传的文献和数据，制定可复现的统计分析方案", has_dataset=True, has_documents=True)
     assert route.intent in {"analysis_planning", "method_reproduction", "full_research_workflow"}
@@ -48,7 +63,7 @@ def test_validation_confirmation_and_hash_lock() -> None:
     assert validated.json()["validation"]["valid"]
     assert validated.json()["approval"]["plan_hash"]
 
-    confirmed = client.post(f"/api/plans/{plan['id']}/confirm")
+    confirmed = _confirm_after_review(client, project_id, plan["id"])
     assert confirmed.status_code == 200
     assert confirmed.json()["status"] == "confirmed"
     assert confirmed.json()["approved_hash"] == confirmed.json()["plan_hash"]
@@ -70,7 +85,7 @@ def test_invalid_plan_cannot_be_confirmed_or_executed() -> None:
     validation = client.post(f"/api/plans/{plan['id']}/validate")
     assert validation.status_code == 200
     assert not validation.json()["validation"]["valid"]
-    assert client.post(f"/api/plans/{plan['id']}/confirm").status_code == 409
+    assert _confirm_after_review(client, project_id, plan["id"]).status_code == 409
     assert client.post(f"/api/plans/{plan['id']}/runs").status_code == 409
 
 
@@ -81,7 +96,7 @@ def test_worker_rejects_a_plan_when_approved_hash_is_stale() -> None:
         f"/api/projects/{project_id}/plans",
         json={"research_question": "年龄与结局的关联是什么？", "dataset_id": dataset_id, "config": _typed_plan(project_id, dataset_id)},
     ).json()
-    assert client.post(f"/api/plans/{plan['id']}/confirm").status_code == 200
+    assert _confirm_after_review(client, project_id, plan["id"]).status_code == 200
     run = client.post(f"/api/plans/{plan['id']}/runs").json()
     with SessionLocal.begin() as session:
         session.get(PlanRecord, plan["id"]).approved_hash = "stale"
@@ -90,6 +105,29 @@ def test_worker_rejects_a_plan_when_approved_hash_is_stale() -> None:
     result = client.get(f"/api/runs/{run['id']}").json()
     assert result["status"] == "failed"
     assert "安全门拒绝" in result["message"]
+
+
+def test_worker_rejects_legacy_confirmation_without_a_formal_review_packet() -> None:
+    """A queued run cannot execute just because old status/hash fields match."""
+    client = TestClient(app)
+    project_id, dataset_id = _project_and_dataset(client)
+    plan = client.post(
+        f"/api/projects/{project_id}/plans",
+        json={"research_question": "年龄与结局的关联是什么？", "dataset_id": dataset_id, "config": _typed_plan(project_id, dataset_id)},
+    ).json()
+    assert _confirm_after_review(client, project_id, plan["id"]).status_code == 200
+    run = client.post(f"/api/plans/{plan['id']}/runs").json()
+    with SessionLocal.begin() as session:
+        persisted = session.get(PlanRecord, plan["id"])
+        assert persisted is not None
+        approval = json.loads(persisted.approval_json)
+        approval.pop("schema_version")
+        persisted.approval_json = json.dumps(approval)
+
+    process_run(run["id"])
+    result = client.get(f"/api/runs/{run['id']}").json()
+    assert result["status"] == "failed"
+    assert "正式研究者审阅" in result["message"]
 
 
 def test_workflow_rejects_resource_from_another_project() -> None:

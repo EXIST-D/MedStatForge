@@ -14,6 +14,18 @@ class ApiFlowTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(app)
 
+    def confirm_after_review(self, project_id: str, plan_id: str):
+        packet = self.client.get(f"/api/projects/{project_id}/plans/{plan_id}/review-packet")
+        self.assertEqual(packet.status_code, 200)
+        return self.client.post(
+            f"/api/projects/{project_id}/plans/{plan_id}/confirmations",
+            json={
+                "reviewed_by": "local-researcher",
+                "review_packet_hash": packet.json()["review_packet_hash"],
+                "acknowledged_sections": ["data_scope", "methods", "risks"],
+            },
+        )
+
     def test_health_reports_service_identity(self) -> None:
         response = self.client.get("/health")
 
@@ -69,7 +81,7 @@ class ApiFlowTests(unittest.TestCase):
         )
         self.assertEqual(plan.status_code, 201)
 
-        confirmed = self.client.post(f"/api/plans/{plan.json()['id']}/confirm")
+        confirmed = self.confirm_after_review(project_id, plan.json()["id"])
         self.assertEqual(confirmed.status_code, 200)
         self.assertEqual(confirmed.json()["status"], "confirmed")
 
@@ -231,7 +243,8 @@ class ApiFlowTests(unittest.TestCase):
                 }},
             },
         ).json()
-        self.client.post(f"/api/plans/{plan['id']}/confirm")
+        confirmed = self.confirm_after_review(project["id"], plan["id"])
+        self.assertEqual(confirmed.status_code, 200)
         created = self.client.post(f"/api/plans/{plan['id']}/runs").json()
 
         response = self.client.get(f"/api/projects/{project['id']}/runs")

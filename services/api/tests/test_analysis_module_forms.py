@@ -45,6 +45,19 @@ def _plan(client: TestClient, project_id: str, dataset_id: str) -> dict[str, obj
     return response.json()
 
 
+def _confirm_after_review(client: TestClient, project_id: str, plan_id: str):
+    packet = client.get(f"/api/projects/{project_id}/plans/{plan_id}/review-packet")
+    assert packet.status_code == 200
+    return client.post(
+        f"/api/projects/{project_id}/plans/{plan_id}/confirmations",
+        json={
+            "reviewed_by": "local-researcher",
+            "review_packet_hash": packet.json()["review_packet_hash"],
+            "acknowledged_sections": ["data_scope", "methods", "risks"],
+        },
+    )
+
+
 def test_skill_module_catalog_exposes_all_ready_modules_and_specialized_fields() -> None:
     client = TestClient(app)
     project_id, dataset_id = _project_with_dataset(client)
@@ -130,7 +143,7 @@ def test_module_form_builds_a_safe_executable_skill_config_and_typed_plan() -> N
     # Saving through the visual form must produce the real Skill YAML contract,
     # not merely a UI-only JSON draft.  Confirmation remains an explicit human
     # gate and performs the upstream Skill validation without executing R.
-    confirmed = client.post(f"/api/plans/{plan['id']}/confirm", json={"confirmed_by": "local-researcher"})
+    confirmed = _confirm_after_review(client, project_id, plan["id"])
     assert confirmed.status_code == 200
     assert confirmed.json()["status"] == "confirmed"
     assert confirmed.json()["config"]["skill_config"]["approval"]["confirmed"] is True
