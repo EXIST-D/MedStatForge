@@ -6,6 +6,11 @@ form schema but never decide which medical-analysis Skill parameters exist.
 
 from __future__ import annotations
 
+import hashlib
+import io
+from pathlib import Path
+
+from openpyxl import Workbook
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -129,6 +134,52 @@ def test_module_form_builds_a_safe_executable_skill_config_and_typed_plan() -> N
     assert confirmed.status_code == 200
     assert confirmed.json()["status"] == "confirmed"
     assert confirmed.json()["config"]["skill_config"]["approval"]["confirmed"] is True
+
+
+def test_module_form_binds_the_execution_fingerprint_to_normalized_analysis_csv() -> None:
+    """An uploaded workbook keeps its source hash for provenance, but the Skill
+    must fingerprint the normalized CSV that it actually receives at runtime.
+
+    This reproduces the real-worker safety gate: comparing an XLSX source digest
+    with the normalized CSV causes every confirmed execution to be rejected.
+    """
+    client = TestClient(app)
+    project = client.post("/api/projects", json={"name": "Normalized execution hash"}).json()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["patient_id", "age", "group"])
+    sheet.append(["p1", 44, "A"])
+    sheet.append(["p2", 58, "B"])
+    sheet.append(["p3", 63, "A"])
+    stream = io.BytesIO()
+    workbook.save(stream)
+    uploaded = client.post(
+        f"/api/projects/{project['id']}/datasets/upload",
+        files={"file": ("cohort.xlsx", stream.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert uploaded.status_code == 201
+    dataset = uploaded.json()
+    plan = _plan(client, project["id"], dataset["id"])
+
+    saved = client.put(
+        f"/api/projects/{project['id']}/plans/{plan['id']}/module-form",
+        json={
+            "research": {"primary_question": "描述研究队列的基线特征"},
+            "variables": {"id": "patient_id", "categorical": ["group"]},
+            "data_handling": {"missing_strategy": "report_only"},
+            "selected_modules": ["descriptive"],
+            "module_parameters": {"descriptive": {"continuous": ["age"], "categorical": ["group"]}},
+        },
+    )
+
+    assert saved.status_code == 200
+    skill_input = saved.json()["config"]["skill_config"]["input"]
+    normalized_csv = Path(skill_input["path"])
+    assert normalized_csv.name == "analysis.csv"
+    assert skill_input["expected_sha256"] == hashlib.sha256(normalized_csv.read_bytes()).hexdigest()
+    # The original XLSX digest remains the dataset provenance identity and must
+    # not be substituted for a CSV execution precondition.
+    assert skill_input["expected_sha256"] != dataset["dataset_profile"]["sha256"]
 
 
 def test_module_form_rejects_unknown_variables_and_cross_project_plan_access() -> None:
