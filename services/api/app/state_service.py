@@ -30,6 +30,7 @@ from app.database import (
     MethodSynthesisRecord,
     PlanRecord,
     ProjectRecord,
+    ProjectIndexVersionRecord,
     ProjectStateSnapshotRecord,
     RagTraceRecord,
     ResearchMessageRecord,
@@ -107,6 +108,7 @@ def build_project_state(session, project_id: str) -> ProjectState:
     data_bundles = list(session.scalars(select(DataBundleRecord).where(DataBundleRecord.project_id == project_id).order_by(DataBundleRecord.updated_at)))
     composite_plans = list(session.scalars(select(CompositeAnalysisPlanRecord).where(CompositeAnalysisPlanRecord.project_id == project_id).order_by(CompositeAnalysisPlanRecord.updated_at)))
     composite_runs = list(session.scalars(select(CompositeRunRecord).where(CompositeRunRecord.project_id == project_id).order_by(CompositeRunRecord.created_at)))
+    index_versions = list(session.scalars(select(ProjectIndexVersionRecord).where(ProjectIndexVersionRecord.project_id == project_id).order_by(ProjectIndexVersionRecord.created_at)))
     profiles = list(session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(ResourceRecord.project_id == project_id)))
     syntheses = list(session.scalars(select(MethodSynthesisRecord).where(MethodSynthesisRecord.project_id == project_id).order_by(MethodSynthesisRecord.updated_at)))
     reproduction_plans = list(session.scalars(select(ReproductionPlanRecord).where(ReproductionPlanRecord.project_id == project_id).order_by(ReproductionPlanRecord.updated_at)))
@@ -173,6 +175,12 @@ def build_project_state(session, project_id: str) -> ProjectState:
         for item in composite_runs
     )
     refs.extend(
+        _ref(session, project_id=project_id, kind="project_index_version", artifact_id=item.id,
+             uri=f"/api/projects/{project_id}/knowledge/index-versions", sha256=item.config_sha256,
+             metadata={"status": item.status, "chunk_count": item.chunk_count})
+        for item in index_versions
+    )
+    refs.extend(
         _ref(session, project_id=project_id, kind="analysis_plan", artifact_id=item.id,
              uri=f"/api/projects/{project_id}/plans/{item.id}", sha256=item.plan_hash,
              metadata={"status": item.status, "dataset_id": item.dataset_id})
@@ -230,15 +238,17 @@ def build_project_state(session, project_id: str) -> ProjectState:
         *(item.created_at for item in resources), *(item.created_at for item in datasets),
         *(item.updated_at for item in data_bundles),
         *(item.updated_at for item in composite_plans), *(item.created_at for item in composite_runs),
+        *(item.created_at for item in index_versions),
         *(item.updated_at for item in syntheses), *(item.updated_at for item in reproduction_plans),
         *(item.created_at for item in plans), *(item.updated_at for item in workflows),
         *(item.updated_at for item in sessions), *(item.updated_at for item in jobs),
     ) or project.created_at
     return ProjectState(
         project_id=project_id,
-        research_context={"project_name": project.name, "resource_count": len(resources), "dataset_count": len(datasets), "data_bundle_count": len(data_bundles), "composite_plan_count": len(composite_plans), "composite_run_count": len(composite_runs)},
+        research_context={"project_name": project.name, "resource_count": len(resources), "dataset_count": len(datasets), "data_bundle_count": len(data_bundles), "composite_plan_count": len(composite_plans), "composite_run_count": len(composite_runs), "active_index_version_id": next((item.id for item in reversed(index_versions) if item.status == "active"), None)},
         document_ids=[item.id for item in resources], dataset_ids=[item.id for item in datasets], data_bundle_ids=[item.id for item in data_bundles],
         composite_analysis_plan_ids=[item.id for item in composite_plans], composite_run_ids=[item.id for item in composite_runs],
+        index_version_ids=[item.id for item in index_versions],
         method_profile_ids=[item.resource_id for item in profiles], method_synthesis_ids=[item.id for item in syntheses],
         reproduction_plan_ids=[item.id for item in reproduction_plans], dataset_profile_ids=[item.id for item in datasets],
         analysis_plan_ids=[item.id for item in plans], analysis_run_ids=[item.id for item in runs],

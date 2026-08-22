@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { request } from '@/utils/api'
 import { useWorkspaceStore } from '@/stores/workspace'
 import AppIcon from '@/components/AppIcon.vue'
+import DataBundleWorkspace from './DataBundleWorkspace.vue'
 
 const workspace = useWorkspaceStore()
 const { selected, datasets } = storeToRefs(workspace)
@@ -12,6 +13,7 @@ const busy = ref(false)
 const selectedFile = ref<File | null>(null)
 const sourceName = ref('')
 const uploadError = ref('')
+const viewMode = ref<'datasets' | 'bundles'>('datasets')
 const acceptedDatasetTypes = '.csv,.tsv,.tab,.txt,.dat,.psv,.json,.jsonl,.ndjson,.xlsx,.xls,.xlsm,.xlsb,.ods,.parquet,.pq,.feather,.arrow,.ipc,.orc,.sav,.zsav,.por,.dta,.sas7bdat,.s7bdat,.xpt,.rds,.rda,.rdata,.arff,.sqlite,.sqlite3,.db,.html,.htm,.xml,.avro,.gz'
 
 function chooseFile(event: Event) {
@@ -55,6 +57,14 @@ async function uploadSelectedFile() {
       <p>先读取变量、缺失情况与样本量等聚合信息，再由研究者审阅统计方案。</p>
     </header>
 
+    <nav class="data-workspace-tabs" aria-label="数据工作区">
+      <button type="button" :class="{ active: viewMode === 'datasets' }" @click="viewMode = 'datasets'"><AppIcon name="data" :size="16" />原子数据集</button>
+      <button type="button" :class="{ active: viewMode === 'bundles' }" @click="viewMode = 'bundles'"><AppIcon name="workflow" :size="16" />数据包与组合方案</button>
+    </nav>
+
+    <DataBundleWorkspace v-if="viewMode === 'bundles'" />
+
+    <template v-else>
     <section class="data-upload">
       <input ref="input" type="file" :accept="acceptedDatasetTypes" @change="chooseFile">
       <button type="button" :disabled="busy" @click="input?.click()"><AppIcon name="upload" :size="17" />上传研究数据</button>
@@ -78,5 +88,6 @@ async function uploadSelectedFile() {
       </div>
       <dl><div v-for="(value, key) in dataset.profile" :key="key"><dt>{{ key }}</dt><dd>{{ typeof value === 'object' ? '已盘点' : value }}</dd></div></dl>
     </article>
+    </template>
   </section>
 </template>

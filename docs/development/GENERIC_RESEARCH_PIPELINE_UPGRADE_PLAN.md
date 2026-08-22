@@ -1,7 +1,10 @@
 # 通用研究管线升级蓝图
 
-> 状态：提议 / 未实施  
-> 记录日期：2026-08-22  
+> 状态：已实施（A–H）
+>
+> 记录日期：2026-08-22
+>
+> 实施完成：2026-08-22
 > 适用范围：单研究者本地部署；不引入多用户、云端协作或公共知识库。
 
 ## 1. 目标、边界与不变量
@@ -312,6 +315,30 @@ B 与 D 可并行；C 依赖 B；E 依赖 D；F 依赖 D/E。每阶段应独立�
 - 重建索引可原子切换和回滚，不影响正在进行的检索。
 - 每阶段均有 Alembic 迁移测试、API 合同测试、前端交互测试、Worker 集成测试和隔离 Docker E2E。
 
-## 9. 首批实施建议
+## 9. 实施记录与验收（2026-08-22）
 
-首批只启动阶段 A 与 B：建立通用 DataBundle 合同、迁移、数据包创建、跨文件安全审计、变量概念映射和审阅界面。在该阶段验收前，不启动任何症状网络或具体方法专属的跨文件实现。
+本蓝图的 A–H 已全部完成。实现保持通用领域合同，不以症状网络、CSV 三表或任何疾病名称作为工作流分支条件。
+
+| 阶段 | 已交付实现 | 主要入口 / 验收 |
+|---|---|---|
+| A | `DataBundle`、`CompositeAnalysisPlan`、解析版本、断言、索引版本和资源关系合同；Alembic `08`–`14` | 全部由前向 Alembic 迁移管理；应用不再为这些对象调用 `create_all()` |
+| B | 数据包工作区：成员角色、键/时间连接、变量概念映射、安全聚合审计与研究者确认 | `/data-bundles`、`/validate`、`/confirmations`；前端不展示患者级行 |
+| C | 父/子方案、确认哈希门禁、依赖顺序和 Redis Worker 的组合运行；成功、失败、部分完成显式汇总 | `/composite-plans`、`/composite-runs`；子运行失败时父运行保持 `partial` |
+| D | 原生文本优先、按页质量检测、可选 OCR 服务、解析版本、方法章节区域 | `ResourceParseVersion`、`DocumentQualityProfile`、`MethodRegion`；OCR 为独立 Docker 服务 |
+| E | 按方法区域抽取、通用字段与插件字段、`partial` 状态、缓存键、Map/Reduce 方法综合和保守复现映射 | `/method-profile`、`/method-syntheses`、`/reproduction-plans`；每个字段保留页/块引用 |
+| F | 断言级支持/反驳/证据不足状态；负向结论执行一次限定反证检索；按需打开原文证据 | `/evidence-assertions`；不把文献全文复制到断言或制品中 |
+| G | 文件哈希去重、相似资源关系、项目范围检索缓存、蓝绿索引候选校验与原子激活/回退 | `/knowledge/index-versions`、`/knowledge/reindex`；失败候选不可成为查询索引 |
+| H | 仅含合成 fixture 的 RAG 金标评测和跨域 E2E/SSE 顺序回归 | `/evaluations/rag-golden*`；API 回归 `106 passed, 5 skipped`，Vue 生产构建通过 |
+
+### 9.1 运行时安全边界
+
+- `DataBundle` 只保存成员、映射、连接规则和聚合质量审计，不能产生隐式拼表；跨文件数据使用需要在研究者审阅后显式进入子方案。
+- Agent、SSE、ProjectState、Artifact Version、评测报告和下载制品不得持久化或发送原始患者行、原始 ID 列表或可恢复中间表。组合 Worker 只接收已确认子方案的受控引用与确认哈希。
+- 方法综合、复现映射、断言和索引状态均为可追溯制品，但它们不等同于统计执行授权；统计执行仍需 `researcher-review/v1` 的人工确认以及 API/Worker 双重哈希校验。
+- 解析/OCR、索引构建、缓存命中与子运行失败都有明确状态，绝不把降级、失败或 `partial` 包装成已完成。
+
+### 9.2 验收矩阵
+
+`services/api/tests/test_generic_research_pipeline_e2e.py` 覆盖通用多文件数据包、两篇文献、方法综合、保守复现映射、组合执行部分失败、索引失败显式化和真实 SSE 顺序。测试以敏感行哨兵值验证其不进入安全审计、ProjectState、Artifact Version 或 SSE 传输。配套单元/合同回归覆盖方法缓存与版本、断言反证、索引删除/缓存失效、RAG 金标指标及 API 项目隔离。
+
+完整实现清单、端点、迁移和复测命令见 [GENERIC_RESEARCH_PIPELINE_IMPLEMENTATION.md](GENERIC_RESEARCH_PIPELINE_IMPLEMENTATION.md)。

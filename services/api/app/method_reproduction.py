@@ -23,7 +23,9 @@ from app.contracts import (
     ReproductionMapping,
     ReproductionPlan,
     StatisticalMethod,
+    VariableProfile,
 )
+from app.method_extraction import reduce_field_consensus
 
 
 _FALLBACK_MODULES = {
@@ -152,6 +154,14 @@ def synthesize_method_profiles(
     if len(profiles) < len(_ordered(resource_ids)):
         unresolved.append("部分指定文献未生成 MethodProfile，综合结论仅覆盖成功提取的文献")
 
+    field_consensus, conflict_matrix = reduce_field_consensus(profiles)
+    conflicts.extend(
+        f"字段 {item['field']} 在多篇文献中存在冲突；请在审阅面板选择采用规则"
+        for item in conflict_matrix
+    )
+    partial_profiles = [profile.document_id for profile in profiles if profile.extraction_status != "completed"]
+    if partial_profiles:
+        unresolved.append("部分文献的方法章节提取不完整，不能将空字段解释为论文未报告")
     runtime_modules = registered_runtime_modules()
     recommended = [item for item in sorted(all_methods) if item in runtime_modules]
     return MethodSynthesis(
@@ -162,6 +172,9 @@ def synthesize_method_profiles(
         preprocessing_patterns=_ordered(preprocessing), sensitivity_patterns=_ordered(sensitivity),
         recommended_reproduction_candidates=recommended, conflicts=conflicts,
         unresolved_questions=_ordered(unresolved),
+        status="completed" if not unresolved and not conflict_matrix else "partial",
+        field_consensus=field_consensus, conflict_matrix=conflict_matrix,
+        source_parse_versions={profile.document_id: profile.parse_version_id or "" for profile in profiles},
     )
 
 
@@ -295,3 +308,49 @@ def build_reproduction_plan(
         ],
         decisions_required=_ordered(decisions),
     )
+
+
+def build_bundle_reproduction_plan(
+    *,
+    project_id: str,
+    research_question: str,
+    data_bundle_id: str,
+    primary_dataset: DatasetProfile,
+    concepts: dict[str, list[str]],
+    method_synthesis: MethodSynthesis,
+    profiles: list[MethodProfile],
+    reproduction_plan_id: str | None = None,
+) -> ReproductionPlan:
+    """Map literature names to reviewed DataBundle concepts, never join rows.
+
+    A concept can bind columns from multiple files, hence mapping it is not a
+    promise that a particular Skill can materialize the relation.  Every
+    successful conceptual match remains an adaptation requiring a reviewed
+    CompositeAnalysisPlan/input-mode decision.
+    """
+    names = sorted(concepts)
+    conceptual_profile = primary_dataset.model_copy(update={
+        "variables": [VariableProfile(name=name) for name in names],
+        "candidate_outcomes": names,
+        "candidate_exposures": names,
+        "candidate_covariates": names,
+    })
+    plan = build_reproduction_plan(
+        project_id=project_id, research_question=research_question, dataset=conceptual_profile,
+        method_synthesis=method_synthesis, profiles=profiles, reproduction_plan_id=reproduction_plan_id,
+    )
+    mappings = [item.model_copy(update={
+        "reproducible": False,
+        "adaptation_required": True,
+        "adaptation_reason": "变量已映射到数据包概念；仍需确认跨文件输入模式、连接审计和模块能力。",
+        "assumptions": [*item.assumptions, "概念映射不读取患者级数据，也不执行跨文件合并。"],
+    }) for item in plan.mappings]
+    matched = [item.source_method for item in mappings if not item.missing_target_variables]
+    decisions = list(plan.decisions_required)
+    decisions.append("请选择每个方法的 single_dataset、linked_bundle、parallel_bundle 或 longitudinal_bundle 输入模式")
+    return plan.model_copy(update={
+        "data_bundle_id": data_bundle_id, "mappings": mappings,
+        "directly_reproducible": [], "adapted_methods": list(dict.fromkeys([*plan.adapted_methods, *matched])),
+        "warnings": list(dict.fromkeys([*plan.warnings, "数据包概念映射仅用于审阅；不会自动合并文件或启动统计执行。"])),
+        "decisions_required": list(dict.fromkeys(decisions)), "status": "needs_human_review",
+    })

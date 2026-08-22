@@ -4,12 +4,14 @@ from __future__ import annotations
 import os
 import re
 import time
+import hashlib
 from collections import defaultdict
 from typing import Any
 
 import httpx
 
 from app.rag_embedding import embed
+from app.rag_cache import cache_key, get as cache_get, set as cache_set
 
 TOP_K = int(os.getenv("RETRIEVAL_TOP_K", "8"))
 CANDIDATE_K = int(os.getenv("RETRIEVAL_CANDIDATE_K", "30"))
@@ -74,21 +76,43 @@ def _auto_merge(docs: list[dict[str, Any]], all_chunks: list[dict[str, Any]]) ->
     return merged, {"auto_merge_enabled": True, "auto_merge_threshold": AUTO_MERGE_THRESHOLD, "auto_merge_applied": bool(replaced), "auto_merge_replaced_chunks": replaced, "auto_merge_steps": int(l3_to_l2 > 0) + int(l2_to_l1 > 0), "post_merge_candidate_count": len(merged)}
 
 
-def retrieve(project_id: str, query: str, all_chunks: list[dict[str, Any]], *, top_k: int = TOP_K) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def retrieve(
+    project_id: str, query: str, all_chunks: list[dict[str, Any]], *, top_k: int = TOP_K, index_collection: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     started = time.perf_counter(); leaves = [item for item in all_chunks if int(item.get("chunk_level", 3)) == 3]
     by_id = {str(item["id"]): item for item in all_chunks}
-    vectors, embedding_meta = embed([query]); meta: dict[str, Any] = {**embedding_meta, "retrieval_pipeline": "milvus_native_hybrid_merge_rerank", "candidate_k": max(CANDIDATE_K, top_k), "retrieval_top_k": top_k, "leaf_retrieve_level": 3, "retrieval_mode": "failed", "recall_count": 0}
-    try:
-        from app.milvus_store import native_hybrid_search
-        docs = native_hybrid_search(project_id, query, vectors[0], limit=max(CANDIDATE_K, top_k))
-        meta["retrieval_mode"] = "native_hybrid"
-    except Exception as exc:
-        # Exact lexical fallback is project-local and preserves the isolation filter.
-        terms = _lexical_terms(query)
-        docs = [{**item, "score": sum(term in str(item["text"]).lower() for term in terms)} for item in leaves]
-        docs = [item for item in docs if item["score"] > 0]
-        docs.sort(key=lambda item: item["score"], reverse=True)
-        meta["retrieval_mode"] = "lexical_fallback"; meta["retrieval_error"] = type(exc).__name__
+    lineage = "|".join(sorted(str(item.get("id") or "") for item in leaves))
+    chunk_signature = hashlib.sha256(lineage.encode("utf-8")).hexdigest()
+    key = cache_key(project_id=project_id, query=query, index_collection=index_collection, chunk_signature=chunk_signature)
+    cached = cache_get(key)
+    if cached:
+        # The cache contains only chunk IDs/scores. Hydration happens from the
+        # authoritative project-scoped chunk list, so no source text is put in
+        # Redis and no embedding request is needed on this path.
+        meta: dict[str, Any] = {
+            "embedding_mode": "cache_not_required", "embedding_model": os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"),
+            "retrieval_pipeline": "milvus_native_hybrid_merge_rerank", "candidate_k": max(CANDIDATE_K, top_k),
+            "retrieval_top_k": top_k, "leaf_retrieve_level": 3, "retrieval_mode": "cache", "recall_count": 0,
+        }
+        docs = [{**by_id.get(str(item["id"]), {}), "score": float(item.get("score", 0))} for item in cached if str(item["id"]) in by_id]
+        meta.update({"retrieval_mode": "cache", "cache_hit": True, "index_collection": index_collection})
+    else:
+        vectors, embedding_meta = embed([query])
+        meta = {**embedding_meta, "retrieval_pipeline": "milvus_native_hybrid_merge_rerank", "candidate_k": max(CANDIDATE_K, top_k), "retrieval_top_k": top_k, "leaf_retrieve_level": 3, "retrieval_mode": "failed", "recall_count": 0}
+        try:
+            from app.milvus_store import native_hybrid_search
+            docs = native_hybrid_search(project_id, query, vectors[0], limit=max(CANDIDATE_K, top_k), collection_name=index_collection)
+            meta["retrieval_mode"] = "native_hybrid"
+            meta["index_collection"] = index_collection
+        except Exception as exc:
+            # Exact lexical fallback is project-local and preserves the isolation filter.
+            terms = _lexical_terms(query)
+            docs = [{**item, "score": sum(term in str(item["text"]).lower() for term in terms)} for item in leaves]
+            docs = [item for item in docs if item["score"] > 0]
+            docs.sort(key=lambda item: item["score"], reverse=True)
+            meta["retrieval_mode"] = "lexical_fallback"; meta["retrieval_error"] = type(exc).__name__
+        cache_set(key, docs)
+        meta["cache_hit"] = False
     # Milvus only returns indexed fields. PostgreSQL is authoritative for the
     # complete page/lineage metadata used by citations and auto-merging.
     docs = [{**by_id.get(str(item.get("id")), {}), **item} for item in docs]

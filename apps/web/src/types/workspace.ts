@@ -9,6 +9,26 @@ export type DatasetProfileSummary = {
   variables?: Array<{ name: string; missing_n: number; missing_pct: number; dtype?: string; possible_role?: string[] }>
 }
 export type Dataset = { id: string; name: string; profile: DatasetProfileSummary }
+export type DataBundleMemberRole = 'primary_analysis' | 'follow_up' | 'outcomes' | 'covariates' | 'measurements' | 'codebook' | 'auxiliary'
+export type DataBundleMember = { dataset_id: string; role: DataBundleMemberRole; label: string; ordinal: number }
+export type DataBundleLink = {
+  link_id?: string; left_dataset_id: string; right_dataset_id: string; left_key: string; right_key: string
+  cardinality: 'one_to_one' | 'one_to_many' | 'many_to_one' | 'many_to_many'; join_type: 'inner' | 'left' | 'right' | 'full'
+  time_alignment?: string | null; notes: string
+}
+export type VariableConcept = { concept_id?: string; name: string; description: string; bindings: Array<{ dataset_id: string; column: string; role?: string | null }> }
+export type BundleValidationReport = {
+  report_id: string; version: number; status: string; member_count: number; warnings: string[]; decisions_required: string[]
+  links: Array<{ link_id: string; left_dataset_id: string; right_dataset_id: string; left_rows: number; right_rows: number; left_coverage_rate: number; right_coverage_rate: number; left_duplicate_keys: number; right_duplicate_keys: number; matched_rows: number; cardinality_valid: boolean; warnings: string[] }>
+}
+export type DataBundle = {
+  data_bundle_id: string; project_id: string; name: string; research_question: string; status: string; content_sha256: string
+  members: DataBundleMember[]; links: DataBundleLink[]; variable_concepts: VariableConcept[]; validation_report_id?: string | null
+  confirmation: Record<string, unknown>; validation_report?: BundleValidationReport; created_at?: string; updated_at?: string
+}
+export type CompositePlanItem = { item_id?: string; analysis_plan_id: string; input_mode: 'single_dataset' | 'linked_bundle' | 'parallel_bundle' | 'longitudinal_bundle'; required_roles: string[]; depends_on_item_ids: string[]; label: string; ordinal: number }
+export type CompositeAnalysisPlan = { composite_plan_id: string; project_id: string; data_bundle_id: string; research_question: string; status: string; content_sha256: string; items: CompositePlanItem[]; confirmation: Record<string, unknown> }
+export type CompositeRun = { composite_run_id: string; composite_plan_id: string; project_id: string; status: string; message: string; items: Array<{ item_id: string; analysis_plan_id: string; analysis_run_id?: string | null; status: string; message: string }>; comparability_limitations: string[]; warnings: string[] }
 export type Plan = { id: string; research_question: string; status: string; dataset_id?: string; config: Record<string, any> }
 export type ModuleFieldKind = 'variable' | 'variables' | 'multiselect' | 'select' | 'boolean' | 'integer' | 'number' | 'text' | 'textarea' | 'model-syntax' | 'reference-levels' | 'threshold-map' | 'scale-map' | 'variable-map' | 'edge-list'
 export type ModuleField = {
@@ -27,14 +47,15 @@ export type AnalysisModuleCatalogue = {
 }
 export type Run = { id: string; plan_id?: string; status: string; message: string; job_type: string; artifacts?: { path: string }[]; results?: Record<string, any>; created_at?: string; started_at?: string; finished_at?: string }
 export type Resource = {
-  id: string; name: string; resource_type: string; mime_type?: string; created_at: string
+  id: string; project_id?: string; name: string; resource_type: string; mime_type?: string; created_at: string; active_parse_version_id?: string | null
   page_count?: number; chunk_counts?: { l1: number; l2: number; l3: number }
   index_status?: 'pending' | 'indexed'; method_profile_status?: 'not_generated' | 'completed'
+  parse_status?: string; parse_quality?: { mean_quality_score?: number; ocr_status?: string; ocr_required_pages?: number[] }
 }
 export type ArtifactRef = { artifact_id: string; kind: string; uri?: string; version?: string; sha256?: string; media_type?: string; metadata?: Record<string, any> }
 export type ProjectState = {
   project_id: string; schema_version: 'project-state/v1'; revision?: number; snapshot_id?: string
-  document_ids: string[]; dataset_ids: string[]; method_profile_ids: string[]; dataset_profile_ids: string[]
+  document_ids: string[]; dataset_ids: string[]; data_bundle_ids?: string[]; composite_analysis_plan_ids?: string[]; composite_run_ids?: string[]; index_version_ids?: string[]; method_profile_ids: string[]; dataset_profile_ids: string[]
   analysis_plan_ids: string[]; analysis_run_ids: string[]; evidence_map_ids: string[]; manuscript_ids: string[]
   artifact_refs: ArtifactRef[]; warnings: string[]; pending_hitl: Record<string, any>[]
 }

@@ -102,6 +102,93 @@ class MethodProfileRecord(Base):
     resource_id: Mapped[str] = mapped_column(ForeignKey("knowledge_resources.id", ondelete="CASCADE"), primary_key=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="completed")
     profile_json: Mapped[str] = mapped_column(Text, nullable=False)
+    parse_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    extractor_version: Mapped[str] = mapped_column(String(64), nullable=False, default="legacy")
+    prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model_route: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    cache_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class MethodExtractionCacheRecord(Base):
+    """Project-scoped cache metadata; the active MethodProfile remains canonical."""
+
+    __tablename__ = "method_extraction_cache"
+    __table_args__ = (UniqueConstraint("project_id", "cache_key", name="uq_method_extraction_cache_key"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    resource_id: Mapped[str] = mapped_column(ForeignKey("knowledge_resources.id", ondelete="CASCADE"), index=True)
+    parse_version_id: Mapped[str] = mapped_column(ForeignKey("resource_parse_versions.id", ondelete="CASCADE"), index=True)
+    cache_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class EvidenceAssertionRecord(Base):
+    """Evidence verdict metadata; source text stays exclusively in chunks."""
+
+    __tablename__ = "evidence_assertions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    resource_id: Mapped[str | None] = mapped_column(ForeignKey("knowledge_resources.id", ondelete="CASCADE"), nullable=True, index=True)
+    parse_version_id: Mapped[str | None] = mapped_column(ForeignKey("resource_parse_versions.id", ondelete="CASCADE"), nullable=True, index=True)
+    assertion_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    subject_field: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    statement: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="unknown", index=True)
+    confidence: Mapped[float] = mapped_column(nullable=False, default=0.0)
+    scope_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class AssertionEvidenceLinkRecord(Base):
+    __tablename__ = "assertion_evidence_links"
+    __table_args__ = (UniqueConstraint("assertion_id", "chunk_id", "stance", name="uq_assertion_evidence_link"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    assertion_id: Mapped[str] = mapped_column(ForeignKey("evidence_assertions.id", ondelete="CASCADE"), index=True)
+    chunk_id: Mapped[str] = mapped_column(ForeignKey("knowledge_chunks.id", ondelete="CASCADE"), index=True)
+    resource_id: Mapped[str] = mapped_column(ForeignKey("knowledge_resources.id", ondelete="CASCADE"), index=True)
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    section: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    stance: Mapped[str] = mapped_column(String(16), nullable=False)
+    verifier_result: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ProjectIndexVersionRecord(Base):
+    """One blue/green project knowledge index snapshot."""
+
+    __tablename__ = "project_index_versions"
+    __table_args__ = (UniqueConstraint("project_id", "collection_name", name="uq_project_index_collection"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    collection_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="building", index=True)
+    config_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    validation_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ResourceRelationshipRecord(Base):
+    """Explicit duplicate/version relationship; resources are never merged silently."""
+
+    __tablename__ = "resource_relationships"
+    __table_args__ = (UniqueConstraint("project_id", "source_resource_id", "target_resource_id", "relationship_type", name="uq_resource_relationship"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    source_resource_id: Mapped[str] = mapped_column(ForeignKey("knowledge_resources.id", ondelete="CASCADE"), index=True)
+    target_resource_id: Mapped[str] = mapped_column(ForeignKey("knowledge_resources.id", ondelete="CASCADE"), index=True)
+    relationship_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    similarity_score: Mapped[float | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

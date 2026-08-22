@@ -119,7 +119,9 @@ def test_reproduction_plan_api_enforces_project_scope_and_records_versions() -> 
     client = TestClient(app)
     project_id = _project(client, "Reproduction API project")
     first = _resource(client, project_id, "first.txt", "Methods. Logistic regression was used.")
-    second = _resource(client, project_id, "second.txt", "Methods. Logistic regression was used.")
+    # Identical private content is deliberately rejected by the resource
+    # deduplication boundary; retain a genuinely distinct second paper here.
+    second = _resource(client, project_id, "second.txt", "Methods. Logistic regression adjusted for age was used.")
     synthesis = client.post(
         f"/api/projects/{project_id}/method-syntheses",
         json={"resource_ids": [first["id"], second["id"]], "research_question": "参考两篇论文复现分析"},

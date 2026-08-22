@@ -40,6 +40,11 @@ export const appIcons = {
   sun: 'sun',
   moon: 'moon',
   delete: 'trash',
+  // Explicit aliases keep semantic component markup readable while reusing
+  // the same locally bundled Iconsax glyphs.
+  trash: 'trash',
+  save: 'document-copy',
+  shield: 'shield-tick',
 } as const
 
 export type AppIconName = keyof typeof appIcons

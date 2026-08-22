@@ -58,6 +58,7 @@ class ProjectState(ContractModel):
     data_bundle_ids: list[str] = Field(default_factory=list)
     composite_analysis_plan_ids: list[str] = Field(default_factory=list)
     composite_run_ids: list[str] = Field(default_factory=list)
+    index_version_ids: list[str] = Field(default_factory=list)
     method_profile_ids: list[str] = Field(default_factory=list)
     method_synthesis_ids: list[str] = Field(default_factory=list)
     reproduction_plan_ids: list[str] = Field(default_factory=list)
@@ -196,6 +197,31 @@ class EvidenceBundle(ContractModel):
     retrieval_trace_id: str | None = None
 
 
+class AssertionEvidenceLink(ContractModel):
+    chunk_id: str
+    resource_id: str
+    page: int | None = None
+    section: str | None = None
+    stance: Literal["supports", "contradicts", "neutral"] = "neutral"
+    verifier_result: Literal["rule_match", "counter_search", "human_review"] = "rule_match"
+
+
+class EvidenceAssertion(ContractModel):
+    """A claim that can be independently checked against bounded evidence."""
+
+    assertion_id: str
+    project_id: str
+    resource_id: str | None = None
+    parse_version_id: str | None = None
+    statement: str
+    assertion_type: Literal["reported", "inferred", "negative", "recommendation"]
+    subject_field: str
+    status: Literal["supported", "contradicted", "insufficient", "unknown"] = "unknown"
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    scope: dict[str, Any] = Field(default_factory=dict)
+    evidence_links: list[AssertionEvidenceLink] = Field(default_factory=list)
+
+
 class VariableRole(ContractModel):
     name: str
     role: Literal[
@@ -230,6 +256,18 @@ class StatisticalMethod(ContractModel):
     evidence_type: Literal["extracted", "inferred", "unknown"] = "unknown"
 
 
+class MethodField(ContractModel):
+    """One field-level extraction with explicit evidence and completeness."""
+
+    field: str
+    value: Any | None = None
+    status: Literal["reported", "inferred", "unknown", "conflicted"] = "unknown"
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    evidence_refs: list[str] = Field(default_factory=list)
+    scope: dict[str, Any] = Field(default_factory=dict)
+    warning: str | None = None
+
+
 class MethodProfile(ContractModel):
     profile_id: str
     document_id: str
@@ -254,6 +292,14 @@ class MethodProfile(ContractModel):
     inferred_information: list[str] = Field(default_factory=list)
     evidence_refs: list[str] = Field(default_factory=list)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    parse_version_id: str | None = None
+    extractor_version: str = "legacy"
+    prompt_version: str | None = None
+    model_route: str | None = None
+    cache_key: str | None = None
+    extraction_status: Literal["completed", "partial", "failed"] = "partial"
+    fields: list[MethodField] = Field(default_factory=list)
+    method_region_ids: list[str] = Field(default_factory=list)
 
 
 class MethodSynthesis(ContractModel):
@@ -274,6 +320,10 @@ class MethodSynthesis(ContractModel):
     recommended_reproduction_candidates: list[str] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
     unresolved_questions: list[str] = Field(default_factory=list)
+    status: Literal["completed", "partial", "needs_human_review"] = "partial"
+    field_consensus: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    conflict_matrix: list[dict[str, Any]] = Field(default_factory=list)
+    source_parse_versions: dict[str, str] = Field(default_factory=dict)
 
 
 class ReproductionMapping(ContractModel):
@@ -311,6 +361,7 @@ class ReproductionPlan(ContractModel):
     warnings: list[str] = Field(default_factory=list)
     decisions_required: list[str] = Field(default_factory=list)
     status: Literal["draft", "needs_human_review"] = "needs_human_review"
+    data_bundle_id: str | None = None
 
 
 class VariableProfile(ContractModel):
@@ -642,7 +693,7 @@ class EvaluationCase(ContractModel):
     category: Literal[
         "security", "routing", "contract", "grounding", "methodology",
         "data_explorer", "statistical_planner", "result_interpreter",
-        "scientific_writing", "sse",
+        "scientific_writing", "sse", "retrieval", "clarification",
     ]
     description: str
     expected: str
@@ -681,7 +732,7 @@ class AgentEvaluationReport(ContractModel):
     project_id: str
     suite_version: str
     suite_sha256: str = ""
-    run_kind: Literal["agent_regression", "golden_agent_evaluation", "sse_sequence_regression"] = "agent_regression"
+    run_kind: Literal["agent_regression", "golden_agent_evaluation", "rag_golden_evaluation", "sse_sequence_regression"] = "agent_regression"
     execution_mode: Literal["deterministic", "model_opt_in"] = "deterministic"
     cases: list[EvaluationCaseResult] = Field(default_factory=list)
     metric_summary: list[EvaluationMetric] = Field(default_factory=list)

@@ -1,5 +1,16 @@
 # 工作进度
 
+## 2026-08-22：通用研究管线升级 A–H 全量落地
+
+- 完成通用多文件 `DataBundle`：原子数据集成员角色、连接规则、时间对齐、变量概念映射、安全聚合审计和四项研究者确认。数据包不隐式拼表，审计与 Agent 上下文均不含患者级行或原始 ID 列表。
+- 完成 `CompositeAnalysisPlan`：父/子方案、依赖顺序、数据包版本绑定、子方案哈希确认和 Redis Worker 编排；父运行会准确呈现 `completed`、`failed` 或 `partial`，不会用“完成”掩盖子运行失败。
+- 完成版本化文献管线：资源解析版本、页级质量、按需 OCR、章节/方法区域、提取器缓存、通用与插件化方法字段、`partial` MethodProfile、多论文 Map/Reduce 综合和保守复现映射。
+- 完成断言级证据链：每个字段结论关联支持/反驳 chunk；负向结论固定执行一次当前解析范围内的反证检索，结论以 `supported`、`contradicted` 或 `insufficient` 展示，原文只在用户按需打开时返回。
+- 完成 RAG 质量工程：文件哈希去重、相似资源关系、项目索引版本、检索缓存签名、候选索引校验和原子激活；失败候选永不参与查询。新增仅含合成 fixture 的 RAG 金标指标和覆盖多文件/文献/Worker/SSE 的 E2E 回归。
+- Vue 工作台新增“数据包与组合方案”工作区、索引版本面板、方法字段与断言证据面板；保持页面不显示患者级数据。
+- 验收：隔离 Docker API 完整回归 **106 passed, 5 skipped**；Vue `vue-tsc + vite build` 通过；Compose 中 API、Worker、Web、OCR、Embedding、PostgreSQL、Redis、Milvus 已重建运行；Alembic 当前为 `20260822_14 (head)`。
+- 详细交付见 [GENERIC_RESEARCH_PIPELINE_UPGRADE_PLAN.md](GENERIC_RESEARCH_PIPELINE_UPGRADE_PLAN.md) 和 [GENERIC_RESEARCH_PIPELINE_IMPLEMENTATION.md](GENERIC_RESEARCH_PIPELINE_IMPLEMENTATION.md)。
+
 ## 2026-08-21：文档信息架构与根目录收口
 
 - 将根目录全部说明性 Markdown 归档至 `docs/`，根目录仅保留面向部署者的 `README.md`；Compose、Docker、服务代码、私有 `.env` 与运行时目录未移动。

@@ -14,6 +14,7 @@ _source_path = Path(__file__).resolve()
 REPO_ROOT = Path(_repo_root_env) if _repo_root_env else (_source_path.parents[3] if len(_source_path.parents) > 3 else Path("/repo"))
 SOURCE_TESTS_AVAILABLE = (REPO_ROOT / "compose.yaml").is_file() and (REPO_ROOT / "services/embedding").is_dir()
 from app.rag_retrieval import _auto_merge, retrieve
+from app.rag_cache import cache_key
 from app.rag_embedding import embed
 from app.milvus_store import index_chunks
 from app.main import app
@@ -131,6 +132,28 @@ class RagUpgradeTests(unittest.TestCase):
 
         self.assertEqual(trace["retrieval_mode"], "lexical_fallback")
         self.assertEqual(results[0]["page_number"], 3)
+
+    @patch("app.rag_retrieval.embed")
+    @patch("app.rag_retrieval.cache_get")
+    def test_project_scoped_retrieval_cache_skips_an_unnecessary_embedding_call(self, cached: Mock, embedding: Mock) -> None:
+        """Cache stores references only, but a cache hit should still save BGE work."""
+        chunks = [{
+            "id": "leaf-1", "project_id": "project", "resource_id": "resource", "text": "Methods logistic regression.",
+            "section": "Methods", "page_number": 3, "filename": "paper.pdf", "file_type": "PDF", "chunk_level": 3,
+            "chunk_idx": 0, "parent_chunk_id": "parent", "root_chunk_id": "root",
+        }]
+        cached.return_value = [{"id": "leaf-1", "score": 0.9}]
+
+        results, trace = retrieve("project", "logistic regression", chunks, top_k=1, index_collection="snapshot")
+
+        self.assertEqual(results[0]["id"], "leaf-1")
+        self.assertTrue(trace["cache_hit"])
+        embedding.assert_not_called()
+
+    def test_retrieval_cache_key_changes_when_active_chunk_lineage_changes(self) -> None:
+        first = cache_key(project_id="project", query="methods", index_collection="snapshot", chunk_signature="lineage-a")
+        second = cache_key(project_id="project", query="methods", index_collection="snapshot", chunk_signature="lineage-b")
+        self.assertNotEqual(first, second)
 
     @patch("app.rag_embedding.httpx.post")
     def test_embedding_uses_private_service_and_normalizes_returned_vectors(self, post: Mock) -> None:

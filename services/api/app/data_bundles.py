@@ -32,10 +32,19 @@ class DataBundleError(ValueError):
 def canonical_bundle_sha256(
     *, members: Iterable[DataBundleMember], links: Iterable[DataBundleLink], concepts: Iterable[VariableConcept],
 ) -> str:
+    # ORM reads use stable semantic ordering (members by ordinal, concepts by
+    # name). Do the same here so an audit is bound to the exact declaration,
+    # not to incidental HTTP array order or database insertion order.
+    member_payload = [item.model_dump(mode="json") for item in members]
+    link_payload = [item.model_dump(mode="json") for item in links]
+    concept_payload = [item.model_dump(mode="json") for item in concepts]
+    member_payload.sort(key=lambda item: (int(item.get("ordinal") or 0), str(item.get("dataset_id") or "")))
+    link_payload.sort(key=lambda item: (str(item.get("link_id") or ""), str(item.get("left_dataset_id") or ""), str(item.get("right_dataset_id") or "")))
+    concept_payload.sort(key=lambda item: (str(item.get("name") or "").casefold(), str(item.get("concept_id") or "")))
     payload = {
-        "members": [item.model_dump(mode="json") for item in members],
-        "links": [item.model_dump(mode="json") for item in links],
-        "variable_concepts": [item.model_dump(mode="json") for item in concepts],
+        "members": member_payload,
+        "links": link_payload,
+        "variable_concepts": concept_payload,
     }
     return hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")

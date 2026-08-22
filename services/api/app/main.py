@@ -26,7 +26,10 @@ from app.database import (
     MethodSynthesisRecord, ReproductionPlanRecord,
     DataBundleRecord, DataBundleMemberRecord, DataBundleLinkRecord, VariableConceptRecord, BundleValidationReportRecord,
     CompositeAnalysisPlanRecord, CompositePlanItemRecord, CompositeRunRecord, CompositeRunItemRecord,
-    MethodRegionRecord, ResourceParseVersionRecord,
+    MethodRegionRecord, ResourceParseVersionRecord, MethodExtractionCacheRecord,
+    EvidenceAssertionRecord,
+    ProjectIndexVersionRecord,
+    ResourceRelationshipRecord,
     ProjectStateSnapshotRecord,
     SessionLocal, init_database, utc_now,
 )
@@ -57,12 +60,14 @@ from app.analysis_module_catalog import (
 from app.profiles import csv_profile, method_profile
 from app.queueing import enqueue, enqueue_composite
 from app.skill_adapter import confirm as confirm_skill
-from app.milvus_store import delete_resource_chunks, index_chunks
+from app.milvus_store import collection_entity_count, delete_resource_chunks, index_chunks
 from app.rag_orchestrator import run_rag
 from app.agent_runtime import SPECIALIST_TOOLS, respond as agent_respond, session_title, stream_reply, update_persistent_note
 from app.specialist_agents import SpecialistContext, list_specialists, run_specialist
 from app.specialist_agents.methodology import run_many as run_methodology_many, synthesize as synthesize_methodology_profiles
-from app.method_reproduction import build_reproduction_plan
+from app.method_reproduction import build_bundle_reproduction_plan, build_reproduction_plan
+from app.method_extraction import EXTRACTOR_VERSION, extract_method_profile, reduce_field_consensus
+from app.evidence_assertions import assertion_dict, persist_assertions
 from app.plan_validation import approval_payload, plan_contract_from_record, plan_hash, validate_plan
 from app.research_workflow import (
     WorkflowRuntimeContext, initialize_workflow_checkpointing, resume_research_workflow,
@@ -99,6 +104,12 @@ from app.agent_evaluations import (
     golden_suite_sha256,
     run_agent_regression,
     run_golden_evaluation,
+)
+from app.rag_evaluations import (
+    RAG_GOLDEN_SUITE_VERSION,
+    rag_golden_catalog,
+    rag_golden_suite_sha256,
+    run_rag_golden_evaluation,
 )
 from app.workflow_replay import replay_workflow_state
 
@@ -220,7 +231,8 @@ class MethodSynthesisInput(BaseModel):
 
 class ReproductionPlanInput(BaseModel):
     method_synthesis_id: str = Field(min_length=1, max_length=64)
-    dataset_id: str = Field(min_length=1, max_length=64)
+    dataset_id: str | None = Field(default=None, min_length=1, max_length=64)
+    data_bundle_id: str | None = Field(default=None, min_length=1, max_length=64)
     research_question: str = Field(min_length=2, max_length=5_000)
 
 
@@ -292,11 +304,32 @@ def _persist_typed_method_profile(session, resource: ResourceRecord, profile: Me
     payload = profile.model_dump(mode="json")
     row = session.get(MethodProfileRecord, resource.id)
     if row is None:
-        session.add(MethodProfileRecord(resource_id=resource.id, status="completed", profile_json=json.dumps(payload, ensure_ascii=False)))
+        row = MethodProfileRecord(
+            resource_id=resource.id, status=profile.extraction_status, profile_json=json.dumps(payload, ensure_ascii=False),
+            parse_version_id=profile.parse_version_id, extractor_version=profile.extractor_version,
+            prompt_version=profile.prompt_version, model_route=profile.model_route, cache_key=profile.cache_key,
+        )
+        session.add(row)
     else:
-        row.status = "completed"
+        row.status = profile.extraction_status
         row.profile_json = json.dumps(payload, ensure_ascii=False)
+        row.parse_version_id = profile.parse_version_id
+        row.extractor_version = profile.extractor_version
+        row.prompt_version = profile.prompt_version
+        row.model_route = profile.model_route
+        row.cache_key = profile.cache_key
     session.flush()
+    if profile.cache_key and profile.parse_version_id:
+        cache = session.scalar(select(MethodExtractionCacheRecord).where(
+            MethodExtractionCacheRecord.project_id == resource.project_id,
+            MethodExtractionCacheRecord.cache_key == profile.cache_key,
+        ))
+        if cache is None:
+            session.add(MethodExtractionCacheRecord(
+                id=_id(), project_id=resource.project_id, resource_id=resource.id,
+                parse_version_id=profile.parse_version_id, cache_key=profile.cache_key,
+                profile_sha256=_canonical_digest(payload),
+            ))
     _record_method_profile_artifact(session, resource, payload, reason=reason)
     return profile
 
@@ -440,11 +473,58 @@ def _record_resource_artifact(session, resource: ResourceRecord) -> None:
     )
 
 
+def _text_similarity(left: str, right: str) -> float:
+    """A bounded duplicate hint; it never makes two private papers one record."""
+    def shingles(value: str) -> set[str]:
+        compact = "".join(value.lower().split())[:200_000]
+        return {compact[index:index + 5] for index in range(max(0, len(compact) - 4))} or ({compact} if compact else set())
+    a, b = shingles(left), shingles(right)
+    return round(len(a & b) / len(a | b), 4) if a and b else 0.0
+
+
+def _record_resource_similarity(session, resource: ResourceRecord) -> None:
+    """Flag highly similar private resources without deduplicating or merging them."""
+    candidates = session.scalars(select(ResourceRecord).where(
+        ResourceRecord.project_id == resource.project_id, ResourceRecord.id != resource.id,
+    )).all()
+    for candidate in candidates:
+        score = _text_similarity(resource.extracted_text, candidate.extracted_text)
+        if score < 0.92:
+            continue
+        exists = session.scalar(select(ResourceRelationshipRecord).where(
+            ResourceRelationshipRecord.project_id == resource.project_id,
+            ResourceRelationshipRecord.source_resource_id == resource.id,
+            ResourceRelationshipRecord.target_resource_id == candidate.id,
+            ResourceRelationshipRecord.relationship_type == "similar_text",
+        ))
+        if exists is None:
+            session.add(ResourceRelationshipRecord(
+                id=_id(), project_id=resource.project_id, source_resource_id=resource.id,
+                target_resource_id=candidate.id, relationship_type="similar_text", similarity_score=score,
+            ))
+
+
 def _record_method_profile_artifact(session, resource: ResourceRecord, profile: dict[str, object], *, reason: str) -> None:
+    """Version field facts/citations without copying source excerpts into metadata."""
+    typed = method_profile_from_legacy(profile, resource_id=resource.id)
     record_artifact_version(
         session, project_id=resource.project_id, artifact_type="method_profile", artifact_id=resource.id,
-        payload={"resource_id": resource.id, "profile": profile},
-        metadata={"resource_name": resource.name}, reason=reason, schema_version="method-profile/v1",
+        payload={
+            "resource_id": resource.id, "parse_version_id": typed.parse_version_id,
+            "extractor_version": typed.extractor_version, "prompt_version": typed.prompt_version,
+            "model_route": typed.model_route, "cache_key": typed.cache_key,
+            "extraction_status": typed.extraction_status,
+            "methods": [
+                {"method": item.method, "evidence_refs": item.evidence_refs, "packages": item.packages}
+                for item in typed.statistical_methods
+            ],
+            "fields": [
+                {"field": item.field, "value": item.value, "status": item.status,
+                 "confidence": item.confidence, "evidence_refs": item.evidence_refs}
+                for item in typed.fields
+            ],
+            "unavailable_information": typed.unavailable_information,
+        }, metadata={"resource_name": resource.name}, reason=reason, schema_version="method-profile/v2",
     )
 
 
@@ -1060,30 +1140,22 @@ def _create_agent_method_synthesis(
     resource_by_id = {item.id: item for item in resources}
     if len(resource_by_id) != len(selected) or any(item.project_id != project_id for item in resources):
         raise ValueError("所选知识资源不属于当前项目")
-    context = SpecialistContext(
-        project_id=project_id, question=research_question.strip()[:5_000], chunks=_project_chunks(session, project_id),
-        project_context=_agent_project_context(session, project_id),
-    )
-    runs = run_methodology_many(context, resource_ids=selected)
-    profiles = [run.output for run in runs if run.output]
-    if not profiles:
-        raise ValueError("所选资源未产生可审阅的 MethodProfile")
+    profiles = [_extract_active_method_profile(session, resource_by_id[resource_id]) for resource_id in selected]
+    context = SpecialistContext(project_id=project_id, question=research_question.strip()[:5_000], chunks=[], project_context={})
     synthesis_run = synthesize_methodology_profiles(context, resource_ids=selected, profiles=profiles)
     if synthesis_run.output is None:
         raise ValueError("未能生成多篇论文方法综合")
-    persisted_profiles = [
-        _persist_typed_method_profile(session, resource_by_id[profile.document_id], profile, reason="agent_method_synthesis_profile")
-        for profile in profiles
-        if profile.document_id in resource_by_id
-    ]
-    if len(persisted_profiles) != len(profiles):
-        raise ValueError("MethodProfile 与所选私有资源不一致")
+    persisted_profiles = profiles
     synthesis = synthesis_run.output.model_copy(update={"profile_ids": [item.profile_id for item in persisted_profiles]})
     _persist_method_synthesis(session, synthesis, reason="agent_method_synthesis")
     persist_project_state(session, project_id, reason="agent_method_synthesis")
     return {
         "method_synthesis": synthesis.model_dump(mode="json"),
-        "methodology_runs": [_safe_methodology_observation(run) for run in runs],
+        "methodology_runs": [
+            {"resource_id": item.document_id, "profile_id": item.profile_id, "status": item.extraction_status,
+             "summary": "已按解析版本的方法章节提取", "unresolved_questions": item.unavailable_information}
+            for item in persisted_profiles
+        ],
     }
 
 
@@ -1228,6 +1300,90 @@ def _persist_method_regions(session, resource: ResourceRecord, parse_version_id:
     session.flush()
 
 
+def _active_method_regions(session, resource: ResourceRecord) -> list[dict[str, object]]:
+    if not resource.active_parse_version_id:
+        return []
+    rows = session.scalars(
+        select(MethodRegionRecord).where(MethodRegionRecord.parse_version_id == resource.active_parse_version_id)
+        .order_by(MethodRegionRecord.page_start, MethodRegionRecord.heading)
+    ).all()
+    return [
+        {"id": row.id, "heading": row.heading, "page_start": row.page_start, "page_end": row.page_end,
+         "quality_score": row.quality_score, "chunk_ids": json.loads(row.chunk_ids_json or "[]"), "status": row.status}
+        for row in rows
+    ]
+
+
+def _extract_active_method_profile(session, resource: ResourceRecord) -> MethodProfile:
+    """Run/cache a version-bound extraction on high-quality MethodRegions."""
+    if not resource.active_parse_version_id:
+        raise HTTPException(status_code=409, detail="资源尚未完成可审阅的解析版本")
+    regions = _active_method_regions(session, resource)
+    chunks = [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource.id)]
+    profile = extract_method_profile(
+        resource_id=resource.id, parse_version_id=resource.active_parse_version_id,
+        chunks=chunks, method_regions=regions,
+    )
+    existing = session.get(MethodProfileRecord, resource.id)
+    if existing is not None and existing.cache_key == profile.cache_key and existing.profile_json:
+        cached = _typed_method_profile(existing, resource_id=resource.id)
+        has_assertions = session.scalar(select(func.count(EvidenceAssertionRecord.id)).where(
+            EvidenceAssertionRecord.resource_id == resource.id,
+            EvidenceAssertionRecord.parse_version_id == cached.parse_version_id,
+        ))
+        if not has_assertions:
+            persist_assertions(session, project_id=resource.project_id, profile=cached, chunks=_chunks_for_resource(session, resource.id))
+            _record_assertion_artifacts(session, resource.project_id, resource.id, cached.parse_version_id, reason="assertions_verified")
+        return cached
+    persisted = _persist_typed_method_profile(session, resource, profile, reason="method_profile_section_extracted")
+    persist_assertions(session, project_id=resource.project_id, profile=persisted, chunks=_chunks_for_resource(session, resource.id))
+    _record_assertion_artifacts(session, resource.project_id, resource.id, persisted.parse_version_id, reason="assertions_verified")
+    return persisted
+
+
+def _method_profile_presentation(session, resource_id: str, profile: MethodProfile) -> dict[str, object]:
+    """Build an on-demand evidence view; excerpts never enter artifact versions."""
+    chunk_ids = {ref for method in profile.statistical_methods for ref in method.evidence_refs}
+    chunk_ids.update(ref for field in profile.fields for ref in field.evidence_refs)
+    chunks = {item.id: item for item in session.scalars(select(ChunkRecord).where(ChunkRecord.id.in_(chunk_ids)))} if chunk_ids else {}
+    methods = []
+    for method in profile.statistical_methods:
+        first = next((chunks[ref] for ref in method.evidence_refs if ref in chunks), None)
+        methods.append({
+            "label": method.method, "excerpt": first.text[:500] if first is not None else "",
+            "citation": {
+                "resource_id": resource_id, "chunk_id": first.id if first is not None else None,
+                "section": first.section if first is not None else None, "page": first.page_start if first is not None else None,
+            },
+            "evidence_refs": method.evidence_refs,
+        })
+    return {"methods": methods, "study_design": profile.study_design, "sample_size": profile.sample_size,
+            "missing_data_strategy": profile.missing_data_strategy}
+
+
+def _record_assertion_artifacts(session, project_id: str, resource_id: str, parse_version_id: str | None, *, reason: str) -> None:
+    rows = session.scalars(select(EvidenceAssertionRecord).where(
+        EvidenceAssertionRecord.project_id == project_id,
+        EvidenceAssertionRecord.resource_id == resource_id,
+        EvidenceAssertionRecord.parse_version_id == parse_version_id,
+    )).all()
+    for row in rows:
+        value = assertion_dict(session, row)
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="evidence_assertion", artifact_id=row.id,
+            payload={
+                "assertion_id": row.id, "resource_id": resource_id, "parse_version_id": parse_version_id,
+                "assertion_type": value["assertion_type"], "subject_field": value["subject_field"],
+                "status": value["status"], "confidence": value["confidence"],
+                "evidence_links": [
+                    {"chunk_id": item["chunk_id"], "stance": item["stance"], "verifier_result": item["verifier_result"]}
+                    for item in value["evidence_links"]
+                ],
+            }, metadata={"scope": value["scope"]}, reason=reason,
+            schema_version="evidence-assertion/v1",
+        )
+
+
 def _parse_version_dict(session, row: ResourceParseVersionRecord) -> dict[str, object]:
     regions = session.scalars(
         select(MethodRegionRecord).where(MethodRegionRecord.parse_version_id == row.id)
@@ -1289,6 +1445,11 @@ def _add_hierarchical_chunks(
 
 
 def _create_resource(session, *, project_id: str, name: str, resource_type: str, content: str, raw: bytes, mime_type: str | None, storage_path: str | None) -> ResourceRecord:
+    duplicate = session.scalar(select(ResourceRecord).where(
+        ResourceRecord.project_id == project_id, ResourceRecord.content_sha256 == _digest(raw)
+    ).limit(1))
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail={"message": "相同文件已存在，已保留原有解析与索引制品", "resource_id": duplicate.id})
     resource = ResourceRecord(id=_id(), project_id=project_id, name=name, resource_type=resource_type, mime_type=mime_type,
                               storage_path=storage_path, content_sha256=_digest(raw), extracted_text=content)
     session.add(resource)
@@ -1302,6 +1463,7 @@ def _create_resource(session, *, project_id: str, name: str, resource_type: str,
     _persist_method_regions(session, resource, parse_version.id)
     _record_parse_version_artifact(session, resource, parse_version)
     _record_resource_artifact(session, resource)
+    _record_resource_similarity(session, resource)
     persist_project_state(session, project_id, reason="knowledge_resource_created")
     return resource
 
@@ -1315,11 +1477,25 @@ def _chunks_for_resource(session, resource_id: str, *, parse_version_id: str | N
     return list(session.scalars(statement.order_by(ChunkRecord.ordinal)))
 
 
+def _active_index_collection(session, project_id: str) -> str | None:
+    row = session.scalar(
+        select(ProjectIndexVersionRecord)
+        .where(ProjectIndexVersionRecord.project_id == project_id, ProjectIndexVersionRecord.status == "active")
+        .order_by(ProjectIndexVersionRecord.activated_at.desc())
+        .limit(1)
+    )
+    return row.collection_name if row is not None else None
+
+
 def _index_resource_chunks(session, resource_id: str, *, progress=None) -> None:
     session.flush()
+    resource = session.get(ResourceRecord, resource_id)
     chunks = [chunk for chunk in _chunks_for_resource(session, resource_id) if chunk.chunk_level == 3]
     try:
-        index_chunks([_chunk_dict(item) for item in chunks], progress=progress)
+        index_chunks(
+            [_chunk_dict(item) for item in chunks], progress=progress,
+            collection_name=_active_index_collection(session, resource.project_id) if resource is not None else None,
+        )
     except Exception:
         # Search is still safely available through PostgreSQL lexical fallback.
         pass
@@ -1358,7 +1534,7 @@ def _trace_status(trace: dict[str, object]) -> str:
 
 def _rag_response(session, *, project_id: str, question: str, top_k: int = 8, trace_id: str | None = None) -> dict[str, object]:
     chunks = _project_chunks(session, project_id)
-    payload = run_rag(project_id, question, chunks, top_k=top_k)
+    payload = run_rag(project_id, question, chunks, top_k=top_k, index_collection=_active_index_collection(session, project_id))
     results = [{"resource_id": item["resource_id"], "resource_name": item.get("filename") or "私有资源", "resource_type": item.get("file_type") or "unknown", "chunk_id": item["id"], "score": item.get("rerank_score", item.get("score", 0)), "excerpt": str(item["text"])[:500], "citation": {"section": item.get("section", "unclassified"), "page": item.get("page_number")}, "chunk_level": item.get("chunk_level"), "merged_from_children": bool(item.get("merged_from_children"))} for item in payload["results"]]
     trace = payload["trace"]
     if trace_id:
@@ -1436,51 +1612,34 @@ def create_method_synthesis(project_id: str, payload: MethodSynthesisInput) -> d
     resource_ids = list(payload.resource_ids)
     if len(set(resource_ids)) != len(resource_ids):
         raise HTTPException(status_code=422, detail="资源列表不能重复")
-    with SessionLocal() as session:
-        _project_or_404(session, project_id)
-        resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))).all()
-        if len(resources) != len(resource_ids) or any(item.project_id != project_id for item in resources):
-            raise HTTPException(status_code=422, detail="知识资源不属于当前项目")
-        chunks = _project_chunks(session, project_id)
-        project_context = _agent_project_context(session, project_id)
-
-    base_context = SpecialistContext(
-        project_id=project_id, question=payload.research_question.strip(), chunks=chunks, project_context=project_context,
-    )
-    methodology_runs = run_methodology_many(base_context, resource_ids=resource_ids)
-    profiles = [run.output for run in methodology_runs if run.output is not None]
-    if not profiles:
-        raise HTTPException(status_code=422, detail="指定资源未产生可审阅的 MethodProfile")
-    synthesis_run = synthesize_methodology_profiles(base_context, resource_ids=resource_ids, profiles=profiles)
-    synthesis = synthesis_run.output
-    if synthesis is None:  # defensive boundary: the reducer contract is required
-        raise HTTPException(status_code=422, detail="未能生成多篇论文方法综合")
-
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
         resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))).all()
         resource_by_id = {item.id: item for item in resources}
         if len(resource_by_id) != len(resource_ids) or any(item.project_id != project_id for item in resources):
             raise HTTPException(status_code=422, detail="知识资源不属于当前项目")
-        persisted_profiles: list[MethodProfile] = []
-        for profile in profiles:
-            resource = resource_by_id.get(profile.document_id)
-            if resource is None:
-                raise HTTPException(status_code=422, detail="MethodProfile 与指定私有资源不一致")
-            persisted_profiles.append(_persist_typed_method_profile(session, resource, profile, reason="method_synthesis_profile"))
-        # Persist profile identifiers after application-owned resource identity
-        # normalization so the reduce artifact remains referentially stable.
+        persisted_profiles = [_extract_active_method_profile(session, resource_by_id[resource_id]) for resource_id in resource_ids]
+        synthesis = synthesize_methodology_profiles(
+            SpecialistContext(project_id=project_id, question=payload.research_question.strip(), chunks=[], project_context={}),
+            resource_ids=resource_ids, profiles=persisted_profiles,
+        ).output
+        if synthesis is None:
+            raise HTTPException(status_code=422, detail="未能生成多篇论文方法综合")
         synthesis = synthesis.model_copy(update={"profile_ids": [item.profile_id for item in persisted_profiles]})
         _persist_method_synthesis(
             session, synthesis,
-            status_value="completed" if len(persisted_profiles) == len(resource_ids) else "partial",
+            status_value=synthesis.status,
             reason="method_synthesis_created",
         )
         persist_project_state(session, project_id, reason="method_synthesis_created")
     return {
         "method_synthesis": synthesis.model_dump(mode="json"),
-        "methodology_runs": [_safe_methodology_observation(run) for run in methodology_runs],
-        "synthesis_run": _safe_methodology_observation(synthesis_run),
+        "methodology_runs": [
+            {"resource_id": item.document_id, "profile_id": item.profile_id, "status": item.extraction_status,
+             "summary": "已按解析版本的方法章节提取", "unresolved_questions": item.unavailable_information,
+             "model": item.model_route} for item in persisted_profiles
+        ],
+        "synthesis_run": {"status": synthesis.status, "summary": "已完成字段级多论文综合"},
     }
 
 
@@ -1521,9 +1680,8 @@ def create_reproduction_plan(project_id: str, payload: ReproductionPlanInput) ->
         # synthesis or its project composition.
         if synthesis_row is None or synthesis_row.project_id != project_id:
             raise HTTPException(status_code=404, detail="多篇论文方法综合不存在")
-        dataset = session.get(DatasetRecord, payload.dataset_id)
-        if dataset is None or dataset.project_id != project_id:
-            raise HTTPException(status_code=422, detail="数据集不属于当前项目")
+        if bool(payload.dataset_id) == bool(payload.data_bundle_id):
+            raise HTTPException(status_code=422, detail="复现映射必须且只能选择一个原子数据集或已审阅的数据包")
         synthesis = MethodSynthesis.model_validate(json.loads(synthesis_row.synthesis_json))
         resource_ids = [str(item) for item in json.loads(synthesis_row.resource_ids_json or "[]")]
         resources = {item.id: item for item in session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))).all()}
@@ -1539,13 +1697,48 @@ def create_reproduction_plan(project_id: str, payload: ReproductionPlanInput) ->
                 profiles.append(_typed_method_profile(row, resource_id=resource_id))
         if missing_profiles:
             raise HTTPException(status_code=409, detail={"message": "综合结果缺少 MethodProfile", "resource_ids": missing_profiles})
-        dataset_profile = dataset_profile_from_legacy(
-            json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
-        )
-        plan = build_reproduction_plan(
-            project_id=project_id, research_question=payload.research_question.strip(), dataset=dataset_profile,
-            method_synthesis=synthesis, profiles=profiles,
-        )
+        if payload.dataset_id:
+            dataset = session.get(DatasetRecord, payload.dataset_id)
+            if dataset is None or dataset.project_id != project_id:
+                raise HTTPException(status_code=422, detail="数据集不属于当前项目")
+            dataset_profile = dataset_profile_from_legacy(
+                json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
+            )
+            plan = build_reproduction_plan(
+                project_id=project_id, research_question=payload.research_question.strip(), dataset=dataset_profile,
+                method_synthesis=synthesis, profiles=profiles,
+            )
+        else:
+            bundle = _data_bundle_or_404(session, project_id, str(payload.data_bundle_id))
+            if bundle.status not in {"reviewed", "locked"}:
+                raise HTTPException(status_code=409, detail="数据包必须完成连接审计和人工审阅后才能生成复现映射")
+            members = _data_bundle_members(session, bundle.id)
+            primary = next((item for item in members if item.role == "primary_analysis"), None)
+            if primary is None:
+                raise HTTPException(status_code=409, detail="数据包缺少主分析数据集")
+            dataset = session.get(DatasetRecord, primary.dataset_id)
+            if dataset is None or dataset.project_id != project_id:
+                raise HTTPException(status_code=409, detail="数据包主分析数据集不可用")
+            # ``bindings_json`` is intentionally stored as portable JSON, so
+            # reconstruct safe references from mappings rather than assuming
+            # an ORM relationship or exposing source rows.
+            concepts = {
+                item.name: [
+                    f"{str(binding.get('dataset_id') or '')}:{str(binding.get('column') or '')}"
+                    for binding in json.loads(item.bindings_json or "[]")
+                    if isinstance(binding, dict) and binding.get("dataset_id") and binding.get("column")
+                ]
+                for item in _data_bundle_concepts(session, bundle.id)
+            }
+            if not concepts:
+                raise HTTPException(status_code=409, detail="数据包尚未定义变量概念映射")
+            dataset_profile = dataset_profile_from_legacy(
+                json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
+            )
+            plan = build_bundle_reproduction_plan(
+                project_id=project_id, research_question=payload.research_question.strip(), data_bundle_id=bundle.id,
+                primary_dataset=dataset_profile, concepts=concepts, method_synthesis=synthesis, profiles=profiles,
+            )
         _persist_reproduction_plan(session, plan, reason="reproduction_plan_created")
         persist_project_state(session, project_id, reason="reproduction_plan_created")
         return {"reproduction_plan": plan.model_dump(mode="json")}
@@ -2052,6 +2245,17 @@ def get_golden_evaluation_cases() -> dict[str, object]:
     }
 
 
+@app.get("/api/evaluations/rag-golden-cases")
+def get_rag_golden_evaluation_cases() -> dict[str, object]:
+    """Expose only synthetic fixture metadata for generic RAG regression."""
+    return {
+        "suite_version": RAG_GOLDEN_SUITE_VERSION,
+        "suite_sha256": rag_golden_suite_sha256(),
+        "execution_mode": "deterministic",
+        "cases": [item.model_dump(mode="json") for item in rag_golden_catalog()],
+    }
+
+
 def _persist_evaluation_report(session, project_id: str, report, *, artifact_reason: str) -> None:
     session.add(EvaluationRunRecord(
         id=report.evaluation_id,
@@ -2089,6 +2293,16 @@ def run_project_golden_evaluation(project_id: str) -> dict[str, object]:
         _project_or_404(session, project_id)
         report = run_golden_evaluation(project_id)
         _persist_evaluation_report(session, project_id, report, artifact_reason="golden_agent_evaluated")
+        return {"report": report.model_dump(mode="json")}
+
+
+@app.post("/api/projects/{project_id}/evaluations/rag-golden", status_code=status.HTTP_201_CREATED)
+def run_project_rag_golden_evaluation(project_id: str) -> dict[str, object]:
+    """Run ranking/grounding fixtures without calling a provider or user corpus."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        report = run_rag_golden_evaluation(project_id)
+        _persist_evaluation_report(session, project_id, report, artifact_reason="rag_golden_evaluated")
         return {"report": report.model_dump(mode="json")}
 
 
@@ -2173,6 +2387,13 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
     if Path(filename).suffix.lower() not in allowed_resource_suffixes:
         raise HTTPException(status_code=415, detail="不支持的知识资源类型")
     raw = await file.read()
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        duplicate = session.scalar(select(ResourceRecord).where(
+            ResourceRecord.project_id == project_id, ResourceRecord.content_sha256 == _digest(raw)
+        ).limit(1))
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail={"message": "相同文件已存在，已复用已有资源", "resource_id": duplicate.id})
     resource_id = _id()
     target = storage_root / "projects" / project_id / "resources" / f"{resource_id}_{filename}"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -2204,6 +2425,7 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
         _index_resource_chunks(session, resource.id)
         session.flush()
         _record_resource_artifact(session, resource)
+        _record_resource_similarity(session, resource)
         persist_project_state(session, project_id, reason="knowledge_resource_uploaded")
     result = _resource_dict(resource)
     result["chunk_count"] = len(parsed_chunks)
@@ -2284,15 +2506,14 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
             update_stage("parent_store", "running", round(10 + done / max(1, len(parsed_chunks)) * 78), f"已保存 {done} / {len(parsed_chunks)} 个分层块及其父子关系")
         update_stage("parent_store", "running", 94, "正在生成统计方法 MethodProfile")
         with SessionLocal.begin() as session:
-            profile = method_profile(resource_id, [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource_id)])
-            session.add(MethodProfileRecord(resource_id=resource_id, status="completed", profile_json=json.dumps(profile, ensure_ascii=False)))
             resource = _resource_or_404(session, resource_id)
             _persist_method_regions(session, resource, parse_version_id)
+            profile = _extract_active_method_profile(session, resource)
             parse_version = session.get(ResourceParseVersionRecord, parse_version_id)
             if parse_version is not None:
                 _record_parse_version_artifact(session, resource, parse_version)
             _record_resource_artifact(session, resource)
-            _record_method_profile_artifact(session, resource, profile, reason="method_profile_generated")
+            _record_resource_similarity(session, resource)
             persist_project_state(session, project_id, reason="knowledge_ingestion_completed")
         update_stage("parent_store", "completed", 100, "L1/L2/L3 块与章节血缘已入库")
 
@@ -2343,6 +2564,11 @@ async def create_knowledge_upload_job(project_id: str, resource_type: str, file:
     target.parent.mkdir(parents=True, exist_ok=True)
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
+        duplicate = session.scalar(select(ResourceRecord).where(
+            ResourceRecord.project_id == project_id, ResourceRecord.content_sha256 == _digest(raw)
+        ).limit(1))
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail={"message": "相同文件已存在，已复用已有资源", "resource_id": duplicate.id})
         job = KnowledgeIngestionJobRecord(
             id=job_id, project_id=project_id, filename=filename, resource_type=resource_type,
             mime_type=file.content_type, storage_path=str(target), status="running", message="正在上传文件",
@@ -2430,7 +2656,17 @@ def delete_resource(project_id: str, resource_id: str) -> Response:
         if resource.project_id != project_id:
             raise HTTPException(status_code=404, detail="知识资源不存在")
         chunks = _chunks_for_resource(session, resource_id)
-        delete_resource_chunks([chunk.id for chunk in chunks if chunk.chunk_level == 3])
+        # Index snapshots can be retained for rollback. A resource deletion is
+        # different: remove its private vector/text copies from every retained
+        # collection before deleting the source metadata.
+        collections = list(session.scalars(
+            select(ProjectIndexVersionRecord.collection_name).where(ProjectIndexVersionRecord.project_id == project_id)
+        ))
+        collections.append(os.getenv("MILVUS_COLLECTION", "medstatforge_chunks_v2"))
+        delete_resource_chunks(
+            [chunk.id for chunk in chunks if chunk.chunk_level == 3],
+            collection_names=collections,
+        )
         storage_path = Path(resource.storage_path) if resource.storage_path else None
         record_artifact_version(
             session, project_id=project_id, artifact_type="knowledge_resource", artifact_id=resource.id,
@@ -2452,18 +2688,90 @@ def delete_resource(project_id: str, resource_id: str) -> Response:
 
 @app.post("/api/projects/{project_id}/knowledge/reindex")
 def reindex_project_knowledge(project_id: str) -> dict[str, object]:
-    """Index all persisted L3 chunks into the versioned native Hybrid collection."""
+    """Build, validate and atomically activate one private Hybrid index version."""
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
-        resources = session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()
-        indexed = 0; failures: list[str] = []
-        for resource in resources:
-            try:
-                _index_resource_chunks(session, resource.id)
-                indexed += len([chunk for chunk in _chunks_for_resource(session, resource.id) if chunk.chunk_level == 3])
-            except Exception as exc:
-                failures.append(f"{resource.name}: {type(exc).__name__}")
-        return {"project_id": project_id, "leaf_chunks_indexed": indexed, "failures": failures}
+        leaves = [item for item in _project_chunks(session, project_id) if int(item.get("chunk_level") or 3) == 3]
+        version_id = _id()
+        collection_name = f"msf_{project_id.replace('-', '')[:12]}_{version_id.replace('-', '')[:12]}"
+        row = ProjectIndexVersionRecord(
+            id=version_id, project_id=project_id, collection_name=collection_name, status="building",
+            config_sha256=_canonical_digest({
+                "chunk_ids": [item["id"] for item in leaves], "embedding_model": os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"),
+                "collection_schema": "hybrid-bm25-dense/v3",
+            }), chunk_count=len(leaves),
+        )
+        session.add(row)
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="project_index_version", artifact_id=row.id,
+            payload={"index_version_id": row.id, "status": row.status, "collection_name": row.collection_name,
+                     "chunk_count": row.chunk_count, "config_sha256": row.config_sha256},
+            metadata={}, reason="index_build_started", schema_version="project-index-version/v1",
+        )
+    try:
+        index_chunks(leaves, collection_name=collection_name)
+        actual_count = collection_entity_count(collection_name)
+        if actual_count < len(leaves):
+            raise RuntimeError(f"索引向量计数不足：{actual_count}/{len(leaves)}")
+    except Exception as exc:
+        with SessionLocal.begin() as session:
+            row = session.get(ProjectIndexVersionRecord, version_id)
+            if row is not None:
+                row.status, row.error_message = "failed", f"{type(exc).__name__}: {exc}"[:4000]
+                row.validation_json = json.dumps({"passed": False, "error": type(exc).__name__}, ensure_ascii=False)
+                record_artifact_version(
+                    session, project_id=project_id, artifact_type="project_index_version", artifact_id=row.id,
+                    payload={"index_version_id": row.id, "status": row.status, "chunk_count": row.chunk_count,
+                             "error_type": type(exc).__name__}, metadata={}, reason="index_build_failed",
+                    schema_version="project-index-version/v1",
+                )
+                persist_project_state(session, project_id, reason="index_build_failed")
+        # Keep the historical ``leaf_chunks_indexed`` response field as the
+        # candidate input count for older local clients; ``status=failed`` and
+        # ``indexed_vectors=0`` make clear that no candidate was activated.
+        return {
+            "project_id": project_id, "index_version_id": version_id, "status": "failed",
+            "error": type(exc).__name__, "leaf_chunks_indexed": len(leaves),
+            "indexed_vectors": 0,
+        }
+    with SessionLocal.begin() as session:
+        row = session.get(ProjectIndexVersionRecord, version_id)
+        if row is None:
+            raise HTTPException(status_code=409, detail="候选索引版本丢失")
+        active_rows = session.scalars(select(ProjectIndexVersionRecord).where(
+            ProjectIndexVersionRecord.project_id == project_id, ProjectIndexVersionRecord.status == "active"
+        )).all()
+        for previous in active_rows:
+            previous.status = "retired"
+        row.status, row.error_message, row.activated_at = "active", None, utc_now()
+        row.validation_json = json.dumps({"passed": True, "expected_leaf_chunks": len(leaves), "indexed_vectors": actual_count}, ensure_ascii=False)
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="project_index_version", artifact_id=row.id,
+            payload={"index_version_id": row.id, "status": row.status, "collection_name": row.collection_name,
+                     "chunk_count": row.chunk_count, "validation": json.loads(row.validation_json)},
+            metadata={"retired_version_ids": [item.id for item in active_rows]}, reason="index_activated",
+            schema_version="project-index-version/v1",
+        )
+        persist_project_state(session, project_id, reason="index_activated")
+        return {"project_id": project_id, "index_version_id": row.id, "status": row.status,
+                "collection_name": row.collection_name, "leaf_chunks_indexed": len(leaves),
+                "validation": json.loads(row.validation_json)}
+
+
+@app.get("/api/projects/{project_id}/knowledge/index-versions")
+def list_project_index_versions(project_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(ProjectIndexVersionRecord).where(ProjectIndexVersionRecord.project_id == project_id)
+            .order_by(ProjectIndexVersionRecord.created_at.desc())
+        ).all()
+        return {"index_versions": [
+            {"id": row.id, "status": row.status, "collection_name": row.collection_name, "chunk_count": row.chunk_count,
+             "validation": json.loads(row.validation_json or "{}"), "error_message": row.error_message,
+             "created_at": row.created_at.isoformat(), "activated_at": row.activated_at.isoformat() if row.activated_at else None}
+            for row in rows
+        ]}
 
 
 @app.post("/api/projects/{project_id}/knowledge/reprocess")
@@ -2535,20 +2843,10 @@ def research_assistant(project_id: str, payload: AssistantMessageInput) -> dict[
 def build_method_profile(resource_id: str) -> dict[str, object]:
     with SessionLocal.begin() as session:
         resource = _resource_or_404(session, resource_id)
-        chunks = _chunks_for_resource(session, resource_id)
-        value = method_profile(resource_id, [{**_chunk_dict(chunk), "text": chunk.text, "section": chunk.section} for chunk in chunks])
-        row = session.get(MethodProfileRecord, resource_id)
-        if row is None:
-            session.add(MethodProfileRecord(resource_id=resource_id, status="completed", profile_json=json.dumps(value, ensure_ascii=False)))
-        else:
-            row.status = "completed"
-            row.profile_json = json.dumps(value, ensure_ascii=False)
-        _record_method_profile_artifact(session, resource, value, reason="method_profile_refreshed")
+        typed = _extract_active_method_profile(session, resource)
         persist_project_state(session, resource.project_id, reason="method_profile_refreshed")
-    return {
-        **value,
-        "method_profile": method_profile_from_legacy(value, resource_id=resource_id).model_dump(mode="json"),
-    }
+        return {**_method_profile_presentation(session, resource_id, typed),
+                "method_profile": typed.model_dump(mode="json"), "status": typed.extraction_status}
 
 
 @app.get("/api/resources/{resource_id}/method-profile")
@@ -2558,11 +2856,60 @@ def get_method_profile(resource_id: str) -> dict[str, object]:
         row = session.get(MethodProfileRecord, resource_id)
         if row is None:
             raise HTTPException(status_code=404, detail="尚未生成统计方法摘要")
-        profile = json.loads(row.profile_json)
-        return {
-            **profile,
-            "method_profile": method_profile_from_legacy(profile, resource_id=resource_id).model_dump(mode="json"),
-        }
+        profile = _typed_method_profile(row, resource_id=resource_id)
+        return {**_method_profile_presentation(session, resource_id, profile),
+                "method_profile": profile.model_dump(mode="json"), "status": profile.extraction_status}
+
+
+@app.get("/api/projects/{project_id}/evidence-assertions")
+def list_evidence_assertions(project_id: str, resource_id: str | None = None) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        statement = select(EvidenceAssertionRecord).where(EvidenceAssertionRecord.project_id == project_id)
+        if resource_id:
+            resource = _resource_or_404(session, resource_id)
+            if resource.project_id != project_id:
+                raise HTTPException(status_code=404, detail="知识资源不存在")
+            statement = statement.where(EvidenceAssertionRecord.resource_id == resource_id)
+        rows = session.scalars(statement.order_by(EvidenceAssertionRecord.updated_at.desc())).all()
+        return {"assertions": [assertion_dict(session, row) for row in rows]}
+
+
+@app.get("/api/projects/{project_id}/evidence-assertions/{assertion_id}")
+def get_evidence_assertion(project_id: str, assertion_id: str) -> dict[str, object]:
+    """Return project-scoped cited excerpts only when a researcher opens an assertion."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        row = session.get(EvidenceAssertionRecord, assertion_id)
+        if row is None or row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="证据断言不存在")
+        payload = assertion_dict(session, row)
+        evidence = []
+        for link in payload["evidence_links"]:
+            chunk = session.get(ChunkRecord, link["chunk_id"])
+            if chunk is None or chunk.project_id != project_id:
+                continue
+            evidence.append({**link, "excerpt": chunk.text[:1200]})
+        return {"assertion": payload, "evidence": evidence}
+
+
+@app.post("/api/projects/{project_id}/resources/{resource_id}/evidence-assertions/verify")
+def verify_resource_assertions(project_id: str, resource_id: str) -> dict[str, object]:
+    """Repeat bounded positive/counterevidence checks on the active parse version."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        resource = _resource_or_404(session, resource_id)
+        if resource.project_id != project_id:
+            raise HTTPException(status_code=404, detail="知识资源不存在")
+        profile = _extract_active_method_profile(session, resource)
+        # Force a deliberate re-verification even if the profile cache itself
+        # remains valid; counter-search results are still parse-version scoped.
+        assertions = persist_assertions(
+            session, project_id=project_id, profile=profile, chunks=_chunks_for_resource(session, resource.id),
+        )
+        _record_assertion_artifacts(session, project_id, resource.id, profile.parse_version_id, reason="assertions_reverified")
+        persist_project_state(session, project_id, reason="evidence_assertions_reverified")
+        return {"assertions": [item.model_dump(mode="json") for item in assertions]}
 
 
 @app.post("/api/projects/{project_id}/datasets/csv", status_code=status.HTTP_201_CREATED)

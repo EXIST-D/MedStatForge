@@ -77,6 +77,7 @@ class RagGraphState(TypedDict):
     query: str
     chunks: list[dict[str, Any]]
     top_k: int
+    index_collection: NotRequired[str | None]
     started: float
     plan: NotRequired[dict[str, Any]]
     plan_meta: NotRequired[dict[str, Any]]
@@ -94,7 +95,10 @@ def _parallel_retrieve(state: RagGraphState) -> dict[str, Any]:
     questions = state["questions"]
     with ThreadPoolExecutor(max_workers=min(4, len(questions))) as executor:
         initial = list(executor.map(
-            lambda question: (question, *retrieve(state["project_id"], question, state["chunks"], top_k=state["top_k"])),
+            lambda question: (question, *retrieve(
+                state["project_id"], question, state["chunks"], top_k=state["top_k"],
+                index_collection=state.get("index_collection"),
+            )),
             questions,
         ))
     docs_by_id: dict[str, dict[str, Any]] = {}
@@ -179,7 +183,10 @@ def build_rag_orchestration_graph(on_step: Callable[[dict[str, Any]], None] | No
         if not rewrite_meta["rewrite_applied"]:
             return {"rewrite_meta": rewrite_meta}
         emit("🔄", "正在执行重写检索…", str(rewrite_meta.get("rewrite_method") or "query rewrite"))
-        docs, retry_meta = retrieve(state["project_id"], rewritten, state["chunks"], top_k=state["top_k"])
+        docs, retry_meta = retrieve(
+            state["project_id"], rewritten, state["chunks"], top_k=state["top_k"],
+            index_collection=state.get("index_collection"),
+        )
         grade, retry_grade_meta = _grade(state["query"], docs, project_id=state["project_id"])
         return {
             "docs": docs,
@@ -213,12 +220,14 @@ def run_rag(
     chunks: list[dict[str, Any]],
     *,
     top_k: int | None = None,
+    index_collection: str | None = None,
     on_step: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Run the bounded, traceable LangGraph retrieval pipeline for one project."""
     graph = build_rag_orchestration_graph(on_step=on_step)
     state = graph.invoke({
         "project_id": project_id, "query": query, "chunks": chunks,
-        "top_k": top_k or int(os.getenv("RETRIEVAL_TOP_K", "8")), "started": time.perf_counter(),
+        "top_k": top_k or int(os.getenv("RETRIEVAL_TOP_K", "8")), "index_collection": index_collection,
+        "started": time.perf_counter(),
     })
     return state["result"]
