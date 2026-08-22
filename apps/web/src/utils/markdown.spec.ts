@@ -24,4 +24,8 @@ describe('research answer rendering', () => {
       'Chin J Nurs, October 20 25, Vol. 60 No. 19',
     )
   })
+
+  it('rejoins Chinese characters that were split by PDF layout extraction', () => {
+    expect(normalizeEvidenceExcerpt('中文 护理 杂志\n论 著\n研 究')).toBe('中文护理杂志论著研究')
+  })
 })
