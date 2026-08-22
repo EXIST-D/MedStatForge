@@ -21,6 +21,7 @@
 4. [目标仓库架构与迁移方案](architecture/TARGET_REPOSITORY_ARCHITECTURE.md)
 5. [医学科研 AI Agent 完整架构与实施方案](agent/%E5%8C%BB%E5%AD%A6%E7%A7%91%E7%A0%94%20AI%20Agent%20%E5%AE%8C%E6%95%B4%E6%9E%B6%E6%9E%84%E4%B8%8E%E5%AE%9E%E6%96%BD%E6%96%B9%E6%A1%88.md)
 6. [研究审阅、结果与交付闭环](features/REVIEW_RESULT_DELIVERY.md)
+7. [通用研究管线升级蓝图（提议 / 未实施）](development/GENERIC_RESEARCH_PIPELINE_UPGRADE_PLAN.md)
 
 ## 维护约定
 
