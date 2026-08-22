@@ -36,8 +36,9 @@ from app.contracts import (
     DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan, ScientificWritingRequirements, VariableConcept,
 )
 from app.contracts.adapters import dataset_profile_from_legacy, method_profile_from_legacy
-from app.document_parser import document_chunks, section_chunks
+from app.document_parser import section_chunks
 from app.document_quality import PARSER_VERSION, document_quality, method_region_candidates
+from app.document_processing import parse_document_with_quality
 from app.dataset_ingestion import (
     DatasetFormatError, GZIP_COMPRESSIBLE_SUFFIXES, SUPPORTED_DATASET_SUFFIXES,
     dataset_format_catalog, normalize_dataset,
@@ -1199,12 +1200,14 @@ def _write_reviewed_skill_config(config: dict[str, object]) -> None:
     target.write_text(yaml.safe_dump(skill_config, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
-def _create_parse_version(session, resource: ResourceRecord, parsed_chunks: list[dict[str, object]]) -> ResourceParseVersionRecord:
+def _create_parse_version(
+    session, resource: ResourceRecord, parsed_chunks: list[dict[str, object]], *, quality: dict[str, object] | None = None,
+) -> ResourceParseVersionRecord:
     """Start a parser-version lineage before storing its descendant chunks."""
     row = ResourceParseVersionRecord(
         id=_id(), project_id=resource.project_id, resource_id=resource.id, status="completed",
         parser_version=PARSER_VERSION, source_sha256=resource.content_sha256,
-        quality_json=json.dumps(document_quality(parsed_chunks), ensure_ascii=False),
+        quality_json=json.dumps(quality or document_quality(parsed_chunks), ensure_ascii=False),
     )
     session.add(row)
     session.flush([row])
@@ -1327,11 +1330,12 @@ def _reprocess_resource(session, resource: ResourceRecord) -> int:
     filename = Path(resource.name).name
     suffix = Path(filename).suffix.lower().lstrip(".").upper() or "TEXT"
     if resource.storage_path and Path(resource.storage_path).is_file():
-        content, parsed_chunks = document_chunks(Path(resource.storage_path), filename=filename, file_type=suffix)
+        content, parsed_chunks, quality = parse_document_with_quality(Path(resource.storage_path), filename=filename, file_type=suffix)
         resource.extracted_text = content
     else:
         parsed_chunks = section_chunks(resource.extracted_text, filename=filename, file_type=suffix, page_number=1)
-    parse_version = _create_parse_version(session, resource, parsed_chunks)
+        quality = document_quality(parsed_chunks)
+    parse_version = _create_parse_version(session, resource, parsed_chunks, quality=quality)
     _add_hierarchical_chunks(
         session, resource=resource, project_id=resource.project_id, chunks=parsed_chunks,
         parse_version_id=parse_version.id,
@@ -2174,7 +2178,9 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(raw)
     try:
-        content, parsed_chunks = document_chunks(target, filename=filename, file_type=Path(filename).suffix.lower().lstrip(".").upper())
+        content, parsed_chunks, quality = parse_document_with_quality(
+            target, filename=filename, file_type=Path(filename).suffix.lower().lstrip(".").upper(),
+        )
     except Exception as exc:
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=f"解析资源失败：{exc}") from exc
@@ -2187,7 +2193,7 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
                                   storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
         session.add(resource)
         session.flush([resource])
-        parse_version = _create_parse_version(session, resource, parsed_chunks)
+        parse_version = _create_parse_version(session, resource, parsed_chunks, quality=quality)
         _add_hierarchical_chunks(
             session, resource=resource, project_id=project_id, chunks=parsed_chunks,
             parse_version_id=parse_version.id,
@@ -2233,7 +2239,7 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
         # policy rather than silently deleting a researcher's evidence.
         update_stage("cleanup", "completed", 100, "保留既有版本，未删除研究证据")
         update_stage("parse", "running", 5, "正在加载文档解析器")
-        content, parsed_chunks = document_chunks(
+        content, parsed_chunks, quality = parse_document_with_quality(
             target,
             filename=filename,
             file_type=Path(filename).suffix.lower().lstrip(".").upper(),
@@ -2259,7 +2265,7 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
             )
             session.add(resource)
             session.flush([resource])
-            parse_version = _create_parse_version(session, resource, parsed_chunks)
+            parse_version = _create_parse_version(session, resource, parsed_chunks, quality=quality)
             parse_version_id = parse_version.id
         chunk_batches = [parsed_chunks[index:index + 32] for index in range(0, len(parsed_chunks), 32)] or [[]]
         # Commit every real batch before publishing the next progress update.

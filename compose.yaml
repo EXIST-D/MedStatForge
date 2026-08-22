@@ -47,6 +47,8 @@ services:
       MODELSCOPE_CACHE: /models/modelscope
       EMBEDDING_SERVICE_URL: ${EMBEDDING_SERVICE_URL:-http://embedding:8080}
       EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
+      OCR_SERVICE_URL: ${OCR_SERVICE_URL:-http://ocr:8090}
+      OCR_TIMEOUT_SECONDS: ${OCR_TIMEOUT_SECONDS:-45}
       RERANK_BINDING_HOST: ${RERANK_BINDING_HOST:-}
       RERANK_API_KEY: ${RERANK_API_KEY:-}
       RERANK_MODEL: ${RERANK_MODEL:-}
@@ -72,6 +74,8 @@ services:
         condition: service_healthy
       embedding:
         condition: service_started
+      ocr:
+        condition: service_started
 
   embedding:
     # `medstatforge-embedding:latest` is built by the project Dockerfile. The
@@ -96,6 +100,22 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
+
+  ocr:
+    build:
+      context: .
+      dockerfile: services/ocr/Dockerfile
+    environment:
+      STORAGE_ROOT: /var/lib/medstatforge
+    volumes:
+      # OCR must be able to read exactly the uploaded private PDF, but not
+      # write derived content or modify project storage.
+      - project_data:/var/lib/medstatforge:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
 
   worker:
     build:
