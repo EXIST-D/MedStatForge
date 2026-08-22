@@ -602,6 +602,20 @@ class EffectEstimate(ContractModel):
     effect_type: str | None = None
 
 
+class NetworkCentralityFinding(ContractModel):
+    """An aggregate, result-level network centrality entry.
+
+    This is deliberately limited to the declared center table. It does not
+    carry participant rows, adjacency matrices, fitted R objects or a causal
+    interpretation.
+    """
+
+    node: str
+    strength: float | None = None
+    bridge_strength: float | None = None
+    source_table: str
+
+
 class AnalysisResultBundle(ContractModel):
     run_id: str
     project_id: str
@@ -613,6 +627,7 @@ class AnalysisResultBundle(ContractModel):
     sample_summary: dict[str, Any] = Field(default_factory=dict)
     model_results: list[dict[str, Any]] = Field(default_factory=list)
     effect_estimates: list[EffectEstimate] = Field(default_factory=list)
+    network_findings: list[NetworkCentralityFinding] = Field(default_factory=list)
     diagnostics: list[dict[str, Any]] = Field(default_factory=list)
     sensitivity_results: list[dict[str, Any]] = Field(default_factory=list)
     tables: list[str] = Field(default_factory=list)
@@ -668,6 +683,19 @@ class ScientificWritingRequirements(ContractModel):
     )
     audience: str = "医学科研论文初稿"
     style_constraints: list[str] = Field(default_factory=list)
+    composition_mode: Literal["academic_llm", "deterministic"] = "academic_llm"
+
+
+class AcademicNarrative(ContractModel):
+    """LLM wording candidate with no execution, data, or evidence authority.
+
+    The service overwrites all identity fields from the deterministic draft and
+    sends this candidate through the same EvidenceMap gate before persistence.
+    """
+
+    title: str = Field(min_length=1, max_length=240)
+    sections: dict[str, str] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ScientificDraft(ContractModel):

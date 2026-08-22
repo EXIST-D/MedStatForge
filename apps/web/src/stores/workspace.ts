@@ -1,10 +1,10 @@
 import { defineStore } from 'pinia'
 import { request } from '@/utils/api'
-import type { Dataset, Plan, Project, Resource, Run, View } from '@/types/workspace'
+import type { Dataset, DatasetFolder, Plan, Project, Resource, Run, View } from '@/types/workspace'
 
 export const useWorkspaceStore = defineStore('workspace', {
   state: () => ({
-    projects: [] as Project[], selected: null as Project | null, resources: [] as Resource[], datasets: [] as Dataset[],
+    projects: [] as Project[], selected: null as Project | null, resources: [] as Resource[], datasets: [] as Dataset[], datasetFolders: [] as DatasetFolder[],
     plans: [] as Plan[], runs: [] as Run[], active: 'assistant' as View, notice: '', theme: 'light' as 'light' | 'dark', historyOpen: false,
   }),
   getters: {
@@ -16,11 +16,12 @@ export const useWorkspaceStore = defineStore('workspace', {
     async loadProjects() { this.projects = (await request<{ projects: Project[] }>('/api/projects')).projects; if (!this.selected && this.projects[0]) await this.selectProject(this.projects[0]) },
     async selectProject(project: Project) {
       this.selected = project
-      const [resources, datasets, plans, runs] = await Promise.all([
+      const [resources, datasets, folders, plans, runs] = await Promise.all([
         request<{ resources: Resource[] }>(`/api/projects/${project.id}/resources`), request<{ datasets: Dataset[] }>(`/api/projects/${project.id}/datasets`),
+        request<{ folders: DatasetFolder[] }>(`/api/projects/${project.id}/dataset-folders`),
         request<{ plans: Plan[] }>(`/api/projects/${project.id}/plans`), request<{ runs: Run[] }>(`/api/projects/${project.id}/runs`),
       ])
-      this.resources = resources.resources; this.datasets = datasets.datasets; this.plans = plans.plans; this.runs = runs.runs
+      this.resources = resources.resources; this.datasets = datasets.datasets; this.datasetFolders = folders.folders; this.plans = plans.plans; this.runs = runs.runs
     },
     async createProject(name: string) { const project = await request<Project>('/api/projects', { method: 'POST', body: JSON.stringify({ name }) }); await this.loadProjects(); await this.selectProject(project); this.notice = '研究项目已创建。' },
     async refreshCurrentProject() { if (this.selected) await this.selectProject(this.selected) },

@@ -61,6 +61,7 @@ def _normalise_result_modules(payload: dict[str, object], output_dir: Path) -> d
     sample_modules: dict[str, object] = {}
     model_results: list[dict[str, object]] = []
     effects: list[dict[str, object]] = []
+    network_findings: list[dict[str, object]] = []
     diagnostics: list[dict[str, object]] = []
     sensitivity: list[dict[str, object]] = []
     tables: list[str] = []
@@ -99,7 +100,34 @@ def _normalise_result_modules(payload: dict[str, object], output_dir: Path) -> d
                 continue
             table_id = str(table.get("table_id") or table.get("title") or "result-table")
             tables.append(table_id)
-            for row in _read_result_table(output_dir, table.get("csv_path")):
+            rows = _read_result_table(output_dir, table.get("csv_path"))
+            # Network centrality is a result-level aggregate rather than a
+            # regression effect. Preserve it in its own Contract field so the
+            # EvidenceMap and Scientific Writing Agent can cite it without
+            # mislabelling it as an OR/HR or reading an adjacency/source table.
+            if (
+                str(module.get("module_id") or module_id) == "network"
+                and {"node", "strength"}.issubset(set(table.get("columns") or []))
+            ):
+                for row in rows:
+                    node = str(row.get("node") or "").strip()
+                    if not node:
+                        continue
+                    try:
+                        strength = float(row["strength"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    try:
+                        bridge_strength = float(row["bridge_strength"])
+                    except (KeyError, TypeError, ValueError):
+                        bridge_strength = None
+                    network_findings.append({
+                        "node": node,
+                        "strength": strength,
+                        "bridge_strength": bridge_strength,
+                        "source_table": table_id,
+                    })
+            for row in rows:
                 term = row.get("term") or row.get("variable")
                 if not term:
                     continue
@@ -124,6 +152,7 @@ def _normalise_result_modules(payload: dict[str, object], output_dir: Path) -> d
         "sample_summary": sample_summary,
         "model_results": model_results,
         "effect_estimates": effects,
+        "network_findings": network_findings,
         "diagnostics": diagnostics,
         "sensitivity_results": sensitivity,
         "tables": tables,

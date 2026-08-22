@@ -12,6 +12,14 @@ dist/
 coverage/
 *.tsbuildinfo
 /data/
+/storage/
+/artifacts/
+/uploads/
+/models/
 .r-library/
 *.log
+*.db
+*.sqlite
 *.sqlite3
+.DS_Store
+Thumbs.db

@@ -1,4 +1,6 @@
-# MedStatForge：Agent + RAG 医学研究工作台 MVP 规划
+# MedStatForge：Agent + RAG 医学研究工作台首版计划归档
+
+> 状态：**已完成的首版计划归档**。当前维护与测试约定见 [MAINTENANCE_BASELINE.md](MAINTENANCE_BASELINE.md)；本文件保留阶段决策与历史验收线索，不作为当前功能缺口清单。
 
 ## 目标
 

@@ -14,9 +14,10 @@ ADD https://cdn.posit.co/r/ubuntu-2404/pkgs/r-4.4.2_1_amd64.deb /tmp/r.deb
 
 RUN apt-get update -qq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      /tmp/r.deb python3 python3-venv \
+      /tmp/r.deb python3 python3-venv fonts-noto-cjk fontconfig \
       libfreetype6-dev libfontconfig1-dev libharfbuzz-dev libfribidi-dev libxml2-dev \
     && python3 -m venv /opt/venv \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/* /tmp/r.deb
 
 WORKDIR /app

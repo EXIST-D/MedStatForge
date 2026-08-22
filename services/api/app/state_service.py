@@ -23,6 +23,7 @@ from app.database import (
     CompositeAnalysisPlanRecord,
     CompositeRunRecord,
     DataBundleRecord,
+    DatasetFolderRecord,
     DatasetRecord,
     EvidenceMapRecord,
     KnowledgeIngestionJobRecord,
@@ -105,6 +106,7 @@ def build_project_state(session, project_id: str) -> ProjectState:
         raise LookupError("研究项目不存在")
     resources = list(session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id).order_by(ResourceRecord.created_at)))
     datasets = list(session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id).order_by(DatasetRecord.created_at)))
+    dataset_folders = list(session.scalars(select(DatasetFolderRecord).where(DatasetFolderRecord.project_id == project_id).order_by(DatasetFolderRecord.created_at)))
     data_bundles = list(session.scalars(select(DataBundleRecord).where(DataBundleRecord.project_id == project_id).order_by(DataBundleRecord.updated_at)))
     composite_plans = list(session.scalars(select(CompositeAnalysisPlanRecord).where(CompositeAnalysisPlanRecord.project_id == project_id).order_by(CompositeAnalysisPlanRecord.updated_at)))
     composite_runs = list(session.scalars(select(CompositeRunRecord).where(CompositeRunRecord.project_id == project_id).order_by(CompositeRunRecord.created_at)))
@@ -156,6 +158,12 @@ def build_project_state(session, project_id: str) -> ProjectState:
              uri=f"/api/projects/{project_id}/datasets/{item.id}", sha256=item.content_sha256,
              metadata={"dataset_id": item.id})
         for item in datasets
+    )
+    refs.extend(
+        _ref(session, project_id=project_id, kind="dataset_folder", artifact_id=item.id,
+             uri=f"/api/projects/{project_id}/dataset-folders/{item.id}",
+             metadata={"name": item.name})
+        for item in dataset_folders
     )
     refs.extend(
         _ref(session, project_id=project_id, kind="data_bundle", artifact_id=item.id,

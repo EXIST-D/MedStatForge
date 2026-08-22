@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 
 from app.database import (
-    ChunkRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord, RagTraceRecord,
+    ChunkRecord, DatasetFolderRecord, DatasetRecord, MethodProfileRecord, PlanRecord, ProjectRecord, RagTraceRecord,
     KnowledgeIngestionJobRecord, ResearchMessageRecord, ResearchSessionRecord, ResearchWorkflowRecord,
     ResourceRecord, RunRecord, ResultInterpretationRecord, ResultExportRecord, EvidenceMapRecord, ScientificDraftRecord,
     AgentTraceRecord, WorkflowReplayRecord, EvaluationRunRecord, ArtifactVersionRecord,
@@ -36,7 +36,7 @@ from app.database import (
 from app.contracts import (
     AnalysisPlanDraft, BundleValidationReport, CompositeAnalysisPlan, CompositePlanItem, CompositeResultBundle,
     CompositeRunItem, DataBundle, DataBundleLink, DataBundleMember,
-    DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan, ScientificWritingRequirements, VariableConcept,
+    DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan, ScientificDraft, ScientificWritingRequirements, VariableConcept,
 )
 from app.contracts.adapters import dataset_profile_from_legacy, method_profile_from_legacy
 from app.document_parser import section_chunks
@@ -88,6 +88,7 @@ from app.scientific_outputs import (
     validate_interpretation,
     validate_result_bundle,
     validate_scientific_draft,
+    scientific_draft_markdown,
 )
 from app.result_delivery import (
     DeliveryError,
@@ -145,6 +146,15 @@ class PlanInput(BaseModel):
 class CsvDatasetInput(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     content: str = Field(min_length=2, max_length=5_000_000)
+    folder_id: str | None = Field(default=None, max_length=64)
+
+
+class DatasetFolderInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class DatasetFolderMoveInput(BaseModel):
+    folder_id: str | None = Field(default=None, max_length=64)
 
 
 class PlanUpdateInput(BaseModel):
@@ -532,7 +542,7 @@ def _record_dataset_artifacts(session, dataset: DatasetRecord, profile: dict[str
     record_artifact_version(
         session, project_id=dataset.project_id, artifact_type="dataset", artifact_id=dataset.id,
         payload={"dataset_id": dataset.id, "name": dataset.name, "content_sha256": dataset.content_sha256,
-                 "storage_managed": bool(dataset.storage_path)},
+                 "storage_managed": bool(dataset.storage_path), "folder_id": dataset.folder_id},
         metadata={
             "source_format": str(profile.get("source_format") or "csv"),
             "source_name": profile.get("source_name"),
@@ -544,6 +554,61 @@ def _record_dataset_artifacts(session, dataset: DatasetRecord, profile: dict[str
         payload={"dataset_id": dataset.id, "content_sha256": dataset.content_sha256,
                  "profile": dataset_profile_from_legacy(profile, dataset_id=dataset.id, sha256=dataset.content_sha256).model_dump(mode="json")},
         metadata={"dataset_name": dataset.name}, reason=reason, schema_version="dataset-profile/v1",
+    )
+
+
+def _dataset_folder_or_404(session, project_id: str, folder_id: str) -> DatasetFolderRecord:
+    folder = session.get(DatasetFolderRecord, folder_id)
+    if folder is None or folder.project_id != project_id:
+        raise HTTPException(status_code=404, detail="数据文件夹不存在")
+    return folder
+
+
+def _dataset_folder_name(value: str) -> str:
+    name = value.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="文件夹名称不能为空")
+    return name
+
+
+def _dataset_folder_dict(folder: DatasetFolderRecord, dataset_count: int = 0) -> dict[str, object]:
+    return {
+        "id": folder.id,
+        "project_id": folder.project_id,
+        "name": folder.name,
+        "dataset_count": dataset_count,
+        "created_at": folder.created_at.isoformat(),
+        "updated_at": folder.updated_at.isoformat(),
+    }
+
+
+def _dataset_dict(item: DatasetRecord) -> dict[str, object]:
+    profile = json.loads(item.profile_json)
+    return {
+        "id": item.id,
+        "name": item.name,
+        "storage_path": item.storage_path,
+        "folder_id": item.folder_id,
+        # Keep the established upload response contract as well as the nested
+        # profile used by the workspace list. Existing clients use these two
+        # values to explain how a source was normalized before inspection.
+        "source_format": profile.get("source_format"),
+        "source_name": profile.get("source_name"),
+        "profile": profile,
+        "dataset_profile": dataset_profile_from_legacy(profile, dataset_id=item.id, sha256=item.content_sha256).model_dump(mode="json"),
+    }
+
+
+def _record_dataset_folder_artifact(session, folder: DatasetFolderRecord, *, reason: str, state: str = "active") -> None:
+    record_artifact_version(
+        session,
+        project_id=folder.project_id,
+        artifact_type="dataset_folder",
+        artifact_id=folder.id,
+        payload={"folder_id": folder.id, "name": folder.name, "state": state},
+        metadata={"state": state},
+        reason=reason,
+        schema_version="dataset-folder/v1",
     )
 
 
@@ -1066,6 +1131,10 @@ def _export_dict(row: ResultExportRecord, *, artifact_version: int | None = None
 def _agent_project_context(session, project_id: str) -> dict[str, object]:
     """Build a project-scoped, aggregate-only observation for Agent tools."""
     datasets = session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id)).all()
+    folder_names = {
+        item.id: item.name
+        for item in session.scalars(select(DatasetFolderRecord).where(DatasetFolderRecord.project_id == project_id)).all()
+    }
     resources = {item.id: item.name for item in session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()}
     profiles = session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()
     syntheses = session.scalars(
@@ -1091,7 +1160,8 @@ def _agent_project_context(session, project_id: str) -> dict[str, object]:
             validated_result_bundles.append(bundle.model_dump(mode="json"))
             approved_plans[plan.id] = contract.model_dump(mode="json")
     return {
-        "datasets": [{"id": item.id, "name": item.name, "sha256": item.content_sha256, "profile": json.loads(item.profile_json),
+        "datasets": [{"id": item.id, "name": item.name, "sha256": item.content_sha256, "folder_id": item.folder_id,
+                      "folder_name": folder_names.get(item.folder_id or ""), "profile": json.loads(item.profile_json),
                        "dataset_profile": dataset_profile_from_legacy(json.loads(item.profile_json), dataset_id=item.id, sha256=item.content_sha256).model_dump(mode="json")}
                      for item in datasets],
         "method_profiles": [{"resource_id": item.resource_id, "resource_name": resources.get(item.resource_id, "私有资源"),
@@ -2919,7 +2989,14 @@ def inspect_csv_dataset(project_id: str, payload: CsvDatasetInput) -> dict[str, 
         profile = csv_profile(payload.content)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    dataset = DatasetRecord(id=_id(), project_id=project_id, name=payload.name.strip(), storage_path="", content_sha256=_digest(raw), profile_json=json.dumps(profile, ensure_ascii=False))
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        if payload.folder_id:
+            _dataset_folder_or_404(session, project_id, payload.folder_id)
+    dataset = DatasetRecord(
+        id=_id(), project_id=project_id, name=payload.name.strip(), storage_path="",
+        content_sha256=_digest(raw), profile_json=json.dumps(profile, ensure_ascii=False), folder_id=payload.folder_id,
+    )
     # Align the legacy text endpoint with the multi-format ingestion contract:
     # retain the private source but pass a stable normalized `analysis.csv` to
     # every Worker and module-specific form.  This prevents the chosen input
@@ -2932,17 +3009,13 @@ def inspect_csv_dataset(project_id: str, payload: CsvDatasetInput) -> dict[str, 
     dataset.storage_path = str(target)
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
+        if dataset.folder_id:
+            _dataset_folder_or_404(session, project_id, dataset.folder_id)
         session.add(dataset)
         session.flush([dataset])
         _record_dataset_artifacts(session, dataset, profile, reason="dataset_inspected")
         persist_project_state(session, project_id, reason="dataset_inspected")
-    return {
-        "id": dataset.id,
-        "name": dataset.name,
-        "storage_path": dataset.storage_path,
-        "profile": profile,
-        "dataset_profile": dataset_profile_from_legacy(profile, dataset_id=dataset.id, sha256=dataset.content_sha256).model_dump(mode="json"),
-    }
+    return _dataset_dict(dataset)
 
 
 @app.get("/api/dataset-formats")
@@ -2956,10 +3029,13 @@ async def upload_dataset(
     project_id: str,
     file: UploadFile = File(...),
     source_name: str | None = Form(default=None),
+    folder_id: str | None = Form(default=None),
 ) -> dict[str, object]:
     """Keep the original private source, but run every Worker path on normalized CSV."""
     with SessionLocal() as session:
         _project_or_404(session, project_id)
+        if folder_id:
+            _dataset_folder_or_404(session, project_id, folder_id)
     filename = Path(file.filename or "dataset").name
     raw = await file.read()
     if not raw:
@@ -2974,7 +3050,10 @@ async def upload_dataset(
     source_metadata = {"source_format": normalized.source_format}
     if normalized.source_name:
         source_metadata["source_name"] = normalized.source_name
-    dataset = DatasetRecord(id=_id(), project_id=project_id, name=filename, storage_path="", content_sha256=_digest(raw), profile_json=json.dumps({**profile, **source_metadata}, ensure_ascii=False))
+    dataset = DatasetRecord(
+        id=_id(), project_id=project_id, name=filename, storage_path="", content_sha256=_digest(raw),
+        profile_json=json.dumps({**profile, **source_metadata}, ensure_ascii=False), folder_id=folder_id,
+    )
     dataset_dir = storage_root / "projects" / project_id / "datasets" / dataset.id
     dataset_dir.mkdir(parents=True, exist_ok=True)
     (dataset_dir / f"source{Path(filename).suffix.lower()}").write_bytes(raw)
@@ -2983,16 +3062,13 @@ async def upload_dataset(
     dataset.storage_path = str(normalized_path)
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
+        if dataset.folder_id:
+            _dataset_folder_or_404(session, project_id, dataset.folder_id)
         session.add(dataset)
         session.flush([dataset])
         _record_dataset_artifacts(session, dataset, {**profile, **source_metadata}, reason="dataset_normalized")
         persist_project_state(session, project_id, reason="dataset_normalized")
-    return {
-        "id": dataset.id, "name": dataset.name, "storage_path": dataset.storage_path,
-        "source_format": normalized.source_format, "source_name": normalized.source_name,
-        "profile": {**profile, **source_metadata},
-        "dataset_profile": dataset_profile_from_legacy(profile, dataset_id=dataset.id, sha256=dataset.content_sha256).model_dump(mode="json"),
-    }
+    return _dataset_dict(dataset)
 
 
 @app.get("/api/projects/{project_id}/datasets")
@@ -3000,10 +3076,109 @@ def list_datasets(project_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _project_or_404(session, project_id)
         rows = session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id).order_by(DatasetRecord.created_at)).all()
-        return {"datasets": [{"id": item.id, "name": item.name, "storage_path": item.storage_path,
-                               "profile": json.loads(item.profile_json),
-                               "dataset_profile": dataset_profile_from_legacy(json.loads(item.profile_json), dataset_id=item.id, sha256=item.content_sha256).model_dump(mode="json")}
-                              for item in rows]}
+        return {"datasets": [_dataset_dict(item) for item in rows]}
+
+
+@app.get("/api/projects/{project_id}/dataset-folders")
+def list_dataset_folders(project_id: str) -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        folders = list(session.scalars(
+            select(DatasetFolderRecord)
+            .where(DatasetFolderRecord.project_id == project_id)
+            .order_by(DatasetFolderRecord.created_at)
+        ))
+        counts = dict(session.execute(
+            select(DatasetRecord.folder_id, func.count(DatasetRecord.id))
+            .where(DatasetRecord.project_id == project_id)
+            .group_by(DatasetRecord.folder_id)
+        ).all())
+        return {"folders": [_dataset_folder_dict(item, int(counts.get(item.id, 0))) for item in folders]}
+
+
+@app.post("/api/projects/{project_id}/dataset-folders", status_code=status.HTTP_201_CREATED)
+def create_dataset_folder(project_id: str, payload: DatasetFolderInput) -> dict[str, object]:
+    name = _dataset_folder_name(payload.name)
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        duplicate = session.scalar(
+            select(DatasetFolderRecord).where(
+                DatasetFolderRecord.project_id == project_id,
+                func.lower(DatasetFolderRecord.name) == name.casefold(),
+            )
+        )
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail="已存在同名数据文件夹")
+        folder = DatasetFolderRecord(id=_id(), project_id=project_id, name=name)
+        session.add(folder)
+        session.flush([folder])
+        _record_dataset_folder_artifact(session, folder, reason="dataset_folder_created")
+        persist_project_state(session, project_id, reason="dataset_folder_created")
+        return {"folder": _dataset_folder_dict(folder)}
+
+
+@app.patch("/api/projects/{project_id}/dataset-folders/{folder_id}")
+def rename_dataset_folder(project_id: str, folder_id: str, payload: DatasetFolderInput) -> dict[str, object]:
+    name = _dataset_folder_name(payload.name)
+    with SessionLocal.begin() as session:
+        folder = _dataset_folder_or_404(session, project_id, folder_id)
+        duplicate = session.scalar(
+            select(DatasetFolderRecord).where(
+                DatasetFolderRecord.project_id == project_id,
+                DatasetFolderRecord.id != folder.id,
+                func.lower(DatasetFolderRecord.name) == name.casefold(),
+            )
+        )
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail="已存在同名数据文件夹")
+        if folder.name != name:
+            folder.name = name
+            session.flush([folder])
+            _record_dataset_folder_artifact(session, folder, reason="dataset_folder_renamed")
+            persist_project_state(session, project_id, reason="dataset_folder_renamed")
+        count = session.scalar(
+            select(func.count(DatasetRecord.id)).where(
+                DatasetRecord.project_id == project_id,
+                DatasetRecord.folder_id == folder.id,
+            )
+        ) or 0
+        return {"folder": _dataset_folder_dict(folder, int(count))}
+
+
+@app.delete("/api/projects/{project_id}/dataset-folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_dataset_folder(project_id: str, folder_id: str) -> Response:
+    with SessionLocal.begin() as session:
+        folder = _dataset_folder_or_404(session, project_id, folder_id)
+        members = list(session.scalars(
+            select(DatasetRecord).where(
+                DatasetRecord.project_id == project_id,
+                DatasetRecord.folder_id == folder.id,
+            )
+        ))
+        for dataset in members:
+            dataset.folder_id = None
+            _record_dataset_artifacts(session, dataset, json.loads(dataset.profile_json), reason="dataset_folder_deleted")
+        _record_dataset_folder_artifact(session, folder, reason="dataset_folder_deleted", state="deleted")
+        session.delete(folder)
+        persist_project_state(session, project_id, reason="dataset_folder_deleted")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.put("/api/projects/{project_id}/datasets/{dataset_id}/folder")
+def assign_dataset_folder(project_id: str, dataset_id: str, payload: DatasetFolderMoveInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        dataset = session.get(DatasetRecord, dataset_id)
+        if dataset is None or dataset.project_id != project_id:
+            raise HTTPException(status_code=404, detail="数据集不存在")
+        if payload.folder_id:
+            _dataset_folder_or_404(session, project_id, payload.folder_id)
+        if dataset.folder_id != payload.folder_id:
+            dataset.folder_id = payload.folder_id
+            session.flush([dataset])
+            _record_dataset_artifacts(session, dataset, json.loads(dataset.profile_json), reason="dataset_folder_assigned")
+            persist_project_state(session, project_id, reason="dataset_folder_assigned")
+        return {"dataset": _dataset_dict(dataset)}
 
 
 @app.post("/api/projects/{project_id}/data-bundles", status_code=status.HTTP_201_CREATED)
@@ -3814,7 +3989,15 @@ def create_scientific_draft(project_id: str, payload: ScientificWritingInput) ->
         record_artifact_version(session, project_id=project_id, artifact_type="evidence_map", artifact_id=evidence_map.map_id,
                                 payload=evidence_map.model_dump(mode="json"), metadata={"run_id": payload.run_id, "quality_passed": evidence_quality.passed}, reason="evidence_map_created")
         record_artifact_version(session, project_id=project_id, artifact_type="scientific_draft", artifact_id=draft.draft_id,
-                                payload=draft.model_dump(mode="json"), metadata={"run_id": payload.run_id, "evidence_map_id": evidence_map.map_id, "quality_passed": draft_quality.passed}, reason="scientific_draft_created")
+                                payload=draft.model_dump(mode="json"), metadata={
+                                    "run_id": payload.run_id,
+                                    "evidence_map_id": evidence_map.map_id,
+                                    "quality_passed": draft_quality.passed,
+                                    "composition_mode": payload.requirements.composition_mode,
+                                    "model_applied": bool(specialist.metadata.get("model_applied")),
+                                    "model": specialist.metadata.get("model"),
+                                    "prompt_version": specialist.metadata.get("prompt_version"),
+                                }, reason="scientific_draft_created")
         persist_project_state(session, project_id, reason="scientific_draft_created")
         return {
             "draft": draft.model_dump(mode="json"),
@@ -3840,3 +4023,23 @@ def list_scientific_drafts(project_id: str) -> dict[str, list[dict[str, object]]
              "quality": json.loads(row.quality_json), "created_at": row.created_at.isoformat()}
             for row in rows
         ]}
+
+
+@app.get("/api/projects/{project_id}/writing/drafts/{draft_id}/download")
+def download_scientific_draft(project_id: str, draft_id: str) -> Response:
+    """Download a versioned, evidence-only writing draft as Markdown."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        row = session.get(ScientificDraftRecord, draft_id)
+        if row is None or row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="科研写作草稿不存在")
+        quality = json.loads(row.quality_json or "{}")
+        if not quality.get("passed"):
+            raise HTTPException(status_code=409, detail="草稿未通过质量门，不能下载")
+        draft = ScientificDraft.model_validate(json.loads(row.draft_json))
+        filename = f"medstatforge-scientific-draft-{draft.draft_id[:8]}.md"
+        return Response(
+            content=scientific_draft_markdown(draft),
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )

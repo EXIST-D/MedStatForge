@@ -2,7 +2,7 @@
 
 `Med + Stat + Forge`：面向单个研究者本地部署的 Agent + RAG 医学统计研究工作台。它将私有文献、方法说明与数据盘点连接到可审阅、可确认、可复现的医学统计执行流程。
 
-## 已实现 MVP 链路
+## 当前已实现闭环
 
 1. 创建私有项目；资源、数据集、方案和运行状态保存于 PostgreSQL，原始文件及产物保存于 Docker named volume。
 2. 上传 PDF、DOCX、XLSX、CSV、Markdown、R/Python 或纯文本，提取文本并按章节持久化切块。
@@ -16,7 +16,7 @@
 
 ## 文档导航
 
-完整文档入口见 [docs/README.md](docs/README.md)：包含产品边界、当前/目标架构、Agent 设计、功能契约、开发记录与第三方素材许可。根目录只保留本 README；说明性 Markdown 不再与部署配置、服务代码混放。
+快速部署、私有配置、验证与故障排查见 [REMADE.md](REMADE.md)。完整的工程文档入口见 [docs/README.md](docs/README.md)：包含产品边界、当前/目标架构、Agent 设计、功能契约、开发记录与第三方素材许可。
 
 ## 启动
 
@@ -52,13 +52,15 @@ docker compose up --build -d
 
 ## 验证
 
-API 回归测试（仅容器内执行，使用 SQLite 和 Milvus 降级模式）:
+API 回归测试（仅容器内执行，使用隔离 SQLite 与 Milvus 降级模式）:
 
 ```sh
-docker compose run --rm --no-deps \
+docker run --rm \
+  -e PYTHONPATH=/app \
   -e DATABASE_URL=sqlite:////tmp/medstatforge-container-tests.db \
   -e STORAGE_ROOT=/tmp/medstatforge-container-tests \
-  -e MILVUS_ENABLED=false api python -m unittest tests/test_api.py -q
+  -e MILVUS_ENABLED=false -e EMBEDDING_ENABLED=false \
+  medstatforge-api:latest pytest -q tests
 ```
 
 完整 R 执行镜像是默认 Worker。若需显式重建：
@@ -69,7 +71,7 @@ docker compose build worker
 docker compose up -d --force-recreate worker
 ```
 
-`bootstrap-internal-images.sh` 从 Canonical OCI Ubuntu rootfs 和官方 Node 发行包构建项目内部基础镜像；API、Worker、前端构建与 skill 运行均不会调用宿主机 Node、Python、R 或 SuperMew 环境。构建状态和验收记录在 [docs/development/PROGRESS.md](docs/development/PROGRESS.md) 与 [docs/development/TASK_PLAN.md](docs/development/TASK_PLAN.md)。
+`bootstrap-internal-images.sh` 从 Canonical OCI Ubuntu rootfs 和官方 Node 发行包构建项目内部基础镜像；API、Worker、前端构建与 skill 运行均不会调用宿主机 Node、Python 或 R 环境。当前维护与验收约定见 [docs/development/MAINTENANCE_BASELINE.md](docs/development/MAINTENANCE_BASELINE.md)。
 
 ## RAG 模型配置（可选）
 

@@ -214,3 +214,22 @@ def test_model_route_configuration_supports_per_role_policy_without_secret_field
     assert route.max_retries == 1
     assert route.max_output_tokens == 1800
     assert "api_key" not in json.dumps(route.public_dict()).lower()
+
+
+def test_model_json_parser_accepts_a_fenced_openai_compatible_response() -> None:
+    """Providers occasionally wrap JSON despite response_format=json_object."""
+    from app.model_router import _parse_json_object
+
+    assert _parse_json_object('```json\n{"title": "安全草稿", "sections": {}}\n```') == {
+        "title": "安全草稿", "sections": {},
+    }
+
+
+def test_structured_scientific_writing_disables_deepseek_thinking_by_default(monkeypatch) -> None:
+    """Paper drafting needs final JSON, not a hidden reasoning-only response."""
+    monkeypatch.setenv("GRADE_MODEL", "deepseek-v4-pro")
+
+    route = model_route("scientific_writing")
+
+    assert route.thinking_mode == "disabled"
+    assert route.public_dict()["thinking_mode"] == "disabled"

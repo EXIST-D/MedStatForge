@@ -24,6 +24,12 @@ MedStatForge 将不同研究数据来源统一转换为项目私有卷中的 UTF
 
 这条规则避免了“导入成功但实际使用错误工作表”的静默研究错误。选择名称会作为非敏感元数据保存到 `DatasetRecord.profile_json` 和 artifact version 中。
 
+## 3.1 项目内数据文件夹
+
+数据盘点页允许研究者新建、重命名和删除项目内的数据文件夹，并将数据集拖放到对应文件夹；触屏或键盘场景可使用数据集详情中的下拉选项。文件夹只是 PostgreSQL 中的项目私有组织元数据：一次归类只更新 `DatasetRecord.folder_id`，不会移动、复制或读取原始文件与规范化 `analysis.csv`。
+
+删除文件夹时，所属数据集会保留在原项目中并回到“未分类”；API 会写入 append-only Artifact Version 与 ProjectState 快照。因此文件夹用于组织多个基线、随访、结局或量表文件，但不替代后续由研究者明确审阅的 DataBundle / CompositeAnalysisPlan 数据关系。
+
 ## 4. 隔离、完整性与资源保护
 
 - 所有解析器安装在 API Docker 镜像中：`pandas`、`pyarrow`、`python-calamine`、`pyreadstat`、`pyreadr`、`liac-arff`、`fastavro` 及电子表格后备读取器；不会调用宿主机 Python、R 或 SPSS/Stata/SAS。

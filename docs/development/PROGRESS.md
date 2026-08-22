@@ -247,3 +247,19 @@
 - 新增 `result_exports` Alembic `20260821_07`、`result_delivery.py`、单制品安全下载与项目私有 ZIP 导出。ZIP 自动生成 `EXPORT_MANIFEST.json`、SHA-256、方案哈希和排除清单；患者级/源数据与模型二进制不进入下载列表或 ZIP。
 - Vue 新增“结果与交付”工作台及 `ResearcherReviewDialog`，接入已验证 ResultBundle、受控结果解释、允许制品、Artifact Version 与 ZIP 下载。历史完成运行可以查看/下载，不能凭旧确认重新执行。
 - 隔离回归：API `92 passed, 5 skipped`；Vue `8 passed` 且生产构建通过。Compose API/Web/Worker 已重建；数据库已迁移至 `20260821_07`。
+
+## 2026-08-22：统计图中文化与论文式结果报告
+
+- 修复症状网络等 R 图的中文乱码根因：完整 Worker 与 runtime overlay 均在 Docker 内安装并缓存 `fonts-noto-cjk`；共享 R 图形工具优先解析 `Noto Sans CJK SC`，并在网络节点、标签和标题写图前显式 UTF-8 规范化。旧运行已生成的 PNG 不会被原地修改，重新执行相应运行即可生成中文正确的新制品。
+- Word 最终报告的所有正文字段、标题、表格、页眉页脚和样式在保存前统一强制为纯黑文本；图表保留其统计编码色彩，不把结果图误改成单色。前端的论文式报告预览采用白纸黑字的打印阅读样式，不再以主题强调色污染正文。
+- 新增 `Scientific Writing Agent` 的 `academic_llm` 写作模式：它经 `scientific_writing -> GRADE_MODEL` 路由请求 OpenAI 兼容 JSON，只接收 EvidenceMap、已确认方案和结果解释中的引用性声明。每个实质句必须带已存在的 `[claim-id]`；新增数值、方法、文献事实或因果措辞会被质量门拒绝，并自动回退到详细的确定性证据报告。写作专用路由默认给出 45 秒预算和 1,400 token 上限，且 prompt v3 将四段式输出限制在 1,200 个中文字符内，避免长报告无界阻塞。DeepSeek V4 的写作请求显式关闭 thinking，防止 reasoning 耗尽 JSON 输出预算；主 Agent/RAG 的推理配置不受影响。
+- 结果与交付页新增“论文式结果报告”卡片，可选择模型学术润色或确定性证据报告，展示模型/回退状态，并从项目隔离的安全端点下载 Markdown。前端查询已存在解释制品后才创建，避免页面重复操作产生冗余解释版本。
+- 验证：API 专项 `7 passed`，统计交付专项 `9 passed`，隔离 API 全量 `108 passed, 5 skipped`。运行中 API 对已配置的 `deepseek-v4-pro` 做最小 JSON 连通性探测成功；遥测只记录模型/时延/状态，不记录提示词、患者数据或模型正文。
+
+## 2026-08-22：网络结果证据化复测
+
+- 发现首轮网络分析论文式草稿只得到通用结果字段，未把已验证的中心性汇总表纳入 `AnalysisResultBundle`；这会使模型诚实地提示“缺少结构性结果”，但无法形成可用的网络结果段落。
+- 已在通用 ResultBundle 适配层加入 `NetworkCentralityFinding`：仅接受声明为网络模块结果的中心性表，规范化节点、强度、可选桥接强度和诊断。EvidenceMap 现在将 Top-3 中心性、桥接中心性（如有）、样本量/节点比和 Bootstrap 成功率转为带定位的声明；不读取或持久化原始行、相关矩阵或正文块。
+- 已以历史确认方案重新执行三个独立数据维度（发生频率、严重程度、困扰程度）的症状网络分析，并重新生成学术报告、Word 报告、中文网络图、中心性/Bootstrap 表、审计制品和安全 ZIP。输出是新目录，不覆盖旧验收结果。
+- 运行 Worker 已改用显式 `medstatforge-worker-base` runtime overlay，避免 overlay 自引用 `latest`；完整镜像仍可从 `Dockerfile.r` 独立重建。运行时已确认 Noto CJK 字体和新结果适配器可用。
+- 验证：隔离 API 全量回归 `112 passed, 5 skipped`；网络结果/学术写作专项 `9 passed`；Worker 中文图与单色报告专项 `3 passed`；Web 同源入口健康。

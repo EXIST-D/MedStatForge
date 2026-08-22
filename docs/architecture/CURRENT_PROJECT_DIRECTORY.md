@@ -10,18 +10,18 @@ MedStatForge/
 │     ├─ src/components/data/        # 原子数据集、DataBundle 安全审计、组合方案工作区
 │     ├─ src/components/knowledge/   # 资源状态、方法字段/断言证据、索引版本与重建面板
 │     ├─ src/components/plans/      # ModulePlanEditor、ResearcherReviewDialog 与动态表单
-│     ├─ src/components/results/    # ResultBundle、解释、允许制品与 ZIP 交付 UI
+│     ├─ src/components/results/    # ResultBundle、解释、论文式写作、允许制品与 ZIP 交付 UI
 │     ├─ src/stores/                # workspace / chat / knowledge 状态
 │     ├─ src/types/                 # API 与界面共享类型
 │     ├─ src/utils/                 # Markdown、显示辅助函数
 │     └─ nginx.conf                 # 生产静态站与同源 /api 反向代理
 ├─ docs/
 │  ├─ README.md                       # 文档导航、分类约定和维护规则
-│  ├─ product/MVP_SPEC.md             # MVP 范围、验收与非目标
+│  ├─ product/MVP_SPEC.md             # 历史首版范围、验收与非目标
 │  ├─ architecture/                   # 当前/目标目录、状态治理、差距审查
 │  ├─ agent/                          # 多 Agent 总体方案、审阅、评测、方法复现
 │  ├─ features/                       # 数据导入与动态统计方案功能契约
-│  ├─ development/                    # 计划、发现、按日期进度日志
+│  ├─ development/                    # 维护基线、计划归档、发现与按日期进度日志
 │  └─ assets/                         # 第三方前端资产记录
 ├─ integrations/
 │  └─ medical-analysis-skill/      # 随 Worker 镜像发布的医学统计 skill 快照
@@ -54,7 +54,7 @@ MedStatForge/
 │  │  │  ├─ document_parser.py      # PDF/DOCX/XLSX/HTML 解析、清洗、三级分块
 │  │  │  ├─ milvus_store.py         # Dense + BM25 + Hybrid/RRF 存取
 │  │  │  ├─ worker.py               # Redis Worker 入口与结果导入
-│  │  │  └─ scientific_outputs.py   # 结果解释、EvidenceMap、写作质量门
+│  │  │  └─ scientific_outputs.py   # 结果解释、EvidenceMap、网络中心性声明、写作质量门与安全 Markdown 导出
 │  │  ├─ migrations/                # 不可变 Alembic 应用迁移
 │  │  │  └─ versions/               # 01–14：含数据包、解析/OCR、组合、断言与索引版本
 │  │  ├─ tests/                     # API、RAG、Agent、Contract、持久恢复回归
@@ -83,8 +83,9 @@ Vue Web -> FastAPI -> PostgreSQL / Milvus / Redis
 - PostgreSQL：业务元数据、ProjectState/SessionState、会话、工作流、制品版本、SSE timeline、prompt/model 审计；应用结构只由 Alembic 管理。
 - LangGraph PostgreSQL checkpointer：库自身的 checkpoint 表，用于跨 API 进程恢复 HITL；它只保存引用和契约状态。
 - Docker named volumes：私有原文件、数据集、运行输出和模型缓存；均不由 LLM 直接读取患者行。
-- Worker 默认使用完整 `Dockerfile.r`；开发期可以显式设置 `MEDSTATFORGE_WORKER_DOCKERFILE=services/worker/Dockerfile.runtime`，它只继承已验证的内部 Worker 镜像，绝不使用 WSL 的 Python、R 或医学 skill。
+- Worker 默认使用完整 `Dockerfile.r`；开发期可以显式设置 `MEDSTATFORGE_WORKER_DOCKERFILE=services/worker/Dockerfile.runtime`，它只继承已验证的内部 Worker 镜像，绝不使用 WSL 的 Python、R 或医学 skill。两个镜像均内置 Noto CJK 字体，统计网络图在容器中以 UTF-8 中文标签重新生成。
 - `analysis_plan` 仍需独立的人工 confirm 和哈希锁定，`workflow resume` 绝不等同于统计执行授权。正式确认必须绑定 `researcher-review/v1` 审阅包及数据/方法/风险三项勾选，API 与 Worker 都会复核。
 - `result_exports` 只登记由结果交付 allow-list 生成的 ZIP；`EXPORT_MANIFEST.json` 记录校验和、方案哈希和排除项。浏览器只能以不透明 ID 下载制品，不能提交服务器文件路径。
 - `DataBundle` 是多个不可变 Dataset 的显式关系与安全聚合审计；它不产生隐式拼表。`CompositeAnalysisPlan` 只可引用已确认且哈希仍匹配的子方案，Worker 对子运行失败返回 `partial` 而不是伪造完成。
 - 知识资源保留解析版本、页级质量与 MethodRegion。方法字段和 EvidenceAssertion 仅保存页/章节/chunk 引用；来源片段仅在研究者按需打开时读取。项目索引以候选版本验证后原子激活，失败候选不会参与检索。
+- 论文式结果报告由 `Scientific Writing Agent` 使用 `GRADE_MODEL` 的 `scientific_writing` 路由生成；模型只接收 EvidenceMap、已确认方案和已验证结果的引用性声明，所有实质句须带 `[claim-id]`。未配置、超时或未通过质量门时，系统保留同样可审阅的确定性证据报告，绝不把患者行交给模型。

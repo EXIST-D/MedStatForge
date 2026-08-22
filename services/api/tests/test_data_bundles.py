@@ -6,6 +6,8 @@ encode any disease, questionnaire or statistical-method specific behaviour.
 
 from __future__ import annotations
 
+import json
+
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -79,8 +81,11 @@ def test_data_bundle_requires_explicit_members_links_and_a_privacy_safe_validati
     assert report["links"][0]["matched_rows"] == 2
     assert report["links"][0]["left_coverage_rate"] == round(2 / 3, 4)
     # Neither identifiers nor data values may cross the validation boundary.
-    assert "001" not in str(report)
-    assert "SENSITIVE_VALUE_ALPHA" not in str(report)
+    # JSON string delimiters distinguish the fixture's complete `"001"`
+    # value from an unrelated, randomly generated UUID substring.
+    serialized_report = json.dumps(report, ensure_ascii=False)
+    assert '"001"' not in serialized_report
+    assert "SENSITIVE_VALUE_ALPHA" not in serialized_report
 
     detail = client.get(f"/api/projects/{project_id}/data-bundles/{bundle['data_bundle_id']}")
     assert detail.status_code == 200

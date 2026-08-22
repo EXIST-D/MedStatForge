@@ -6,9 +6,21 @@
 # and replaces application/skill source.  It never imports Python, R, or a
 # skill from WSL/the desktop host.  Use it only when the base worker image is
 # already available locally; use `Dockerfile.r` for a clean full rebuild.
-FROM medstatforge-worker:latest
+# Pin runtime overlays to an explicit, already-verified base tag.  Referencing
+# `medstatforge-worker:latest` here makes a subsequent overlay build inherit
+# itself rather than the full R runtime image.
+ARG BASE_IMAGE=medstatforge-worker-base:latest
+FROM ${BASE_IMAGE}
 
 USER root
+
+# Runtime overlays also need an explicit Chinese font package: the inherited
+# Worker image can predate the full image's font layer.  The source snapshot
+# never relies on desktop fonts or WSL font discovery.
+RUN apt-get update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig \
+    && fc-cache -f \
+    && rm -rf /var/lib/apt/lists/*
 
 # These packages are small application-control dependencies.  Keeping them in
 # this overlay avoids re-downloading the complete R runtime package set when a

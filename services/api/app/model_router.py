@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -49,6 +50,7 @@ class ModelRoute:
     timeout_seconds: float
     max_retries: int
     max_output_tokens: int | None
+    thinking_mode: str | None
 
     @property
     def enabled(self) -> bool:
@@ -62,7 +64,7 @@ class ModelRoute:
         return {
             "role": self.role, "provider": self.provider, "model": self.model,
             "fallback_model": self.fallback_model, "timeout_seconds": self.timeout_seconds,
-            "max_retries": self.max_retries, "enabled": self.enabled,
+            "max_retries": self.max_retries, "thinking_mode": self.thinking_mode, "enabled": self.enabled,
         }
 
 
@@ -88,7 +90,7 @@ def _configured_policy(role: str) -> dict[str, object]:
     entry = document.get(role) if isinstance(document, dict) else None
     if not isinstance(entry, dict):
         return {}
-    allowed = {"model", "fallback_model", "timeout_seconds", "max_retries", "max_output_tokens"}
+    allowed = {"model", "fallback_model", "timeout_seconds", "max_retries", "max_output_tokens", "thinking_mode"}
     return {key: value for key, value in entry.items() if key in allowed}
 
 
@@ -98,6 +100,11 @@ def _number(value: object, fallback: float, *, integer: bool = False) -> float |
     except (TypeError, ValueError):
         return int(fallback) if integer else fallback
     return max(0, parsed)
+
+
+def _thinking_mode(value: object) -> str | None:
+    mode = str(value or "").strip().lower()
+    return mode if mode in {"enabled", "disabled"} else None
 
 
 def model_route(role: str) -> ModelRoute:
@@ -124,10 +131,17 @@ def model_route(role: str) -> ModelRoute:
         _env_key("MODEL_MAX_OUTPUT_TOKENS", role),
         str(policy.get("max_output_tokens", os.getenv("MODEL_MAX_OUTPUT_TOKENS", ""))),
     ).strip()
+    thinking_mode = _thinking_mode(
+        os.getenv(
+            _env_key("MODEL_THINKING", role),
+            str(policy.get("thinking_mode") or ("disabled" if role == "scientific_writing" else "")),
+        )
+    )
     return ModelRoute(
         role=role, provider=os.getenv("MODEL_PROVIDER", "openai-compatible").strip() or "openai-compatible",
         model=primary, fallback_model=fallback, timeout_seconds=float(timeout), max_retries=int(retries),
         max_output_tokens=int(max_tokens_raw) if max_tokens_raw.isdigit() and int(max_tokens_raw) > 0 else None,
+        thinking_mode=thinking_mode,
     )
 
 
@@ -165,6 +179,29 @@ def _record(
         return
 
 
+def _parse_json_object(content: object) -> dict[str, Any]:
+    """Parse a provider JSON response without retaining or logging its text.
+
+    ``response_format=json_object`` is requested, but OpenAI-compatible
+    providers can still surround valid JSON with a Markdown fence or a short
+    preamble.  We accept only the outer JSON object, then the specialist's
+    Pydantic contract and grounding gate remain responsible for semantics.
+    """
+    text = str(content or "").strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    candidate = fenced.group(1) if fenced else text
+    try:
+        parsed = json.loads(candidate)
+    except json.JSONDecodeError:
+        start, end = candidate.find("{"), candidate.rfind("}")
+        if start < 0 or end <= start:
+            raise
+        parsed = json.loads(candidate[start:end + 1])
+    if not isinstance(parsed, dict):
+        raise ValueError("model_json_response_must_be_object")
+    return parsed
+
+
 def invoke_json(
     role: str,
     *,
@@ -195,10 +232,16 @@ def invoke_json(
             }
             if route.max_output_tokens is not None:
                 payload["max_tokens"] = route.max_output_tokens
+            # DeepSeek V4 defaults to reasoning mode. For a bounded structured
+            # writing response this can consume the entire output budget before
+            # the final JSON is emitted. Never request this vendor extension
+            # from other OpenAI-compatible endpoints.
+            if route.thinking_mode and "api.deepseek.com" in endpoint:
+                payload["thinking"] = {"type": route.thinking_mode}
             response = httpx.post(endpoint, headers={"Authorization": f"Bearer {api_key}"}, json=payload, timeout=route.timeout_seconds)
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
-            parsed = json.loads(content)
+            parsed = _parse_json_object(content)
             elapsed_ms = round((time.perf_counter() - started) * 1000)
             _record(route, call_context, model_name=model_name, prompt_key=prompt_key, prompt_version=prompt_version, status="completed", latency_ms=elapsed_ms)
             return parsed, {**meta, "model": model_name, "applied": True, "elapsed_ms": elapsed_ms, "fallback_used": index > 0}

@@ -187,10 +187,9 @@ onMounted(() => { resetDraft(); void load() })
 
 <template>
   <section class="bundle-workspace">
-    <header class="bundle-heading">
-      <div><span class="panel-eyebrow">MULTI-FILE RESEARCH SCOPE</span><h3>数据包与组合方案</h3><p>把多个私有数据集的角色、键、时间点和变量概念交给研究者审阅；系统不会在此页面合并或暴露行级数据。</p></div>
+    <div class="bundle-tools">
       <button type="button" class="secondary bundle-refresh" :disabled="loading" @click="load"><AppIcon name="refresh" :size="16" />{{ loading ? '刷新中…' : '刷新状态' }}</button>
-    </header>
+    </div>
     <p v-if="error" class="bundle-alert error"><AppIcon name="close" :size="16" />{{ error }}</p>
 
     <div class="bundle-layout">
@@ -210,7 +209,7 @@ onMounted(() => { resetDraft(); void load() })
         </section>
 
         <section class="bundle-card">
-          <div class="bundle-card-head"><div><span>02 · 成员角色</span><h4>原子数据集</h4><p>每个文件保持不可变；请显式指定它的研究用途。</p></div><button type="button" class="secondary" :disabled="!eligibleDatasets.length || activeBundle?.status === 'reviewed' || activeBundle?.status === 'locked'" @click="addMember()"><AppIcon name="add" :size="15" />添加文件</button></div>
+          <div class="bundle-card-head"><div><span>02 · 成员角色</span><h4>数据集</h4><p>每个文件保持不可变；请显式指定它的研究用途。</p></div><button type="button" class="secondary" :disabled="!eligibleDatasets.length || activeBundle?.status === 'reviewed' || activeBundle?.status === 'locked'" @click="addMember()"><AppIcon name="add" :size="15" />添加文件</button></div>
           <div v-if="!draftMembers.length" class="bundle-empty">尚未上传数据集。请先回到上方的数据盘点上传文件。</div>
           <div v-for="(member, index) in draftMembers" :key="member.dataset_id" class="bundle-member-row"><span class="member-index">{{ index + 1 }}</span><div><strong>{{ dataName(member.dataset_id) }}</strong><small>{{ datasetColumns(member.dataset_id).length }} 个已盘点变量</small></div><label>角色<select v-model="member.role" :disabled="activeBundle?.status === 'reviewed' || activeBundle?.status === 'locked'"><option v-for="role in roles" :key="role.value" :value="role.value">{{ role.label }}</option></select></label><label>审阅标签<input v-model="member.label" placeholder="可选，例如 T0 基线" :disabled="activeBundle?.status === 'reviewed' || activeBundle?.status === 'locked'"></label><button type="button" class="icon-action danger" title="移除成员" :disabled="draftMembers.length === 1 || activeBundle?.status === 'reviewed' || activeBundle?.status === 'locked'" @click="removeMember(index)"><AppIcon name="trash" :size="16" /></button></div>
         </section>

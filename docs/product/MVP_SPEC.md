@@ -1,8 +1,10 @@
 # MedStatForge MVP 规格
 
+> 状态：**历史首版基线**。首版闭环已完成，当前可运行能力、目录与维护边界以 [维护基线](../development/MAINTENANCE_BASELINE.md) 和 [当前项目目录](../architecture/CURRENT_PROJECT_DIRECTORY.md) 为准；本文件保留用于追溯最初的产品边界与非目标。
+
 > **Med + Stat + Forge**：医学/临床研究 + 医学统计 + 将文献、方法和数据锻造成可执行分析。
 
-> 状态：设计稿；本阶段不包含业务代码实现。  
+> 历史状态：设计稿；该阶段不包含业务代码实现。
 > 开发基线：WSL2 Ubuntu + Docker Compose；首版单研究者本地部署；知识资源仅私有上传。
 
 ## 1. 产品定位

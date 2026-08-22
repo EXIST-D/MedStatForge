@@ -16,13 +16,14 @@ from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Cm, Inches, Pt
+from docx.shared import Cm, Inches, Pt, RGBColor
 
 
 EAST_ASIA_FONT = "宋体"
 LATIN_FONT = "Times New Roman"
 BODY_SIZE = 12
 TABLE_SIZE = 9
+MONOCHROME_TEXT = RGBColor(0, 0, 0)
 MANUSCRIPT_REPORT_FILENAME = "01_医学统计分析论文初稿.docx"
 MODULE_TITLES = {
     "descriptive": "描述性统计",
@@ -60,6 +61,7 @@ def load_yaml(path: Path) -> dict[str, Any]:
 def set_run_font(run: Any, size: float = BODY_SIZE, bold: bool | None = None) -> None:
     run.font.name = LATIN_FONT
     run.font.size = Pt(size)
+    run.font.color.rgb = MONOCHROME_TEXT
     if bold is not None:
         run.bold = bold
     run_properties = run._element.get_or_add_rPr()
@@ -77,6 +79,7 @@ def set_style_font(style: Any, size: float, bold: bool = False) -> None:
     style.font.name = LATIN_FONT
     style.font.size = Pt(size)
     style.font.bold = bold
+    style.font.color.rgb = MONOCHROME_TEXT
     style._element.rPr.rFonts.set(qn("w:ascii"), LATIN_FONT)
     style._element.rPr.rFonts.set(qn("w:hAnsi"), LATIN_FONT)
     style._element.rPr.rFonts.set(qn("w:eastAsia"), EAST_ASIA_FONT)
@@ -101,6 +104,38 @@ def set_paragraph_format(
     fmt.first_line_indent = Pt(24) if indent else Pt(0)
     if alignment is not None:
         paragraph.alignment = alignment
+
+
+def force_monochrome_document(document: Document) -> None:
+    """Apply print-safe black text to all generated report text runs.
+
+    Tables, captions, headings, headers and footers may be created through
+    different python-docx paths.  A final pass prevents inherited theme colors
+    from leaking into a report while leaving statistical figures untouched.
+    """
+
+    def apply_paragraphs(paragraphs: Any) -> None:
+        for paragraph in paragraphs:
+            for run in paragraph.runs:
+                run.font.color.rgb = MONOCHROME_TEXT
+
+    def apply_tables(tables: Any) -> None:
+        for table in tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    apply_paragraphs(cell.paragraphs)
+                    apply_tables(cell.tables)
+
+    for style_name in ("Normal", "Heading 1", "Heading 2"):
+        if style_name in document.styles:
+            document.styles[style_name].font.color.rgb = MONOCHROME_TEXT
+    apply_paragraphs(document.paragraphs)
+    apply_tables(document.tables)
+    for section in document.sections:
+        apply_paragraphs(section.header.paragraphs)
+        apply_paragraphs(section.footer.paragraphs)
+        apply_tables(section.header.tables)
+        apply_tables(section.footer.tables)
 
 
 def add_text_paragraph(
@@ -1797,6 +1832,7 @@ def main() -> int:
         )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    force_monochrome_document(document)
     document.save(output_path)
     print(json.dumps({"status": "created", "output": str(output_path)}, ensure_ascii=False))
     return 0

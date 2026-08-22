@@ -14,6 +14,12 @@ services:
       MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-30}
       MODEL_MAX_RETRIES: ${MODEL_MAX_RETRIES:-0}
       MODEL_MAX_OUTPUT_TOKENS: ${MODEL_MAX_OUTPUT_TOKENS:-}
+      # A paper-style report is intentionally bounded by its prompt, but may
+      # take longer than a chat turn.  These role-specific values are exposed
+      # so local deployments can tune them without modifying application code.
+      MODEL_TIMEOUT_SCIENTIFIC_WRITING: ${MODEL_TIMEOUT_SCIENTIFIC_WRITING:-45}
+      MODEL_MAX_OUTPUT_TOKENS_SCIENTIFIC_WRITING: ${MODEL_MAX_OUTPUT_TOKENS_SCIENTIFIC_WRITING:-1400}
+      MODEL_THINKING_SCIENTIFIC_WRITING: ${MODEL_THINKING_SCIENTIFIC_WRITING:-disabled}
       MODEL_PROVIDER: ${MODEL_PROVIDER:-openai-compatible}
       # One JSON policy can configure all role-specific model/fallback/limit
       # values. Explicit MODEL_ROUTE_* variables below still take priority.

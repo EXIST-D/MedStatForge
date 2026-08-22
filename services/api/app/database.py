@@ -192,6 +192,19 @@ class ResourceRelationshipRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class DatasetFolderRecord(Base):
+    """A project-local organizing label; it never relocates private source files."""
+
+    __tablename__ = "dataset_folders"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_dataset_folder_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
 class DatasetRecord(Base):
     __tablename__ = "datasets"
 
@@ -201,6 +214,10 @@ class DatasetRecord(Base):
     storage_path: Mapped[str] = mapped_column(Text, nullable=False)
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     profile_json: Mapped[str] = mapped_column(Text, nullable=False)
+    # Intentionally a plain reference rather than a database FK: the frozen
+    # legacy baseline creates ``datasets`` before later optional organizer
+    # tables. Ownership is verified by every assignment endpoint.
+    folder_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

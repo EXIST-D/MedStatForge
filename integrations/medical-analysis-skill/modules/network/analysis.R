@@ -6,7 +6,7 @@ network_edges <- function(matrix) {
 
 run_module <- function(config, context) {
   started_at<-utc_now();parameters<-module_parameters(config,"network")
-  nodes<-unique(as.character(parameters$nodes %||% character()));correlation<-tolower(as.character(parameters$correlation %||% "spearman"));tuning<-as.numeric(parameters$tuning %||% .5);bootstrap_iterations<-as.integer(parameters$bootstrap_iterations %||% 100L);communities<-parameters$communities %||% list()
+  nodes<-unique(utf8_figure_label(parameters$nodes %||% character()));correlation<-tolower(as.character(parameters$correlation %||% "spearman"));tuning<-as.numeric(parameters$tuning %||% .5);bootstrap_iterations<-as.integer(parameters$bootstrap_iterations %||% 100L);communities<-parameters$communities %||% list()
   if(length(nodes)<3L)stop("网络分析至少需要三个节点。",call.=FALSE)
   if(!correlation%in%c("pearson","spearman"))stop("当前网络模块仅支持 Pearson 或 Spearman 相关。",call.=FALSE)
   if(!is.finite(tuning)||tuning<0||tuning>1)stop("EBIC tuning 必须在 0 到 1 之间。",call.=FALSE)
@@ -34,7 +34,7 @@ run_module <- function(config, context) {
   all_pairs<-utils::combn(nodes,2L,simplify=FALSE);stability_rows<-lapply(all_pairs,function(pair){values<-numeric(bootstrap_iterations);for(i in seq_len(bootstrap_iterations)){frame<-boot_edges[[i]];if(!is.null(frame)&&nrow(frame)){hit<-(frame$node_1==pair[1]&frame$node_2==pair[2])|(frame$node_1==pair[2]&frame$node_2==pair[1]);if(any(hit))values[i]<-frame$weight[which(hit)[1]]}};data.frame(node_1=pair[1],node_2=pair[2],selection_probability=mean(values!=0),mean_weight=mean(values),conf_low=stats::quantile(values,.025),conf_high=stats::quantile(values,.975),stringsAsFactors=FALSE)})
   stability<-do.call(rbind,stability_rows);warnings<-character();if(failures>0L)warnings<-c(warnings,paste0("Bootstrap 中 ",failures," 次网络估计失败。"));if(nrow(edges)==0L)warnings<-c(warnings,"正则化网络未保留任何边。")
   source_path<-write_figure_source_data(context,"network_edges",edges)
-  plot_network<-function(){palette<-medical_figure_palette();qgraph::qgraph(network,layout="spring",labels=nodes,vsize=6,edge.labels=FALSE,color="white",border.color="black",posCol=palette[["accent"]],negCol=palette[["warning"]],label.color="black",title="正则化偏相关网络")}
+  plot_network<-function(){palette<-medical_figure_palette();qgraph::qgraph(network,layout="spring",labels=utf8_figure_label(nodes),vsize=6,edge.labels=FALSE,color="white",border.color="black",posCol=palette[["accent"]],negCol=palette[["warning"]],label.color="black",title=utf8_figure_label("正则化偏相关网络"))}
   exports<-export_r_figure(config,context,"01_网络图",plot_network,width_mm=160,height_mm=140)
   model_path<-file.path(context$module_output_dir,"01_网络模型.rds");saveRDS(list(network=network,correlation=correlation_matrix,bootstrap=stability,communities=communities),model_path)
   tables<-list(write_result_table(context,"network","01_网络边","网络边",edges),write_result_table(context,"network","02_中心性","网络中心性",centrality),write_result_table(context,"network","03_Bootstrap边稳定性","Bootstrap 边稳定性",stability,c("边选择概率和区间仅反映重抽样稳定性，不是因果证据。")))

@@ -75,7 +75,7 @@ watch(plans, (items) => { if (!reviewed.value && items[0]) edit(items[0]) }, { i
 
 <template>
   <section class="content-workspace plans-workspace">
-    <header class="view-intro plan-view-intro"><div><p class="panel-eyebrow">STATISTICAL PLAN AGENT</p><h3>分析方案</h3><p>选择由医学统计 Skill 提供的专业模块，逐项完成变量绑定、方法设置与审阅。任何保存均不会跳过人工确认或直接执行分析。</p></div><span class="module-count-chip"><AppIcon name="workflow" :size="15" />{{ catalogue.modules.length || '—' }} 个就绪模块</span></header>
+    <div class="plan-module-toolbar"><span class="module-count-chip"><AppIcon name="workflow" :size="15" />{{ catalogue.modules.length || '—' }} 个就绪模块</span></div>
 
     <section class="plan-create">
       <input v-model="question" placeholder="例如：评估治疗与 30 天再入院的调整后关联" @keyup.enter="create">

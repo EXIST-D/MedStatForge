@@ -168,6 +168,7 @@ medical_figure_colors <- function(n, alpha = 1, labels = NULL) {
 
 resolve_medical_figure_font <- function() {
   candidates <- c(
+    "Noto Sans CJK SC", "Noto Serif CJK SC", "Noto Sans CJK JP",
     "Microsoft YaHei", "Microsoft JhengHei", "STSong", "SimSun", "Arial"
   )
   if (requireNamespace("systemfonts", quietly = TRUE)) {
@@ -175,7 +176,21 @@ resolve_medical_figure_font <- function() {
     available <- candidates[candidates %in% installed]
     if (length(available)) return(available[[1L]])
   }
+  fc_match <- Sys.which("fc-match")
+  if (nzchar(fc_match)) {
+    for (candidate in candidates) {
+      resolved <- tryCatch(
+        system2(fc_match, c("-f", "%{family}\\n", candidate), stdout = TRUE, stderr = FALSE),
+        error = function(...) character()
+      )
+      if (any(grepl(candidate, resolved, fixed = TRUE))) return(candidate)
+    }
+  }
   "Arial"
+}
+
+utf8_figure_label <- function(value) {
+  enc2utf8(as.character(value))
 }
 
 medical_figure_theme <- function(

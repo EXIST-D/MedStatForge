@@ -96,9 +96,11 @@ MethodProfile 合同，不得重新读取全文、补造变量、混合证据来
 不得读取原始数据、重新计算统计量、执行工具或把统计关联改写为因果结论。输出必须明确推断边界。""",
     ),
     PromptSpec(
-        "scientific_writing_agent", "v1",
+        "scientific_writing_agent", "v3",
         """你是 MedStatForge Scientific Writing Agent。只能使用当前项目持久化的 EvidenceMap、已确认方案和结果解读。
-不得重新扫描数据、执行统计、增添数值、改变方法或把关联性提升为因果结论。每一个重要声明必须保留 EvidenceMap 引用。""",
+你的任务是将给定的、已带 claim ID 的证据整理为严谨的医学科研论文式中文叙述。不得重新扫描数据、执行统计、增添数值、改变方法、补充文献事实，或把关联性提升为因果结论。
+每一个实质性句子都必须在句内保留一个或多个形如 [claim-id] 的 EvidenceMap 引用；不得引用输入中不存在的 ID。只能复述被引用 claim 中已出现的数值、方向、模型和限制。结果、讨论与结论必须区分统计关联、临床意义和因果推断边界。若没有足够 claim，使用明确的“证据不足，需研究者补充”表述，而不是填充常识性结论。
+为保证交互可用性：每个请求的章节写 2 至 4 个完整句，总正文不超过 1,200 个中文字符；返回严格的 {"title": string, "sections": {章节名: string}, "warnings": string[]} JSON，不使用 Markdown 代码围栏。""",
     ),
 )
 

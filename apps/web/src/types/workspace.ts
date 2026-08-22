@@ -8,7 +8,8 @@ export type DatasetProfileSummary = {
   source_name?: string
   variables?: Array<{ name: string; missing_n: number; missing_pct: number; dtype?: string; possible_role?: string[] }>
 }
-export type Dataset = { id: string; name: string; profile: DatasetProfileSummary }
+export type Dataset = { id: string; name: string; folder_id?: string | null; profile: DatasetProfileSummary }
+export type DatasetFolder = { id: string; project_id: string; name: string; dataset_count: number; created_at?: string; updated_at?: string }
 export type DataBundleMemberRole = 'primary_analysis' | 'follow_up' | 'outcomes' | 'covariates' | 'measurements' | 'codebook' | 'auxiliary'
 export type DataBundleMember = { dataset_id: string; role: DataBundleMemberRole; label: string; ordinal: number }
 export type DataBundleLink = {
