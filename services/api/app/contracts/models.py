@@ -55,6 +55,9 @@ class ProjectState(ContractModel):
     research_context: dict[str, Any] = Field(default_factory=dict)
     document_ids: list[str] = Field(default_factory=list)
     dataset_ids: list[str] = Field(default_factory=list)
+    data_bundle_ids: list[str] = Field(default_factory=list)
+    composite_analysis_plan_ids: list[str] = Field(default_factory=list)
+    composite_run_ids: list[str] = Field(default_factory=list)
     method_profile_ids: list[str] = Field(default_factory=list)
     method_synthesis_ids: list[str] = Field(default_factory=list)
     reproduction_plan_ids: list[str] = Field(default_factory=list)
@@ -337,6 +340,92 @@ class DatasetProfile(ContractModel):
     scale_candidates: list[str] = Field(default_factory=list)
     data_quality_warnings: list[str] = Field(default_factory=list)
     decisions_required: list[str] = Field(default_factory=list)
+
+
+class DataBundleMember(ContractModel):
+    """One immutable Dataset's reviewed purpose within a research data bundle."""
+
+    dataset_id: str
+    role: Literal[
+        "primary_analysis", "follow_up", "outcomes", "covariates", "measurements",
+        "codebook", "auxiliary",
+    ] = "auxiliary"
+    label: str = ""
+    ordinal: int = Field(default=0, ge=0)
+
+
+class DataBundleLink(ContractModel):
+    """A declared relationship, never an implicit row-level merge instruction."""
+
+    link_id: str = ""
+    left_dataset_id: str
+    right_dataset_id: str
+    left_key: str
+    right_key: str
+    cardinality: Literal["one_to_one", "one_to_many", "many_to_one", "many_to_many"] = "one_to_one"
+    join_type: Literal["inner", "left", "right", "full"] = "inner"
+    time_alignment: str | None = None
+    notes: str = ""
+
+
+class VariableConceptBinding(ContractModel):
+    dataset_id: str
+    column: str
+    role: str | None = None
+
+
+class VariableConcept(ContractModel):
+    concept_id: str = ""
+    name: str
+    description: str = ""
+    bindings: list[VariableConceptBinding] = Field(default_factory=list)
+
+
+class BundleLinkAudit(ContractModel):
+    link_id: str
+    left_dataset_id: str
+    right_dataset_id: str
+    left_rows: int = Field(ge=0)
+    right_rows: int = Field(ge=0)
+    left_nonempty_keys: int = Field(ge=0)
+    right_nonempty_keys: int = Field(ge=0)
+    left_duplicate_keys: int = Field(ge=0)
+    right_duplicate_keys: int = Field(ge=0)
+    matched_rows: int = Field(ge=0)
+    left_coverage_rate: float = Field(ge=0.0, le=1.0)
+    right_coverage_rate: float = Field(ge=0.0, le=1.0)
+    cardinality_valid: bool
+    warnings: list[str] = Field(default_factory=list)
+
+
+class BundleValidationReport(ContractModel):
+    report_id: str
+    data_bundle_id: str
+    project_id: str
+    schema_version: Literal["data-bundle-validation/v1"] = "data-bundle-validation/v1"
+    status: Literal["needs_human_review", "blocked", "failed"] = "needs_human_review"
+    member_count: int = Field(ge=1)
+    links: list[BundleLinkAudit] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    decisions_required: list[str] = Field(default_factory=list)
+    input_sha256: str = ""
+
+
+class DataBundle(ContractModel):
+    """Versioned, project-private metadata for a collection of data files."""
+
+    data_bundle_id: str
+    project_id: str
+    name: str
+    research_question: str = ""
+    schema_version: Literal["data-bundle/v1"] = "data-bundle/v1"
+    status: Literal["draft", "needs_validation", "needs_human_review", "reviewed", "locked", "superseded"] = "draft"
+    members: list[DataBundleMember] = Field(min_length=1)
+    links: list[DataBundleLink] = Field(default_factory=list)
+    variable_concepts: list[VariableConcept] = Field(default_factory=list)
+    validation_report_id: str | None = None
+    confirmation: dict[str, Any] = Field(default_factory=dict)
+    content_sha256: str = ""
 
 
 class AnalysisStep(ContractModel):

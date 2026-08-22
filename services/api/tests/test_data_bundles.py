@@ -31,7 +31,7 @@ def test_data_bundle_requires_explicit_members_links_and_a_privacy_safe_validati
     project_id = _project(client)
     baseline_id = _dataset(
         client, project_id, "baseline.csv",
-        "subject_id,age,exposure\n001,42,1\n002,55,0\n003,61,1\n",
+        "subject_id,age,exposure\n001,SENSITIVE_VALUE_ALPHA,1\n002,55,0\n003,61,1\n",
     )
     followup_id = _dataset(
         client, project_id, "followup.csv",
@@ -80,7 +80,7 @@ def test_data_bundle_requires_explicit_members_links_and_a_privacy_safe_validati
     assert report["links"][0]["left_coverage_rate"] == round(2 / 3, 4)
     # Neither identifiers nor data values may cross the validation boundary.
     assert "001" not in str(report)
-    assert "42" not in str(report)
+    assert "SENSITIVE_VALUE_ALPHA" not in str(report)
 
     detail = client.get(f"/api/projects/{project_id}/data-bundles/{bundle['data_bundle_id']}")
     assert detail.status_code == 200

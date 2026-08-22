@@ -82,6 +82,77 @@ class DatasetRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class DataBundleRecord(Base):
+    """A project-private declaration of how multiple immutable datasets relate."""
+
+    __tablename__ = "data_bundles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    research_question: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="needs_validation", index=True)
+    validation_report_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    confirmation_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class DataBundleMemberRecord(Base):
+    __tablename__ = "data_bundle_members"
+    __table_args__ = (UniqueConstraint("data_bundle_id", "dataset_id", name="uq_data_bundle_member_dataset"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    data_bundle_id: Mapped[str] = mapped_column(ForeignKey("data_bundles.id", ondelete="CASCADE"), index=True)
+    dataset_id: Mapped[str] = mapped_column(ForeignKey("datasets.id", ondelete="RESTRICT"), index=True)
+    role: Mapped[str] = mapped_column(String(40), nullable=False)
+    label: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class DataBundleLinkRecord(Base):
+    __tablename__ = "data_bundle_links"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    data_bundle_id: Mapped[str] = mapped_column(ForeignKey("data_bundles.id", ondelete="CASCADE"), index=True)
+    left_dataset_id: Mapped[str] = mapped_column(ForeignKey("datasets.id", ondelete="RESTRICT"), index=True)
+    right_dataset_id: Mapped[str] = mapped_column(ForeignKey("datasets.id", ondelete="RESTRICT"), index=True)
+    left_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    right_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    cardinality: Mapped[str] = mapped_column(String(24), nullable=False)
+    join_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    time_alignment: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+class VariableConceptRecord(Base):
+    __tablename__ = "variable_concepts"
+    __table_args__ = (UniqueConstraint("data_bundle_id", "name", name="uq_variable_concept_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    data_bundle_id: Mapped[str] = mapped_column(ForeignKey("data_bundles.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    bindings_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+
+
+class BundleValidationReportRecord(Base):
+    """Sanitized cross-file audit output.  It never contains identifiers or rows."""
+
+    __tablename__ = "bundle_validation_reports"
+    __table_args__ = (UniqueConstraint("data_bundle_id", "version", name="uq_bundle_validation_report_version"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    data_bundle_id: Mapped[str] = mapped_column(ForeignKey("data_bundles.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="needs_human_review")
+    report_json: Mapped[str] = mapped_column(Text, nullable=False)
+    input_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class PlanRecord(Base):
     __tablename__ = "analysis_plans"
 

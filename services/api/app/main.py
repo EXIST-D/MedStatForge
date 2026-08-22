@@ -24,16 +24,21 @@ from app.database import (
     ResourceRecord, RunRecord, ResultInterpretationRecord, ResultExportRecord, EvidenceMapRecord, ScientificDraftRecord,
     AgentTraceRecord, WorkflowReplayRecord, EvaluationRunRecord, ArtifactVersionRecord,
     MethodSynthesisRecord, ReproductionPlanRecord,
+    DataBundleRecord, DataBundleMemberRecord, DataBundleLinkRecord, VariableConceptRecord, BundleValidationReportRecord,
     ProjectStateSnapshotRecord,
     SessionLocal, init_database, utc_now,
 )
-from app.contracts import AnalysisPlanDraft, DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan, ScientificWritingRequirements
+from app.contracts import (
+    AnalysisPlanDraft, BundleValidationReport, DataBundle, DataBundleLink, DataBundleMember,
+    DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan, ScientificWritingRequirements, VariableConcept,
+)
 from app.contracts.adapters import dataset_profile_from_legacy, method_profile_from_legacy
 from app.document_parser import document_chunks, section_chunks
 from app.dataset_ingestion import (
     DatasetFormatError, GZIP_COMPRESSIBLE_SUFFIXES, SUPPORTED_DATASET_SUFFIXES,
     dataset_format_catalog, normalize_dataset,
 )
+from app.data_bundles import DataBundleError, audit_data_bundle, canonical_bundle_sha256, validate_bundle_structure
 from app.analysis_module_catalog import (
     ModuleFormError,
     analysis_plan_from_module_form,
@@ -209,6 +214,25 @@ class ReproductionPlanInput(BaseModel):
     method_synthesis_id: str = Field(min_length=1, max_length=64)
     dataset_id: str = Field(min_length=1, max_length=64)
     research_question: str = Field(min_length=2, max_length=5_000)
+
+
+class DataBundleInput(BaseModel):
+    """Private metadata only; raw data is never accepted through this payload."""
+
+    name: str = Field(min_length=1, max_length=255)
+    research_question: str = Field(default="", max_length=5_000)
+    members: list[DataBundleMember] = Field(min_length=1, max_length=24)
+    links: list[DataBundleLink] = Field(default_factory=list, max_length=48)
+    variable_concepts: list[VariableConcept] = Field(default_factory=list, max_length=200)
+
+
+class DataBundleConfirmationInput(BaseModel):
+    reviewed_by: str = Field(min_length=1, max_length=120)
+    validation_report_id: str = Field(min_length=1, max_length=64)
+    acknowledged_sections: set[Literal["members", "links", "mappings", "risks"]] = Field(
+        default_factory=lambda: {"members", "links", "mappings", "risks"}
+    )
+    comment: str = Field(default="", max_length=2_000)
 
 
 class ScientificWritingInput(BaseModel):
@@ -407,6 +431,155 @@ def _record_dataset_artifacts(session, dataset: DatasetRecord, profile: dict[str
                  "profile": dataset_profile_from_legacy(profile, dataset_id=dataset.id, sha256=dataset.content_sha256).model_dump(mode="json")},
         metadata={"dataset_name": dataset.name}, reason=reason, schema_version="dataset-profile/v1",
     )
+
+
+def _data_bundle_or_404(session, project_id: str, data_bundle_id: str) -> DataBundleRecord:
+    _project_or_404(session, project_id)
+    bundle = session.get(DataBundleRecord, data_bundle_id)
+    if bundle is None or bundle.project_id != project_id:
+        raise HTTPException(status_code=404, detail="数据包不存在")
+    return bundle
+
+
+def _data_bundle_members(session, bundle_id: str) -> list[DataBundleMemberRecord]:
+    return list(session.scalars(
+        select(DataBundleMemberRecord).where(DataBundleMemberRecord.data_bundle_id == bundle_id)
+        .order_by(DataBundleMemberRecord.ordinal, DataBundleMemberRecord.id)
+    ))
+
+
+def _data_bundle_links(session, bundle_id: str) -> list[DataBundleLinkRecord]:
+    return list(session.scalars(
+        select(DataBundleLinkRecord).where(DataBundleLinkRecord.data_bundle_id == bundle_id)
+        .order_by(DataBundleLinkRecord.id)
+    ))
+
+
+def _data_bundle_concepts(session, bundle_id: str) -> list[VariableConceptRecord]:
+    return list(session.scalars(
+        select(VariableConceptRecord).where(VariableConceptRecord.data_bundle_id == bundle_id)
+        .order_by(VariableConceptRecord.name)
+    ))
+
+
+def _bundle_contract_from_records(session, bundle: DataBundleRecord) -> DataBundle:
+    members = [DataBundleMember(
+        dataset_id=item.dataset_id, role=item.role, label=item.label, ordinal=item.ordinal,
+    ) for item in _data_bundle_members(session, bundle.id)]
+    links = [DataBundleLink(
+        link_id=item.id, left_dataset_id=item.left_dataset_id, right_dataset_id=item.right_dataset_id,
+        left_key=item.left_key, right_key=item.right_key, cardinality=item.cardinality,
+        join_type=item.join_type, time_alignment=item.time_alignment, notes=item.notes,
+    ) for item in _data_bundle_links(session, bundle.id)]
+    concepts = [VariableConcept(
+        concept_id=item.id, name=item.name, description=item.description,
+        bindings=json.loads(item.bindings_json or "[]"),
+    ) for item in _data_bundle_concepts(session, bundle.id)]
+    return DataBundle(
+        data_bundle_id=bundle.id, project_id=bundle.project_id, name=bundle.name,
+        research_question=bundle.research_question, status=bundle.status, members=members,
+        links=links, variable_concepts=concepts, validation_report_id=bundle.validation_report_id,
+        confirmation=json.loads(bundle.confirmation_json or "{}"), content_sha256=bundle.content_sha256,
+    )
+
+
+def _bundle_report_dict(row: BundleValidationReportRecord) -> dict[str, object]:
+    payload = BundleValidationReport.model_validate(json.loads(row.report_json or "{}"))
+    return {
+        **payload.model_dump(mode="json"), "version": row.version,
+        "created_at": row.created_at.isoformat(),
+    }
+
+
+def _data_bundle_dict(session, bundle: DataBundleRecord) -> dict[str, object]:
+    contract = _bundle_contract_from_records(session, bundle)
+    payload = contract.model_dump(mode="json")
+    payload["created_at"] = bundle.created_at.isoformat()
+    payload["updated_at"] = bundle.updated_at.isoformat()
+    if bundle.validation_report_id:
+        report = session.get(BundleValidationReportRecord, bundle.validation_report_id)
+        if report is not None:
+            payload["validation_report"] = _bundle_report_dict(report)
+    return payload
+
+
+def _bundle_profiles_and_paths(session, bundle: DataBundleRecord) -> tuple[dict[str, DatasetProfile], dict[str, Path]]:
+    profiles: dict[str, DatasetProfile] = {}
+    paths: dict[str, Path] = {}
+    for member in _data_bundle_members(session, bundle.id):
+        dataset = session.get(DatasetRecord, member.dataset_id)
+        if dataset is None or dataset.project_id != bundle.project_id:
+            raise DataBundleError("数据包成员已被删除或不属于当前项目")
+        profiles[dataset.id] = dataset_profile_from_legacy(
+            json.loads(dataset.profile_json or "{}"), dataset_id=dataset.id, sha256=dataset.content_sha256,
+        )
+        paths[dataset.id] = Path(dataset.storage_path)
+    return profiles, paths
+
+
+def _record_data_bundle_artifact(session, bundle: DataBundleRecord, *, reason: str) -> None:
+    contract = _bundle_contract_from_records(session, bundle)
+    record_artifact_version(
+        session, project_id=bundle.project_id, artifact_type="data_bundle", artifact_id=bundle.id,
+        payload={
+            "data_bundle_id": contract.data_bundle_id, "name": contract.name,
+            "research_question": contract.research_question, "status": contract.status,
+            "member_ids": [item.dataset_id for item in contract.members],
+            "member_roles": [item.role for item in contract.members],
+            "link_ids": [item.link_id for item in contract.links],
+            "concept_ids": [item.concept_id for item in contract.variable_concepts],
+            "validation_report_id": contract.validation_report_id,
+            "content_sha256": contract.content_sha256,
+        }, metadata={"member_count": len(contract.members), "link_count": len(contract.links)},
+        reason=reason, schema_version="data-bundle/v1",
+    )
+
+
+def _normalise_data_bundle_input(payload: DataBundleInput) -> tuple[list[DataBundleMember], list[DataBundleLink], list[VariableConcept]]:
+    members = [item.model_copy(update={"ordinal": index}) for index, item in enumerate(payload.members)]
+    links = [item.model_copy(update={"link_id": item.link_id or _id()}) for item in payload.links]
+    concepts = [item.model_copy(update={"concept_id": item.concept_id or _id(), "name": item.name.strip()}) for item in payload.variable_concepts]
+    return members, links, concepts
+
+
+def _validate_data_bundle_input(session, project_id: str, *, members: list[DataBundleMember], links: list[DataBundleLink], concepts: list[VariableConcept]) -> None:
+    datasets = {item.id: item for item in session.scalars(select(DatasetRecord).where(DatasetRecord.id.in_([member.dataset_id for member in members])))}
+    if len(datasets) != len({item.dataset_id for item in members}) or any(item.project_id != project_id for item in datasets.values()):
+        raise HTTPException(status_code=422, detail="数据包成员必须全部属于当前项目")
+    profiles = {
+        item.id: dataset_profile_from_legacy(json.loads(item.profile_json or "{}"), dataset_id=item.id, sha256=item.content_sha256)
+        for item in datasets.values()
+    }
+    try:
+        validate_bundle_structure(members=members, links=links, concepts=concepts, profiles=profiles)
+    except DataBundleError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _replace_data_bundle_children(
+    session, bundle: DataBundleRecord, *, members: list[DataBundleMember], links: list[DataBundleLink], concepts: list[VariableConcept],
+) -> None:
+    session.execute(delete(DataBundleMemberRecord).where(DataBundleMemberRecord.data_bundle_id == bundle.id))
+    session.execute(delete(DataBundleLinkRecord).where(DataBundleLinkRecord.data_bundle_id == bundle.id))
+    session.execute(delete(VariableConceptRecord).where(VariableConceptRecord.data_bundle_id == bundle.id))
+    session.add_all([
+        DataBundleMemberRecord(id=_id(), data_bundle_id=bundle.id, dataset_id=item.dataset_id, role=item.role, label=item.label, ordinal=item.ordinal)
+        for item in members
+    ])
+    session.add_all([
+        DataBundleLinkRecord(
+            id=item.link_id, data_bundle_id=bundle.id, left_dataset_id=item.left_dataset_id, right_dataset_id=item.right_dataset_id,
+            left_key=item.left_key, right_key=item.right_key, cardinality=item.cardinality, join_type=item.join_type,
+            time_alignment=item.time_alignment, notes=item.notes,
+        ) for item in links
+    ])
+    session.add_all([
+        VariableConceptRecord(
+            id=item.concept_id, data_bundle_id=bundle.id, name=item.name, description=item.description,
+            bindings_json=json.dumps([binding.model_dump(mode="json") for binding in item.bindings], ensure_ascii=False),
+        ) for item in concepts
+    ])
+    session.flush()
 
 
 def _ingestion_steps() -> list[dict[str, object]]:
@@ -2210,6 +2383,132 @@ def list_datasets(project_id: str) -> dict[str, list[dict[str, object]]]:
                                "profile": json.loads(item.profile_json),
                                "dataset_profile": dataset_profile_from_legacy(json.loads(item.profile_json), dataset_id=item.id, sha256=item.content_sha256).model_dump(mode="json")}
                               for item in rows]}
+
+
+@app.post("/api/projects/{project_id}/data-bundles", status_code=status.HTTP_201_CREATED)
+def create_data_bundle(project_id: str, payload: DataBundleInput) -> dict[str, object]:
+    """Create an explicit multi-file bundle without reading or merging source rows."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        members, links, concepts = _normalise_data_bundle_input(payload)
+        _validate_data_bundle_input(session, project_id, members=members, links=links, concepts=concepts)
+        digest = canonical_bundle_sha256(members=members, links=links, concepts=concepts)
+        bundle = DataBundleRecord(
+            id=_id(), project_id=project_id, name=payload.name.strip(), research_question=payload.research_question.strip(),
+            status="needs_validation", content_sha256=digest,
+        )
+        session.add(bundle)
+        session.flush([bundle])
+        _replace_data_bundle_children(session, bundle, members=members, links=links, concepts=concepts)
+        _record_data_bundle_artifact(session, bundle, reason="data_bundle_created")
+        persist_project_state(session, project_id, reason="data_bundle_created")
+        return {"data_bundle": _data_bundle_dict(session, bundle)}
+
+
+@app.get("/api/projects/{project_id}/data-bundles")
+def list_data_bundles(project_id: str) -> dict[str, list[dict[str, object]]]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(DataBundleRecord).where(DataBundleRecord.project_id == project_id).order_by(DataBundleRecord.updated_at.desc())
+        ).all()
+        return {"data_bundles": [_data_bundle_dict(session, row) for row in rows]}
+
+
+@app.get("/api/projects/{project_id}/data-bundles/{data_bundle_id}")
+def get_data_bundle(project_id: str, data_bundle_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        bundle = _data_bundle_or_404(session, project_id, data_bundle_id)
+        return {"data_bundle": _data_bundle_dict(session, bundle)}
+
+
+@app.put("/api/projects/{project_id}/data-bundles/{data_bundle_id}")
+def update_data_bundle(project_id: str, data_bundle_id: str, payload: DataBundleInput) -> dict[str, object]:
+    """Revision an unconfirmed bundle; every edit invalidates its former audit."""
+    with SessionLocal.begin() as session:
+        bundle = _data_bundle_or_404(session, project_id, data_bundle_id)
+        if bundle.status in {"reviewed", "locked"}:
+            raise HTTPException(status_code=409, detail="已审阅的数据包不可直接编辑；请创建新的数据包版本")
+        members, links, concepts = _normalise_data_bundle_input(payload)
+        _validate_data_bundle_input(session, project_id, members=members, links=links, concepts=concepts)
+        bundle.name = payload.name.strip()
+        bundle.research_question = payload.research_question.strip()
+        bundle.status = "needs_validation"
+        bundle.validation_report_id = None
+        bundle.confirmation_json = "{}"
+        bundle.content_sha256 = canonical_bundle_sha256(members=members, links=links, concepts=concepts)
+        _replace_data_bundle_children(session, bundle, members=members, links=links, concepts=concepts)
+        _record_data_bundle_artifact(session, bundle, reason="data_bundle_updated")
+        persist_project_state(session, project_id, reason="data_bundle_updated")
+        return {"data_bundle": _data_bundle_dict(session, bundle)}
+
+
+@app.post("/api/projects/{project_id}/data-bundles/{data_bundle_id}/validate")
+def validate_data_bundle(project_id: str, data_bundle_id: str) -> dict[str, object]:
+    """Perform an aggregate-only preflight.  Worker repeats it before execution."""
+    with SessionLocal.begin() as session:
+        bundle = _data_bundle_or_404(session, project_id, data_bundle_id)
+        if bundle.status in {"reviewed", "locked"}:
+            raise HTTPException(status_code=409, detail="已审阅的数据包不可重新验证；请创建新版本")
+        contract = _bundle_contract_from_records(session, bundle)
+        try:
+            profiles, paths = _bundle_profiles_and_paths(session, bundle)
+            report = audit_data_bundle(
+                data_bundle_id=bundle.id, project_id=project_id, members=contract.members, links=contract.links,
+                concepts=contract.variable_concepts, profiles=profiles, paths=paths,
+            )
+        except DataBundleError as exc:
+            bundle.status = "needs_validation"
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        previous = session.scalar(
+            select(func.max(BundleValidationReportRecord.version)).where(BundleValidationReportRecord.data_bundle_id == bundle.id)
+        ) or 0
+        row = BundleValidationReportRecord(
+            id=report.report_id, data_bundle_id=bundle.id, project_id=project_id, version=int(previous) + 1,
+            status=report.status, report_json=json.dumps(report.model_dump(mode="json"), ensure_ascii=False),
+            input_sha256=report.input_sha256,
+        )
+        session.add(row)
+        bundle.validation_report_id = row.id
+        bundle.status = "needs_human_review"
+        _record_data_bundle_artifact(session, bundle, reason="data_bundle_validated")
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="bundle_validation_report", artifact_id=row.id,
+            payload={
+                "report_id": row.id, "data_bundle_id": bundle.id, "version": row.version,
+                "status": row.status, "input_sha256": row.input_sha256,
+                "link_count": len(report.links), "warnings": report.warnings, "decisions_required": report.decisions_required,
+            }, metadata={"data_bundle_id": bundle.id}, reason="data_bundle_validated",
+            schema_version="data-bundle-validation/v1",
+        )
+        persist_project_state(session, project_id, reason="data_bundle_validated")
+        return {"data_bundle": _data_bundle_dict(session, bundle), "validation_report": _bundle_report_dict(row)}
+
+
+@app.post("/api/projects/{project_id}/data-bundles/{data_bundle_id}/confirmations")
+def confirm_data_bundle(project_id: str, data_bundle_id: str, payload: DataBundleConfirmationInput) -> dict[str, object]:
+    """Record a deliberate data-scope review; this alone never starts analysis."""
+    with SessionLocal.begin() as session:
+        bundle = _data_bundle_or_404(session, project_id, data_bundle_id)
+        if bundle.status != "needs_human_review" or not bundle.validation_report_id:
+            raise HTTPException(status_code=409, detail="数据包必须先完成连接审计后才能确认")
+        if payload.validation_report_id != bundle.validation_report_id:
+            raise HTTPException(status_code=409, detail="数据包审计已过期；请刷新后重新确认")
+        report = session.get(BundleValidationReportRecord, bundle.validation_report_id)
+        if report is None or report.project_id != project_id or report.input_sha256 != bundle.content_sha256:
+            raise HTTPException(status_code=409, detail="数据包内容已变化；请重新进行连接审计")
+        required = {"members", "links", "mappings", "risks"}
+        if not required.issubset(payload.acknowledged_sections):
+            raise HTTPException(status_code=422, detail="必须确认成员、连接、变量映射和风险后才能锁定数据包")
+        bundle.status = "reviewed"
+        bundle.confirmation_json = json.dumps({
+            "schema_version": "data-bundle-review/v1", "validation_report_id": report.id,
+            "reviewed_by": payload.reviewed_by, "acknowledged_sections": sorted(payload.acknowledged_sections),
+            "comment": payload.comment, "reviewed_at": utc_now().isoformat(),
+        }, ensure_ascii=False)
+        _record_data_bundle_artifact(session, bundle, reason="data_bundle_reviewed")
+        persist_project_state(session, project_id, reason="data_bundle_reviewed")
+        return {"data_bundle": _data_bundle_dict(session, bundle)}
 
 
 @app.get("/api/projects/{project_id}/analysis-modules")
