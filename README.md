@@ -270,12 +270,6 @@ MedStatForge/
 │   └── medical-analysis-skill/           # 固定快照的医学统计 Skill、R 模块、模板与测试
 ├── docker/                               # 项目内部 Ubuntu / Node 基础镜像定义
 ├── scripts/                              # 基础镜像构建、维护与开发辅助脚本
-├── docs/                                 # 架构、产品、Agent、功能、开发与评测文档
-│   ├── agent/                            # Agent 方案、评测与前端研究审阅设计
-│   ├── architecture/                     # 当前架构、目录职责、目标与 RAG 策略
-│   ├── development/                      # 开发计划、进度、验收与维护基线
-│   ├── features/                         # 数据接入、动态表单、结果报告与交付闭环
-│   └── product/                          # MVP 与产品范围
 ├── compose.yaml                          # 全部本地服务的 Docker Compose 编排
 ├── .env.example                          # 不含真实密钥的环境变量模板
 ├── .gitignore                            # 密钥、数据、制品、缓存与构建产物排除规则
@@ -310,7 +304,7 @@ MedStatForge/
 ### 测试与持续维护
 
 - 后端、前端、RAG、Agent、数据接入、Golden Evaluation 与 E2E/SSE 顺序回归均是功能变更的验证对象。
-- 新增核心功能时，需要同步更新接口契约、回归测试、`docs/` 对应设计文档，以及本说明的“核心功能”“目录架构”或“快速开始”。
+- 新增核心功能时，需要同步更新接口契约、回归测试，以及本说明的“核心功能”“目录架构”或“快速开始”。
 - 不应将任何特定论文、测试数据或统计方法固化为全平台的唯一正确方案。
 
 ### 机密、数据与公开发布
@@ -321,4 +315,4 @@ MedStatForge/
 
 ---
 
-更多架构与开发材料请从 [docs/README.md](docs/README.md) 开始阅读；项目概览见 [README.md](README.md)。
+项目部署、使用与公开开发约定以本说明为准。

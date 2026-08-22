@@ -16,6 +16,8 @@ coverage/
 /artifacts/
 /uploads/
 /models/
+# Local-only research plans, architecture notes, and development records.
+/docs/
 .r-library/
 *.log
 *.db
