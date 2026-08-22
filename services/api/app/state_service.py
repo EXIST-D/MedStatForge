@@ -20,6 +20,8 @@ from app.artifact_versions import record_artifact_version
 from app.contracts import ArtifactRef, ProjectState, SessionState
 from app.database import (
     ArtifactVersionRecord,
+    CompositeAnalysisPlanRecord,
+    CompositeRunRecord,
     DataBundleRecord,
     DatasetRecord,
     EvidenceMapRecord,
@@ -103,6 +105,8 @@ def build_project_state(session, project_id: str) -> ProjectState:
     resources = list(session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id).order_by(ResourceRecord.created_at)))
     datasets = list(session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id).order_by(DatasetRecord.created_at)))
     data_bundles = list(session.scalars(select(DataBundleRecord).where(DataBundleRecord.project_id == project_id).order_by(DataBundleRecord.updated_at)))
+    composite_plans = list(session.scalars(select(CompositeAnalysisPlanRecord).where(CompositeAnalysisPlanRecord.project_id == project_id).order_by(CompositeAnalysisPlanRecord.updated_at)))
+    composite_runs = list(session.scalars(select(CompositeRunRecord).where(CompositeRunRecord.project_id == project_id).order_by(CompositeRunRecord.created_at)))
     profiles = list(session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(ResourceRecord.project_id == project_id)))
     syntheses = list(session.scalars(select(MethodSynthesisRecord).where(MethodSynthesisRecord.project_id == project_id).order_by(MethodSynthesisRecord.updated_at)))
     reproduction_plans = list(session.scalars(select(ReproductionPlanRecord).where(ReproductionPlanRecord.project_id == project_id).order_by(ReproductionPlanRecord.updated_at)))
@@ -158,6 +162,17 @@ def build_project_state(session, project_id: str) -> ProjectState:
         for item in data_bundles
     )
     refs.extend(
+        _ref(session, project_id=project_id, kind="composite_analysis_plan", artifact_id=item.id,
+             uri=f"/api/projects/{project_id}/composite-plans/{item.id}", sha256=item.content_sha256,
+             metadata={"status": item.status, "data_bundle_id": item.data_bundle_id})
+        for item in composite_plans
+    )
+    refs.extend(
+        _ref(session, project_id=project_id, kind="composite_run", artifact_id=item.id,
+             uri=f"/api/projects/{project_id}/composite-runs", metadata={"status": item.status, "composite_plan_id": item.composite_plan_id})
+        for item in composite_runs
+    )
+    refs.extend(
         _ref(session, project_id=project_id, kind="analysis_plan", artifact_id=item.id,
              uri=f"/api/projects/{project_id}/plans/{item.id}", sha256=item.plan_hash,
              metadata={"status": item.status, "dataset_id": item.dataset_id})
@@ -206,18 +221,24 @@ def build_project_state(session, project_id: str) -> ProjectState:
         {"data_bundle_id": item.id, "status": item.status}
         for item in data_bundles if item.status in {"needs_validation", "needs_human_review"}
     )
+    decisions.extend(
+        {"composite_plan_id": item.id, "status": item.status, "data_bundle_id": item.data_bundle_id}
+        for item in composite_plans if item.status == "needs_human_review"
+    )
     updated_at = _newest(
         project.created_at,
         *(item.created_at for item in resources), *(item.created_at for item in datasets),
         *(item.updated_at for item in data_bundles),
+        *(item.updated_at for item in composite_plans), *(item.created_at for item in composite_runs),
         *(item.updated_at for item in syntheses), *(item.updated_at for item in reproduction_plans),
         *(item.created_at for item in plans), *(item.updated_at for item in workflows),
         *(item.updated_at for item in sessions), *(item.updated_at for item in jobs),
     ) or project.created_at
     return ProjectState(
         project_id=project_id,
-        research_context={"project_name": project.name, "resource_count": len(resources), "dataset_count": len(datasets), "data_bundle_count": len(data_bundles)},
+        research_context={"project_name": project.name, "resource_count": len(resources), "dataset_count": len(datasets), "data_bundle_count": len(data_bundles), "composite_plan_count": len(composite_plans), "composite_run_count": len(composite_runs)},
         document_ids=[item.id for item in resources], dataset_ids=[item.id for item in datasets], data_bundle_ids=[item.id for item in data_bundles],
+        composite_analysis_plan_ids=[item.id for item in composite_plans], composite_run_ids=[item.id for item in composite_runs],
         method_profile_ids=[item.resource_id for item in profiles], method_synthesis_ids=[item.id for item in syntheses],
         reproduction_plan_ids=[item.id for item in reproduction_plans], dataset_profile_ids=[item.id for item in datasets],
         analysis_plan_ids=[item.id for item in plans], analysis_run_ids=[item.id for item in runs],

@@ -188,6 +188,64 @@ class BundleValidationReportRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class CompositeAnalysisPlanRecord(Base):
+    """Parent plan that orchestrates already-reviewed child analysis plans."""
+
+    __tablename__ = "composite_analysis_plans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    data_bundle_id: Mapped[str] = mapped_column(ForeignKey("data_bundles.id", ondelete="RESTRICT"), index=True)
+    research_question: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft", index=True)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    confirmation_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class CompositePlanItemRecord(Base):
+    __tablename__ = "composite_plan_items"
+    __table_args__ = (UniqueConstraint("composite_plan_id", "ordinal", name="uq_composite_plan_item_ordinal"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    composite_plan_id: Mapped[str] = mapped_column(ForeignKey("composite_analysis_plans.id", ondelete="CASCADE"), index=True)
+    analysis_plan_id: Mapped[str] = mapped_column(ForeignKey("analysis_plans.id", ondelete="RESTRICT"), index=True)
+    input_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="single_dataset")
+    required_roles_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    depends_on_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    label: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class CompositeRunRecord(Base):
+    __tablename__ = "composite_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    composite_plan_id: Mapped[str] = mapped_column(ForeignKey("composite_analysis_plans.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued", index=True)
+    message: Mapped[str] = mapped_column(Text, nullable=False, default="等待 Redis Worker 编排")
+    result_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CompositeRunItemRecord(Base):
+    __tablename__ = "composite_run_items"
+    __table_args__ = (UniqueConstraint("composite_run_id", "composite_plan_item_id", name="uq_composite_run_item"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    composite_run_id: Mapped[str] = mapped_column(ForeignKey("composite_runs.id", ondelete="CASCADE"), index=True)
+    composite_plan_item_id: Mapped[str] = mapped_column(ForeignKey("composite_plan_items.id", ondelete="RESTRICT"), index=True)
+    analysis_run_id: Mapped[str | None] = mapped_column(ForeignKey("analysis_runs.id", ondelete="SET NULL"), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
 class PlanRecord(Base):
     __tablename__ = "analysis_plans"
 

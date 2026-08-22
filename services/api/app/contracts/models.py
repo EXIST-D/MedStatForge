@@ -428,6 +428,65 @@ class DataBundle(ContractModel):
     content_sha256: str = ""
 
 
+class AnalysisInputContract(ContractModel):
+    """Capability declaration owned by a statistical module, not by a case."""
+
+    supported_input_modes: list[Literal["single_dataset", "linked_bundle", "parallel_bundle", "longitudinal_bundle"]] = Field(
+        default_factory=lambda: ["single_dataset"]
+    )
+    required_roles: list[str] = Field(default_factory=lambda: ["primary_analysis"])
+    optional_roles: list[str] = Field(default_factory=list)
+    requires_join_audit: bool = False
+    allows_parallel_subruns: bool = False
+
+
+class CompositePlanItem(ContractModel):
+    """A reviewed child plan reference and its dependency in a parent plan."""
+
+    item_id: str = ""
+    analysis_plan_id: str
+    input_mode: Literal["single_dataset", "linked_bundle", "parallel_bundle", "longitudinal_bundle"] = "single_dataset"
+    required_roles: list[str] = Field(default_factory=lambda: ["primary_analysis"])
+    depends_on_item_ids: list[str] = Field(default_factory=list)
+    label: str = ""
+    ordinal: int = Field(default=0, ge=0)
+
+
+class CompositeAnalysisPlan(ContractModel):
+    """Parent orchestration contract; it contains no source rows or joins."""
+
+    composite_plan_id: str
+    project_id: str
+    data_bundle_id: str
+    research_question: str = ""
+    schema_version: Literal["composite-analysis-plan/v1"] = "composite-analysis-plan/v1"
+    status: Literal["draft", "needs_human_review", "confirmed", "superseded", "executed"] = "draft"
+    items: list[CompositePlanItem] = Field(min_length=1)
+    content_sha256: str = ""
+    confirmation: dict[str, Any] = Field(default_factory=dict)
+
+
+class CompositeRunItem(ContractModel):
+    item_id: str
+    analysis_plan_id: str
+    analysis_run_id: str | None = None
+    status: Literal["pending", "queued", "running", "completed", "failed", "blocked"] = "pending"
+    message: str = ""
+
+
+class CompositeResultBundle(ContractModel):
+    """Safe parent result summary. Child output stays in its existing bundle."""
+
+    composite_run_id: str
+    composite_plan_id: str
+    project_id: str
+    schema_version: Literal["composite-result-bundle/v1"] = "composite-result-bundle/v1"
+    status: Literal["queued", "running", "completed", "partial", "failed"]
+    items: list[CompositeRunItem] = Field(default_factory=list)
+    comparability_limitations: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class AnalysisStep(ContractModel):
     step_id: str
     method: str

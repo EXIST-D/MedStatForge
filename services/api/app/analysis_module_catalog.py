@@ -19,12 +19,34 @@ from typing import Any, Mapping
 
 import yaml
 
-from app.contracts import AnalysisPlanDraft, AnalysisStep, DatasetProfile
+from app.contracts import AnalysisInputContract, AnalysisPlanDraft, AnalysisStep, DatasetProfile
 from app.skill_adapter import skill_root
 
 
 CATALOG_SCHEMA_VERSION = "analysis-module-catalog/v1"
 FORM_SCHEMA_VERSION = "analysis-module-form/v1"
+
+# The Workbench consumes this capability declaration when a plan is placed in
+# a DataBundle.  It is deliberately module-level metadata rather than a
+# disease- or example-specific branching rule.
+_LONGITUDINAL_MODULES = {"mixed-effects", "gee", "measurement-invariance"}
+_LINKED_MODULES = {"mixed-effects", "gee", "survival", "competing-risks", "network", "bayesian"}
+
+
+def module_input_contract(module_id: str) -> AnalysisInputContract:
+    modes: list[str] = ["single_dataset", "parallel_bundle"]
+    optional_roles = ["covariates", "outcomes", "measurements", "codebook", "auxiliary"]
+    requires_join = False
+    if module_id in _LINKED_MODULES:
+        modes.append("linked_bundle")
+        requires_join = True
+    if module_id in _LONGITUDINAL_MODULES:
+        modes.append("longitudinal_bundle")
+    return AnalysisInputContract(
+        supported_input_modes=modes,
+        required_roles=["primary_analysis"], optional_roles=optional_roles,
+        requires_join_audit=requires_join, allows_parallel_subruns=True,
+    )
 
 
 class ModuleFormError(ValueError):
@@ -313,6 +335,7 @@ def _public_module(module_id: str, entry: Mapping[str, Any], definition: ModuleD
         "methods": [str(item) for item in descriptor.get("methods") or []],
         "required_config": [str(item) for item in descriptor.get("required_config") or []],
         "outputs": descriptor.get("outputs") or {},
+        "analysis_input_contract": module_input_contract(module_id).model_dump(mode="json"),
         "form": deepcopy(definition.form),
     }
 

@@ -25,12 +25,14 @@ from app.database import (
     AgentTraceRecord, WorkflowReplayRecord, EvaluationRunRecord, ArtifactVersionRecord,
     MethodSynthesisRecord, ReproductionPlanRecord,
     DataBundleRecord, DataBundleMemberRecord, DataBundleLinkRecord, VariableConceptRecord, BundleValidationReportRecord,
+    CompositeAnalysisPlanRecord, CompositePlanItemRecord, CompositeRunRecord, CompositeRunItemRecord,
     MethodRegionRecord, ResourceParseVersionRecord,
     ProjectStateSnapshotRecord,
     SessionLocal, init_database, utc_now,
 )
 from app.contracts import (
-    AnalysisPlanDraft, BundleValidationReport, DataBundle, DataBundleLink, DataBundleMember,
+    AnalysisPlanDraft, BundleValidationReport, CompositeAnalysisPlan, CompositePlanItem, CompositeResultBundle,
+    CompositeRunItem, DataBundle, DataBundleLink, DataBundleMember,
     DatasetProfile, MethodProfile, MethodSynthesis, ReproductionPlan, ScientificWritingRequirements, VariableConcept,
 )
 from app.contracts.adapters import dataset_profile_from_legacy, method_profile_from_legacy
@@ -41,6 +43,9 @@ from app.dataset_ingestion import (
     dataset_format_catalog, normalize_dataset,
 )
 from app.data_bundles import DataBundleError, audit_data_bundle, canonical_bundle_sha256, validate_bundle_structure
+from app.composite_analysis import (
+    CompositePlanError, canonical_composite_sha256, composite_contract, topological_items, validate_composite_plan,
+)
 from app.analysis_module_catalog import (
     ModuleFormError,
     analysis_plan_from_module_form,
@@ -49,7 +54,7 @@ from app.analysis_module_catalog import (
     normalise_form_submission,
 )
 from app.profiles import csv_profile, method_profile
-from app.queueing import enqueue
+from app.queueing import enqueue, enqueue_composite
 from app.skill_adapter import confirm as confirm_skill
 from app.milvus_store import delete_resource_chunks, index_chunks
 from app.rag_orchestrator import run_rag
@@ -234,6 +239,21 @@ class DataBundleConfirmationInput(BaseModel):
     acknowledged_sections: set[Literal["members", "links", "mappings", "risks"]] = Field(
         default_factory=lambda: {"members", "links", "mappings", "risks"}
     )
+    comment: str = Field(default="", max_length=2_000)
+
+
+class CompositePlanInput(BaseModel):
+    """Reference-only parent plan. Each child points to an existing PlanRecord."""
+
+    data_bundle_id: str = Field(min_length=1, max_length=64)
+    research_question: str = Field(default="", max_length=5_000)
+    items: list[CompositePlanItem] = Field(min_length=1, max_length=24)
+
+
+class CompositePlanConfirmationInput(BaseModel):
+    reviewed_by: str = Field(min_length=1, max_length=120)
+    composite_plan_hash: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    acknowledged_sections: set[Literal["data_bundle", "child_plans", "dependencies", "risks"]] = Field(min_length=4)
     comment: str = Field(default="", max_length=2_000)
 
 
@@ -593,6 +613,95 @@ def _replace_data_bundle_children(
         ) for item in concepts
     ])
     session.flush()
+
+
+def _composite_plan_or_404(session, project_id: str, composite_plan_id: str) -> CompositeAnalysisPlanRecord:
+    _project_or_404(session, project_id)
+    row = session.get(CompositeAnalysisPlanRecord, composite_plan_id)
+    if row is None or row.project_id != project_id:
+        raise HTTPException(status_code=404, detail="组合统计方案不存在")
+    return row
+
+
+def _composite_plan_items(session, composite_plan_id: str) -> list[CompositePlanItemRecord]:
+    return list(session.scalars(
+        select(CompositePlanItemRecord)
+        .where(CompositePlanItemRecord.composite_plan_id == composite_plan_id)
+        .order_by(CompositePlanItemRecord.ordinal, CompositePlanItemRecord.id)
+    ))
+
+
+def _composite_item_contracts(session, composite_plan_id: str) -> list[CompositePlanItem]:
+    return [CompositePlanItem(
+        item_id=row.id, analysis_plan_id=row.analysis_plan_id, input_mode=row.input_mode,
+        required_roles=json.loads(row.required_roles_json or "[]"),
+        depends_on_item_ids=json.loads(row.depends_on_json or "[]"), label=row.label, ordinal=row.ordinal,
+    ) for row in _composite_plan_items(session, composite_plan_id)]
+
+
+def _plan_module_ids(plan: PlanRecord) -> set[str]:
+    """Resolve module IDs from the reviewed dynamic form, never from free text."""
+    try:
+        config = json.loads(plan.config_json or "{}")
+    except json.JSONDecodeError:
+        return set()
+    form = config.get("module_form")
+    selected = form.get("selected_modules") if isinstance(form, dict) else config.get("selected_modules")
+    return {str(item) for item in selected or [] if isinstance(item, str) and item.strip()}
+
+
+def _composite_plan_dict(session, row: CompositeAnalysisPlanRecord) -> dict[str, object]:
+    contract = composite_contract(
+        composite_plan_id=row.id, project_id=row.project_id, data_bundle_id=row.data_bundle_id,
+        research_question=row.research_question, status=row.status,
+        items=_composite_item_contracts(session, row.id), content_sha256=row.content_sha256,
+        confirmation=json.loads(row.confirmation_json or "{}"),
+    )
+    return {
+        **contract.model_dump(mode="json"),
+        "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat(),
+    }
+
+
+def _record_composite_plan_artifact(session, row: CompositeAnalysisPlanRecord, *, reason: str) -> None:
+    contract = _composite_plan_dict(session, row)
+    record_artifact_version(
+        session, project_id=row.project_id, artifact_type="composite_analysis_plan", artifact_id=row.id,
+        payload={
+            "composite_plan_id": row.id, "data_bundle_id": row.data_bundle_id,
+            "research_question": row.research_question, "status": row.status,
+            "content_sha256": row.content_sha256,
+            "items": [
+                {"item_id": item["item_id"], "analysis_plan_id": item["analysis_plan_id"],
+                 "input_mode": item["input_mode"], "depends_on_item_ids": item["depends_on_item_ids"]}
+                for item in contract["items"]
+            ],
+        }, metadata={"item_count": len(contract["items"])}, reason=reason,
+        schema_version="composite-analysis-plan/v1",
+    )
+
+
+def _composite_run_dict(session, row: CompositeRunRecord) -> dict[str, object]:
+    items = list(session.scalars(
+        select(CompositeRunItemRecord).where(CompositeRunItemRecord.composite_run_id == row.id)
+        .order_by(CompositeRunItemRecord.created_at)
+    ))
+    plan_items = {item.id: item for item in _composite_plan_items(session, row.composite_plan_id)}
+    contract_items = [CompositeRunItem(
+        item_id=item.composite_plan_item_id,
+        analysis_plan_id=plan_items[item.composite_plan_item_id].analysis_plan_id,
+        analysis_run_id=item.analysis_run_id, status=item.status, message=item.message,
+    ).model_dump(mode="json") for item in items if item.composite_plan_item_id in plan_items]
+    bundle = CompositeResultBundle(
+        composite_run_id=row.id, composite_plan_id=row.composite_plan_id, project_id=row.project_id,
+        status=row.status, items=contract_items,
+        comparability_limitations=json.loads(row.result_json or "{}").get("comparability_limitations", []),
+        warnings=json.loads(row.result_json or "{}").get("warnings", []),
+    )
+    return {**bundle.model_dump(mode="json"), "message": row.message,
+            "created_at": row.created_at.isoformat(),
+            "started_at": row.started_at.isoformat() if row.started_at else None,
+            "finished_at": row.finished_at.isoformat() if row.finished_at else None}
 
 
 def _ingestion_steps() -> list[dict[str, object]]:
@@ -2668,6 +2777,169 @@ def confirm_data_bundle(project_id: str, data_bundle_id: str, payload: DataBundl
         _record_data_bundle_artifact(session, bundle, reason="data_bundle_reviewed")
         persist_project_state(session, project_id, reason="data_bundle_reviewed")
         return {"data_bundle": _data_bundle_dict(session, bundle)}
+
+
+def _validate_composite_request(
+    session, *, project_id: str, bundle: DataBundleRecord, items: list[CompositePlanItem], require_confirmed: bool,
+) -> tuple[list[CompositePlanItem], dict[str, str]]:
+    """Validate only plan/bundle metadata; no source data is loaded here."""
+    members = _data_bundle_members(session, bundle.id)
+    bundle_dataset_ids = {item.dataset_id for item in members}
+    plan_ids = {item.analysis_plan_id for item in items}
+    plans = {item.id: item for item in session.scalars(select(PlanRecord).where(PlanRecord.id.in_(plan_ids)))}
+    child_modules: dict[str, set[str]] = {}
+    hashes: dict[str, str] = {}
+    statuses: dict[str, str] = {}
+    problems: list[str] = []
+    for plan_id in plan_ids:
+        plan = plans.get(plan_id)
+        if plan is None or plan.project_id != project_id:
+            problems.append("组合方案包含不存在或跨项目的子方案")
+            continue
+        if not plan.dataset_id or plan.dataset_id not in bundle_dataset_ids:
+            problems.append(f"子方案 {plan.id} 的数据集不属于当前数据包")
+        if not plan.plan_hash:
+            problems.append(f"子方案 {plan.id} 尚未完成确定性校验，不能纳入组合方案")
+        child_modules[plan.id] = _plan_module_ids(plan)
+        hashes[plan.id] = plan.plan_hash or ""
+        statuses[plan.id] = plan.status
+    if problems:
+        raise HTTPException(status_code=422, detail="；".join(dict.fromkeys(problems)))
+    try:
+        ordered, _ = validate_composite_plan(
+            data_bundle_id=bundle.id, bundle_status=bundle.status,
+            bundle_roles={item.role for item in members}, items=items,
+            child_plan_modules=child_modules, child_plan_hashes=hashes,
+            require_confirmed_children=require_confirmed, child_plan_statuses=statuses,
+        )
+    except CompositePlanError as exc:
+        raise HTTPException(status_code=422 if not require_confirmed else 409, detail=str(exc)) from exc
+    return ordered, hashes
+
+
+@app.post("/api/projects/{project_id}/composite-plans", status_code=status.HTTP_201_CREATED)
+def create_composite_plan(project_id: str, payload: CompositePlanInput) -> dict[str, object]:
+    """Create a generic parent plan over reviewed file relationships."""
+    with SessionLocal.begin() as session:
+        bundle = _data_bundle_or_404(session, project_id, payload.data_bundle_id)
+        items = [item.model_copy(update={"item_id": item.item_id or _id(), "ordinal": index}) for index, item in enumerate(payload.items)]
+        ordered, hashes = _validate_composite_request(
+            session, project_id=project_id, bundle=bundle, items=items, require_confirmed=False,
+        )
+        digest = canonical_composite_sha256(
+            data_bundle_id=bundle.id, research_question=payload.research_question, items=ordered, child_plan_hashes=hashes,
+        )
+        row = CompositeAnalysisPlanRecord(
+            id=_id(), project_id=project_id, data_bundle_id=bundle.id,
+            research_question=payload.research_question.strip(), status="needs_human_review", content_sha256=digest,
+        )
+        session.add(row); session.flush([row])
+        session.add_all([
+            CompositePlanItemRecord(
+                id=item.item_id, composite_plan_id=row.id, analysis_plan_id=item.analysis_plan_id,
+                input_mode=item.input_mode, required_roles_json=json.dumps(item.required_roles, ensure_ascii=False),
+                depends_on_json=json.dumps(item.depends_on_item_ids, ensure_ascii=False), label=item.label, ordinal=item.ordinal,
+            ) for item in ordered
+        ])
+        session.flush()
+        _record_composite_plan_artifact(session, row, reason="composite_plan_created")
+        persist_project_state(session, project_id, reason="composite_plan_created")
+        return {"composite_plan": _composite_plan_dict(session, row)}
+
+
+@app.get("/api/projects/{project_id}/composite-plans")
+def list_composite_plans(project_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(CompositeAnalysisPlanRecord).where(CompositeAnalysisPlanRecord.project_id == project_id)
+            .order_by(CompositeAnalysisPlanRecord.updated_at.desc())
+        ).all()
+        return {"composite_plans": [_composite_plan_dict(session, row) for row in rows]}
+
+
+@app.get("/api/projects/{project_id}/composite-plans/{composite_plan_id}")
+def get_composite_plan(project_id: str, composite_plan_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        row = _composite_plan_or_404(session, project_id, composite_plan_id)
+        return {"composite_plan": _composite_plan_dict(session, row)}
+
+
+@app.post("/api/projects/{project_id}/composite-plans/{composite_plan_id}/confirmations")
+def confirm_composite_plan(
+    project_id: str, composite_plan_id: str, payload: CompositePlanConfirmationInput,
+) -> dict[str, object]:
+    """Lock the reviewed bundle and all confirmed child plan hashes together."""
+    with SessionLocal.begin() as session:
+        row = _composite_plan_or_404(session, project_id, composite_plan_id)
+        if row.status != "needs_human_review":
+            raise HTTPException(status_code=409, detail="当前组合方案不等待研究者确认")
+        if payload.composite_plan_hash != row.content_sha256:
+            raise HTTPException(status_code=409, detail="组合方案内容或子方案哈希已变化；请刷新审阅包")
+        required = {"data_bundle", "child_plans", "dependencies", "risks"}
+        if not required.issubset(payload.acknowledged_sections):
+            raise HTTPException(status_code=422, detail="必须确认数据包、子方案、依赖关系和风险")
+        bundle = _data_bundle_or_404(session, project_id, row.data_bundle_id)
+        items = _composite_item_contracts(session, row.id)
+        ordered, hashes = _validate_composite_request(
+            session, project_id=project_id, bundle=bundle, items=items, require_confirmed=True,
+        )
+        current_hash = canonical_composite_sha256(
+            data_bundle_id=bundle.id, research_question=row.research_question, items=ordered, child_plan_hashes=hashes,
+        )
+        if current_hash != row.content_sha256:
+            raise HTTPException(status_code=409, detail="一个或多个子方案已更新；请创建新的组合方案版本")
+        row.status = "confirmed"
+        row.confirmation_json = json.dumps({
+            "schema_version": "composite-plan-review/v1", "reviewed_by": payload.reviewed_by,
+            "acknowledged_sections": sorted(payload.acknowledged_sections), "comment": payload.comment,
+            "confirmed_at": utc_now().isoformat(), "child_plan_hashes": hashes,
+        }, ensure_ascii=False)
+        bundle.status = "locked"
+        _record_data_bundle_artifact(session, bundle, reason="data_bundle_locked_by_composite_plan")
+        _record_composite_plan_artifact(session, row, reason="composite_plan_confirmed")
+        persist_project_state(session, project_id, reason="composite_plan_confirmed")
+        return {"composite_plan": _composite_plan_dict(session, row)}
+
+
+@app.post("/api/projects/{project_id}/composite-plans/{composite_plan_id}/runs", status_code=status.HTTP_202_ACCEPTED)
+def create_composite_run(project_id: str, composite_plan_id: str) -> dict[str, object]:
+    """Queue the parent orchestrator; only the Worker can dispatch child runs."""
+    with SessionLocal.begin() as session:
+        row = _composite_plan_or_404(session, project_id, composite_plan_id)
+        if row.status != "confirmed":
+            raise HTTPException(status_code=409, detail="只有已确认的组合方案才可执行")
+        bundle = _data_bundle_or_404(session, project_id, row.data_bundle_id)
+        items = _composite_item_contracts(session, row.id)
+        _validate_composite_request(session, project_id=project_id, bundle=bundle, items=items, require_confirmed=True)
+        run = CompositeRunRecord(id=_id(), composite_plan_id=row.id, project_id=project_id, status="queued")
+        session.add(run); session.flush([run])
+        session.add_all([
+            CompositeRunItemRecord(id=_id(), composite_run_id=run.id, composite_plan_item_id=item.item_id, status="pending")
+            for item in topological_items(items)
+        ])
+        record_artifact_version(
+            session, project_id=project_id, artifact_type="composite_run", artifact_id=run.id,
+            payload={"composite_run_id": run.id, "composite_plan_id": row.id, "status": run.status,
+                     "item_count": len(items)}, metadata={"data_bundle_id": bundle.id},
+            reason="composite_run_queued", schema_version="composite-result-bundle/v1",
+        )
+        persist_project_state(session, project_id, reason="composite_run_queued")
+        response = _composite_run_dict(session, run)
+    delivered = enqueue_composite(run.id)
+    response["message"] = response["message"] if delivered else "组合运行已持久化，Redis 暂不可用，等待重投"
+    return response
+
+
+@app.get("/api/projects/{project_id}/composite-runs")
+def list_composite_runs(project_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        rows = session.scalars(
+            select(CompositeRunRecord).where(CompositeRunRecord.project_id == project_id)
+            .order_by(CompositeRunRecord.created_at.desc())
+        ).all()
+        return {"composite_runs": [_composite_run_dict(session, row) for row in rows]}
 
 
 @app.get("/api/projects/{project_id}/analysis-modules")
