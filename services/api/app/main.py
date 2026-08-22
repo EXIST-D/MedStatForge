@@ -25,6 +25,7 @@ from app.database import (
     AgentTraceRecord, WorkflowReplayRecord, EvaluationRunRecord, ArtifactVersionRecord,
     MethodSynthesisRecord, ReproductionPlanRecord,
     DataBundleRecord, DataBundleMemberRecord, DataBundleLinkRecord, VariableConceptRecord, BundleValidationReportRecord,
+    MethodRegionRecord, ResourceParseVersionRecord,
     ProjectStateSnapshotRecord,
     SessionLocal, init_database, utc_now,
 )
@@ -34,6 +35,7 @@ from app.contracts import (
 )
 from app.contracts.adapters import dataset_profile_from_legacy, method_profile_from_legacy
 from app.document_parser import document_chunks, section_chunks
+from app.document_quality import PARSER_VERSION, document_quality, method_region_candidates
 from app.dataset_ingestion import (
     DatasetFormatError, GZIP_COMPRESSIBLE_SUFFIXES, SUPPORTED_DATASET_SUFFIXES,
     dataset_format_catalog, normalize_dataset,
@@ -370,13 +372,14 @@ def _resource_or_404(session, resource_id: str) -> ResourceRecord:
 def _resource_dict(resource: ResourceRecord) -> dict[str, object]:
     return {"id": resource.id, "project_id": resource.project_id, "name": resource.name, "resource_type": resource.resource_type,
             "mime_type": resource.mime_type, "storage_path": resource.storage_path, "content_sha256": resource.content_sha256,
+            "active_parse_version_id": resource.active_parse_version_id,
             "created_at": resource.created_at.isoformat()}
 
 
 def _resource_summary(session, resource: ResourceRecord) -> dict[str, object]:
     """Expose only durable ingestion metadata for the project library UI."""
     payload = _resource_dict(resource)
-    chunks = session.scalars(select(ChunkRecord).where(ChunkRecord.resource_id == resource.id)).all()
+    chunks = _chunks_for_resource(session, resource.id)
     payload["chunk_counts"] = {
         "l1": sum(1 for item in chunks if item.chunk_level == 1),
         "l2": sum(1 for item in chunks if item.chunk_level == 2),
@@ -385,6 +388,16 @@ def _resource_summary(session, resource: ResourceRecord) -> dict[str, object]:
     payload["page_count"] = max((item.page_start or 1 for item in chunks), default=0)
     payload["method_profile_status"] = "completed" if session.get(MethodProfileRecord, resource.id) else "not_generated"
     payload["index_status"] = "indexed" if payload["chunk_counts"]["l3"] else "pending"
+    if resource.active_parse_version_id:
+        parse_version = session.get(ResourceParseVersionRecord, resource.active_parse_version_id)
+        if parse_version is not None:
+            quality = json.loads(parse_version.quality_json or "{}")
+            payload["parse_status"] = parse_version.status
+            payload["parse_quality"] = {
+                "mean_quality_score": quality.get("mean_quality_score", 0),
+                "ocr_status": quality.get("ocr_status", "unknown"),
+                "ocr_required_pages": quality.get("ocr_required_pages", []),
+            }
     return payload
 
 
@@ -664,7 +677,22 @@ def _session_history(session, session_id: str) -> list[dict[str, str]]:
 
 
 def _project_chunks(session, project_id: str) -> list[dict[str, object]]:
-    return [_chunk_dict(item) for item in session.scalars(select(ChunkRecord).where(ChunkRecord.project_id == project_id)).all()]
+    """Return only the active parser lineage for each private resource.
+
+    Historical parse versions remain queryable through their audit endpoint but
+    must never be mixed into a live RAG candidate set after a reprocess.
+    """
+    rows = session.scalars(
+        select(ChunkRecord)
+        .join(ResourceRecord, ResourceRecord.id == ChunkRecord.resource_id)
+        .where(
+            ChunkRecord.project_id == project_id,
+            (ResourceRecord.active_parse_version_id.is_(None))
+            | (ChunkRecord.parse_version_id == ResourceRecord.active_parse_version_id),
+        )
+        .order_by(ChunkRecord.resource_id, ChunkRecord.ordinal)
+    ).all()
+    return [_chunk_dict(item) for item in rows]
 
 
 def _plan_dict(plan: PlanRecord) -> dict[str, object]:
@@ -1062,6 +1090,65 @@ def _write_reviewed_skill_config(config: dict[str, object]) -> None:
     target.write_text(yaml.safe_dump(skill_config, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
+def _create_parse_version(session, resource: ResourceRecord, parsed_chunks: list[dict[str, object]]) -> ResourceParseVersionRecord:
+    """Start a parser-version lineage before storing its descendant chunks."""
+    row = ResourceParseVersionRecord(
+        id=_id(), project_id=resource.project_id, resource_id=resource.id, status="completed",
+        parser_version=PARSER_VERSION, source_sha256=resource.content_sha256,
+        quality_json=json.dumps(document_quality(parsed_chunks), ensure_ascii=False),
+    )
+    session.add(row)
+    session.flush([row])
+    resource.active_parse_version_id = row.id
+    return row
+
+
+def _persist_method_regions(session, resource: ResourceRecord, parse_version_id: str) -> None:
+    """Store only page/section/chunk references for method extraction routing."""
+    chunks = [_chunk_dict(item) for item in _chunks_for_resource(session, resource.id, parse_version_id=parse_version_id)]
+    for candidate in method_region_candidates(chunks):
+        session.add(MethodRegionRecord(
+            id=_id(), project_id=resource.project_id, resource_id=resource.id, parse_version_id=parse_version_id,
+            heading=str(candidate["heading"]), page_start=candidate["page_start"], page_end=candidate["page_end"],
+            quality_score=int(candidate["quality_score"]), chunk_ids_json=json.dumps(candidate["chunk_ids"], ensure_ascii=False),
+            status=str(candidate["status"]),
+        ))
+    session.flush()
+
+
+def _parse_version_dict(session, row: ResourceParseVersionRecord) -> dict[str, object]:
+    regions = session.scalars(
+        select(MethodRegionRecord).where(MethodRegionRecord.parse_version_id == row.id)
+        .order_by(MethodRegionRecord.page_start, MethodRegionRecord.heading)
+    ).all()
+    return {
+        "id": row.id, "resource_id": row.resource_id, "project_id": row.project_id,
+        "status": row.status, "parser_version": row.parser_version, "source_sha256": row.source_sha256,
+        "quality": json.loads(row.quality_json or "{}"),
+        "method_regions": [
+            {
+                "id": item.id, "heading": item.heading, "page_start": item.page_start, "page_end": item.page_end,
+                "quality_score": item.quality_score, "chunk_ids": json.loads(item.chunk_ids_json or "[]"), "status": item.status,
+            } for item in regions
+        ],
+        "created_at": row.created_at.isoformat(),
+    }
+
+
+def _record_parse_version_artifact(session, resource: ResourceRecord, row: ResourceParseVersionRecord) -> None:
+    quality = json.loads(row.quality_json or "{}")
+    region_count = int(session.scalar(select(func.count(MethodRegionRecord.id)).where(MethodRegionRecord.parse_version_id == row.id)) or 0)
+    record_artifact_version(
+        session, project_id=resource.project_id, artifact_type="resource_parse_version", artifact_id=row.id,
+        payload={
+            "parse_version_id": row.id, "resource_id": resource.id, "status": row.status,
+            "parser_version": row.parser_version, "source_sha256": row.source_sha256,
+            "page_count": quality.get("page_count", 0), "mean_quality_score": quality.get("mean_quality_score", 0),
+            "ocr_required_pages": quality.get("ocr_required_pages", []), "method_region_count": region_count,
+        }, metadata={"resource_name": resource.name}, reason="resource_parsed", schema_version="resource-parse-version/v1",
+    )
+
+
 def _add_hierarchical_chunks(
     session,
     *,
@@ -1070,6 +1157,7 @@ def _add_hierarchical_chunks(
     chunks: list[dict[str, object]],
     identities: dict[str, str] | None = None,
     ordinals: dict[str, int] | None = None,
+    parse_version_id: str | None = None,
 ) -> None:
     """Persist every level, replacing parser-local lineage IDs with DB IDs."""
     identities = identities or {str(item["source_chunk_id"]): _id() for item in chunks}
@@ -1084,6 +1172,7 @@ def _add_hierarchical_chunks(
             chunk_level=int(item.get("chunk_level", 3)), chunk_idx=int(item.get("chunk_idx", ordinal - 1)),
             parent_chunk_id=identities.get(str(item.get("parent_chunk_id", "")), ""),
             root_chunk_id=identities.get(str(item.get("root_chunk_id", "")), ""),
+            parse_version_id=parse_version_id,
         ))
 
 
@@ -1094,15 +1183,24 @@ def _create_resource(session, *, project_id: str, name: str, resource_type: str,
     # These records have scalar foreign keys rather than ORM relationships;
     # flush the parent explicitly so PostgreSQL can validate every chunk.
     session.flush([resource])
-    _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=section_chunks(content, filename=name, file_type="TEXT", page_number=1))
+    parsed_chunks = section_chunks(content, filename=name, file_type="TEXT", page_number=1)
+    parse_version = _create_parse_version(session, resource, parsed_chunks)
+    _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=parsed_chunks, parse_version_id=parse_version.id)
     session.flush()
+    _persist_method_regions(session, resource, parse_version.id)
+    _record_parse_version_artifact(session, resource, parse_version)
     _record_resource_artifact(session, resource)
     persist_project_state(session, project_id, reason="knowledge_resource_created")
     return resource
 
 
-def _chunks_for_resource(session, resource_id: str) -> list[ChunkRecord]:
-    return list(session.scalars(select(ChunkRecord).where(ChunkRecord.resource_id == resource_id).order_by(ChunkRecord.ordinal)))
+def _chunks_for_resource(session, resource_id: str, *, parse_version_id: str | None = None) -> list[ChunkRecord]:
+    resource = session.get(ResourceRecord, resource_id)
+    active = parse_version_id if parse_version_id is not None else (resource.active_parse_version_id if resource is not None else None)
+    statement = select(ChunkRecord).where(ChunkRecord.resource_id == resource_id)
+    if active:
+        statement = statement.where(ChunkRecord.parse_version_id == active)
+    return list(session.scalars(statement.order_by(ChunkRecord.ordinal)))
 
 
 def _index_resource_chunks(session, resource_id: str, *, progress=None) -> None:
@@ -1116,12 +1214,7 @@ def _index_resource_chunks(session, resource_id: str, *, progress=None) -> None:
 
 
 def _reprocess_resource(session, resource: ResourceRecord) -> int:
-    """Rebuild parser-derived chunks for one private resource without moving it.
-
-    The uploaded source remains immutable in its project volume.  Only the
-    derived chunk rows are replaced, which lets pre-upgrade resources acquire
-    page/section/lineage metadata safely.
-    """
+    """Create a new active parser version without deleting prior audit lineage."""
     filename = Path(resource.name).name
     suffix = Path(filename).suffix.lower().lstrip(".").upper() or "TEXT"
     if resource.storage_path and Path(resource.storage_path).is_file():
@@ -1129,10 +1222,18 @@ def _reprocess_resource(session, resource: ResourceRecord) -> int:
         resource.extracted_text = content
     else:
         parsed_chunks = section_chunks(resource.extracted_text, filename=filename, file_type=suffix, page_number=1)
-    session.execute(delete(ChunkRecord).where(ChunkRecord.resource_id == resource.id))
+    parse_version = _create_parse_version(session, resource, parsed_chunks)
+    _add_hierarchical_chunks(
+        session, resource=resource, project_id=resource.project_id, chunks=parsed_chunks,
+        parse_version_id=parse_version.id,
+    )
     session.flush()
-    _add_hierarchical_chunks(session, resource=resource, project_id=resource.project_id, chunks=parsed_chunks)
-    session.flush()
+    _persist_method_regions(session, resource, parse_version.id)
+    _record_parse_version_artifact(session, resource, parse_version)
+    # Historical chunks are retained in PostgreSQL for audit and the live RAG
+    # query reconciles returned candidates against this active version.  The
+    # deterministic chunk identity means vector upserts replace same-version
+    # representations without deleting audit history.
     _index_resource_chunks(session, resource.id)
     return len(parsed_chunks)
 
@@ -1143,7 +1244,7 @@ def _trace_status(trace: dict[str, object]) -> str:
 
 
 def _rag_response(session, *, project_id: str, question: str, top_k: int = 8, trace_id: str | None = None) -> dict[str, object]:
-    chunks = [_chunk_dict(item) for item in session.scalars(select(ChunkRecord).where(ChunkRecord.project_id == project_id)).all()]
+    chunks = _project_chunks(session, project_id)
     payload = run_rag(project_id, question, chunks, top_k=top_k)
     results = [{"resource_id": item["resource_id"], "resource_name": item.get("filename") or "私有资源", "resource_type": item.get("file_type") or "unknown", "chunk_id": item["id"], "score": item.get("rerank_score", item.get("score", 0)), "excerpt": str(item["text"])[:500], "citation": {"section": item.get("section", "unclassified"), "page": item.get("page_number")}, "chunk_level": item.get("chunk_level"), "merged_from_children": bool(item.get("merged_from_children"))} for item in payload["results"]]
     trace = payload["trace"]
@@ -1977,7 +2078,14 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
                                   storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
         session.add(resource)
         session.flush([resource])
-        _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=parsed_chunks)
+        parse_version = _create_parse_version(session, resource, parsed_chunks)
+        _add_hierarchical_chunks(
+            session, resource=resource, project_id=project_id, chunks=parsed_chunks,
+            parse_version_id=parse_version.id,
+        )
+        session.flush()
+        _persist_method_regions(session, resource, parse_version.id)
+        _record_parse_version_artifact(session, resource, parse_version)
         _index_resource_chunks(session, resource.id)
         session.flush()
         _record_resource_artifact(session, resource)
@@ -2033,21 +2141,30 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
             # A malformed loader must never let distinct blocks share a DB ID.
             raise ValueError("文档分块标识不唯一，已安全中止入库")
         ordinals = {str(item["source_chunk_id"]): ordinal for ordinal, item in enumerate(parsed_chunks, start=1)}
+        # The parse-version record is committed before chunks.  This gives the
+        # browser an immutable parser lineage even when a later batch fails.
+        with SessionLocal.begin() as session:
+            resource = ResourceRecord(
+                id=resource_id, project_id=project_id, name=filename, resource_type=resource_type,
+                mime_type=mime_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content,
+            )
+            session.add(resource)
+            session.flush([resource])
+            parse_version = _create_parse_version(session, resource, parsed_chunks)
+            parse_version_id = parse_version.id
         chunk_batches = [parsed_chunks[index:index + 32] for index in range(0, len(parsed_chunks), 32)] or [[]]
         # Commit every real batch before publishing the next progress update.
         # That avoids a competing progress transaction waiting on the same
         # SQLite/PostgreSQL write lock and makes the browser view truthful.
         for batch_index, batch in enumerate(chunk_batches, start=1):
             with SessionLocal.begin() as session:
-                if batch_index == 1:
-                    resource = ResourceRecord(id=resource_id, project_id=project_id, name=filename, resource_type=resource_type,
-                                              mime_type=mime_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content)
-                    session.add(resource); session.flush([resource])
-                else:
-                    resource = session.get(ResourceRecord, resource_id)
-                    if resource is None:
-                        raise RuntimeError("知识资源批次写入丢失")
-                _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=batch, identities=identities, ordinals=ordinals)
+                resource = session.get(ResourceRecord, resource_id)
+                if resource is None:
+                    raise RuntimeError("知识资源批次写入丢失")
+                _add_hierarchical_chunks(
+                    session, resource=resource, project_id=project_id, chunks=batch,
+                    identities=identities, ordinals=ordinals, parse_version_id=parse_version_id,
+                )
             done = min(batch_index * 32, len(parsed_chunks))
             update_stage("parent_store", "running", round(10 + done / max(1, len(parsed_chunks)) * 78), f"已保存 {done} / {len(parsed_chunks)} 个分层块及其父子关系")
         update_stage("parent_store", "running", 94, "正在生成统计方法 MethodProfile")
@@ -2055,6 +2172,10 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
             profile = method_profile(resource_id, [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource_id)])
             session.add(MethodProfileRecord(resource_id=resource_id, status="completed", profile_json=json.dumps(profile, ensure_ascii=False)))
             resource = _resource_or_404(session, resource_id)
+            _persist_method_regions(session, resource, parse_version_id)
+            parse_version = session.get(ResourceParseVersionRecord, parse_version_id)
+            if parse_version is not None:
+                _record_parse_version_artifact(session, resource, parse_version)
             _record_resource_artifact(session, resource)
             _record_method_profile_artifact(session, resource, profile, reason="method_profile_generated")
             persist_project_state(session, project_id, reason="knowledge_ingestion_completed")
@@ -2137,6 +2258,44 @@ def list_resources(project_id: str) -> dict[str, list[dict[str, object]]]:
         _project_or_404(session, project_id)
         rows = session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id).order_by(ResourceRecord.created_at)).all()
         return {"resources": [_resource_summary(session, item) for item in rows]}
+
+
+@app.get("/api/projects/{project_id}/resources/{resource_id}/parse-versions")
+def list_resource_parse_versions(project_id: str, resource_id: str) -> dict[str, object]:
+    """Expose bounded parser/OCR quality lineage without source text."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        resource = _resource_or_404(session, resource_id)
+        if resource.project_id != project_id:
+            raise HTTPException(status_code=404, detail="知识资源不存在")
+        rows = session.scalars(
+            select(ResourceParseVersionRecord)
+            .where(ResourceParseVersionRecord.resource_id == resource_id)
+            .order_by(ResourceParseVersionRecord.created_at.desc())
+        ).all()
+        return {
+            "resource_id": resource_id,
+            "active_parse_version_id": resource.active_parse_version_id,
+            "parse_versions": [_parse_version_dict(session, row) for row in rows],
+        }
+
+
+@app.post("/api/projects/{project_id}/resources/{resource_id}/reprocess")
+def reprocess_resource(project_id: str, resource_id: str) -> dict[str, object]:
+    """Create a fresh active parse version for one resource, preserving audit history."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        resource = _resource_or_404(session, resource_id)
+        if resource.project_id != project_id:
+            raise HTTPException(status_code=404, detail="知识资源不存在")
+        chunk_count = _reprocess_resource(session, resource)
+        persist_project_state(session, project_id, reason="knowledge_resource_reprocessed")
+        session.flush()
+        return {
+            "resource": _resource_summary(session, resource),
+            "chunks_rebuilt": chunk_count,
+            "active_parse_version_id": resource.active_parse_version_id,
+        }
 
 
 @app.get("/api/resources/{resource_id}/chunks")

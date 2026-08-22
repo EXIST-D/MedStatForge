@@ -40,6 +40,7 @@ class ResourceRecord(Base):
     storage_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     extracted_text: Mapped[str] = mapped_column(Text, nullable=False)
+    active_parse_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
@@ -59,6 +60,40 @@ class ChunkRecord(Base):
     chunk_idx: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     parent_chunk_id: Mapped[str] = mapped_column(String(512), nullable=False, default="", index=True)
     root_chunk_id: Mapped[str] = mapped_column(String(512), nullable=False, default="", index=True)
+    parse_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+
+
+class ResourceParseVersionRecord(Base):
+    """Metadata-only record for one deterministic resource parser/OCR pass."""
+
+    __tablename__ = "resource_parse_versions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    resource_id: Mapped[str] = mapped_column(ForeignKey("knowledge_resources.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="completed")
+    parser_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    quality_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class MethodRegionRecord(Base):
+    """A bounded page/section range selected for method extraction."""
+
+    __tablename__ = "method_regions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    resource_id: Mapped[str] = mapped_column(ForeignKey("knowledge_resources.id", ondelete="CASCADE"), index=True)
+    parse_version_id: Mapped[str] = mapped_column(ForeignKey("resource_parse_versions.id", ondelete="CASCADE"), index=True)
+    heading: Mapped[str] = mapped_column(String(255), nullable=False)
+    page_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quality_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    chunk_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="candidate")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
 class MethodProfileRecord(Base):
