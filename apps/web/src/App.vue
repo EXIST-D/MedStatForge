@@ -6,7 +6,6 @@ import { useChatStore } from '@/stores/chat'
 import { useKnowledgeStore } from '@/stores/knowledge'
 import { request } from '@/utils/api'
 import AppSidebar from '@/components/AppSidebar.vue'
-import HistorySidebar from '@/components/HistorySidebar.vue'
 import ResearchChat from '@/components/chat/ResearchChat.vue'
 import KnowledgeLibrary from '@/components/knowledge/KnowledgeLibrary.vue'
 import DataInventory from '@/components/data/DataInventory.vue'
@@ -17,7 +16,7 @@ import ResearchReviewDock from '@/components/research-review/ResearchReviewDock.
 import AppIcon from '@/components/AppIcon.vue'
 
 const workspace = useWorkspaceStore(); const chat = useChatStore(); const knowledge = useKnowledgeStore()
-const { active, selected, notice, theme, latestRun } = storeToRefs(workspace)
+const { active, selected, notice, theme, latestRun, historyOpen } = storeToRefs(workspace)
 const title = computed(() => ({ assistant: '研究对话', knowledge: '知识库', data: '数据盘点', plan: '分析方案', runs: '运行与审阅', results: '结果与交付' }[active.value]))
 const status = computed(() => latestRun.value?.status === 'running' ? '统计任务运行中' : '研究助手在线')
 function openKnowledge(resourceId: string) { knowledge.focusedResourceId = resourceId; active.value = 'knowledge' }
@@ -27,5 +26,5 @@ onMounted(async () => { try { await workspace.loadProjects(); if (workspace.sele
 </script>
 
 <template>
-  <div class="app-page"><div class="aurora-orb aurora-orb-one"></div><div class="aurora-orb aurora-orb-two"></div><main class="app-wrapper"><AppSidebar /><section class="main-content"><p v-if="notice" class="notice"><AppIcon name="success" :size="17" />{{ notice }}<button type="button" aria-label="关闭提示" @click="notice = ''"><AppIcon name="close" :size="16" /></button></p><section v-if="!selected" class="empty-state"><div class="empty-emblem"><AppIcon name="workflow" :size="27" /></div><span class="panel-eyebrow">PRIVATE BY DESIGN</span><h3>开始一个可复现的医学研究</h3><p>创建研究项目后，知识资源、数据、会话与统计产物都会保持项目私有。</p></section><ResearchChat v-else-if="active === 'assistant'" @open-knowledge="openKnowledge" @create-plan="createPlan" /><section v-else class="main-pane"><header v-if="active !== 'knowledge'" class="topbar"><div><p class="panel-eyebrow">MEDSTATFORGE WORKBENCH</p><h2>{{ selected?.name || title }}</h2><p class="topbar-status"><span></span>{{ status }} · {{ title }}</p></div><div class="topbar-actions"><button type="button" title="研究助手" aria-label="研究助手" @click="active = 'assistant'"><AppIcon name="assistant" :size="18" /></button><button type="button" title="运行记录" aria-label="运行记录" @click="active = 'runs'"><AppIcon name="runs" :size="18" /></button></div></header><KnowledgeLibrary v-if="active === 'knowledge'" /><DataInventory v-else-if="active === 'data'" /><AnalysisPlans v-else-if="active === 'plan'" /><RunHistory v-else-if="active === 'runs'" /><ResultsDelivery v-else-if="active === 'results'" /></section></section><HistorySidebar /><ResearchReviewDock v-if="selected" @open-source="openKnowledge" /></main></div>
+  <div class="app-page"><div class="aurora-orb aurora-orb-one"></div><div class="aurora-orb aurora-orb-two"></div><main class="app-wrapper"><AppSidebar /><section class="main-content"><p v-if="notice" class="notice"><AppIcon name="success" :size="17" />{{ notice }}<button type="button" aria-label="关闭提示" @click="notice = ''"><AppIcon name="close" :size="16" /></button></p><section v-if="!selected" class="empty-state"><div class="empty-emblem"><AppIcon name="workflow" :size="27" /></div><span class="panel-eyebrow">PRIVATE BY DESIGN</span><h3>开始一个可复现的医学研究</h3><p>创建研究项目后，知识资源、数据、会话与统计产物都会保持项目私有。</p></section><ResearchChat v-else-if="active === 'assistant'" @open-knowledge="openKnowledge" @create-plan="createPlan" /><section v-else class="main-pane"><header v-if="active !== 'knowledge'" class="topbar"><div><p class="panel-eyebrow">MEDSTATFORGE WORKBENCH</p><h2>{{ selected?.name || title }}</h2><p class="topbar-status"><span></span>{{ status }} · {{ title }}</p></div><div class="topbar-actions"><button type="button" title="研究助手" aria-label="研究助手" @click="active = 'assistant'"><AppIcon name="assistant" :size="18" /></button><button type="button" title="运行记录" aria-label="运行记录" @click="active = 'runs'"><AppIcon name="runs" :size="18" /></button><button type="button" title="历史会话" aria-label="历史会话" @click="historyOpen = true"><AppIcon name="history" :size="18" /></button></div></header><KnowledgeLibrary v-if="active === 'knowledge'" /><DataInventory v-else-if="active === 'data'" /><AnalysisPlans v-else-if="active === 'plan'" /><RunHistory v-else-if="active === 'runs'" /><ResultsDelivery v-else-if="active === 'results'" /></section></section><ResearchReviewDock v-if="selected" @open-source="openKnowledge" /></main></div>
 </template>
