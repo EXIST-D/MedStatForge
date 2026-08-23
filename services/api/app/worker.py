@@ -26,6 +26,8 @@ from app.queueing import COMPOSITE_PREFIX, QUEUE_KEY, client
 from app.skill_adapter import artifacts, execute, inspect, recommend
 from app.artifact_versions import record_artifact_version
 from app.state_service import persist_project_state
+from app.memory_graph import process_memory_graph_syncs
+from app.memory_index import process_memory_index_syncs
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
@@ -518,6 +520,11 @@ def main() -> None:
     while True:
         item = queue.blpop(QUEUE_KEY, timeout=5)
         if item is None:
+            # Projection failures must never block queued statistics. Their
+            # own durable Outboxes retry independently while this Worker is
+            # otherwise idle.
+            process_memory_graph_syncs(limit=12)
+            process_memory_index_syncs(limit=12)
             continue
         _, run_id = item
         if run_id.startswith(COMPOSITE_PREFIX):

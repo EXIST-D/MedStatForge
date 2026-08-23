@@ -513,6 +513,131 @@ class ReproductionPlanRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
 
+class MemoryProposalRecord(Base):
+    """A researcher-reviewable draft for one reusable, aggregate-only lesson.
+
+    Proposals deliberately point to a completed analysis run rather than a
+    conversational prompt.  This prevents a model from turning unverified
+    dialogue, raw rows, or an unconfirmed plan into durable project memory.
+    """
+
+    __tablename__ = "memory_proposals"
+    __table_args__ = (UniqueConstraint("project_id", "canonical_sha256", "status", name="uq_memory_proposal_canonical_status"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    source_run_id: Mapped[str] = mapped_column(ForeignKey("analysis_runs.id", ondelete="RESTRICT"), index=True)
+    source_artifact_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_json: Mapped[str] = mapped_column(Text, nullable=False)
+    canonical_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    semantic_candidates_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft", index=True)
+    # A plain reference avoids a cyclic DDL dependency with ``memory_cards``;
+    # project ownership is enforced by the memory service before assignment.
+    duplicate_of_memory_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    created_by: Mapped[str] = mapped_column(String(40), nullable=False, default="researcher")
+    model_metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    review_comment: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    reviewed_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class MemoryCardRecord(Base):
+    """Approved long-term project memory; all text is researcher-reviewable."""
+
+    __tablename__ = "memory_cards"
+    __table_args__ = (UniqueConstraint("project_id", "canonical_sha256", name="uq_memory_card_canonical"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    proposal_id: Mapped[str] = mapped_column(ForeignKey("memory_proposals.id", ondelete="RESTRICT"), unique=True, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    memory_type: Mapped[str] = mapped_column(String(40), nullable=False, default="analysis_lesson", index=True)
+    content_json: Mapped[str] = mapped_column(Text, nullable=False)
+    canonical_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="approved", index=True)
+    approved_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    revoked_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoke_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class MemorySourceRecord(Base):
+    """Provenance references for a MemoryCard; raw source body stays elsewhere."""
+
+    __tablename__ = "memory_sources"
+    __table_args__ = (UniqueConstraint("memory_id", "artifact_type", "artifact_id", "artifact_version", name="uq_memory_source_artifact"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    memory_id: Mapped[str] = mapped_column(ForeignKey("memory_cards.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    artifact_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    artifact_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    artifact_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_role: Mapped[str] = mapped_column(String(40), nullable=False, default="completed_analysis")
+    source_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class MemoryGraphSyncRecord(Base):
+    """Durable outbox for the rebuildable Neo4j projection of approved memory."""
+
+    __tablename__ = "memory_graph_syncs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    memory_id: Mapped[str] = mapped_column(ForeignKey("memory_cards.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    operation: Mapped[str] = mapped_column(String(24), nullable=False, default="upsert")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued", index=True)
+    projection_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class MemoryIndexSyncRecord(Base):
+    """Durable outbox for the separate Milvus long-memory retrieval index."""
+
+    __tablename__ = "memory_index_syncs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    memory_id: Mapped[str] = mapped_column(ForeignKey("memory_cards.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    operation: Mapped[str] = mapped_column(String(24), nullable=False, default="upsert")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued", index=True)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class MemoryRetrievalAuditRecord(Base):
+    """Query-hash-only audit of long-memory retrieval; prompts are not copied."""
+
+    __tablename__ = "memory_retrieval_audits"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("research_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    query_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    strategy: Mapped[str] = mapped_column(String(64), nullable=False)
+    memory_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    result_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class ArtifactVersionRecord(Base):
     """Append-only index for durable research artifacts and their revisions."""
     __tablename__ = "artifact_versions"
@@ -644,6 +769,9 @@ class ResearchSessionRecord(Base):
     selected_dataset_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     selected_plan_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     selected_resource_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    # Retrieval references only. Long-memory prose remains in memory_cards;
+    # keeping IDs here lets a restored session show what context was used.
+    selected_memory_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     recent_artifact_refs_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)

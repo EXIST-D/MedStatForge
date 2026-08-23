@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
@@ -18,6 +20,8 @@ from app.database import (
     engine,
 )
 from app.main import app
+from app.memory_graph import process_memory_graph_syncs
+from app.memory_index import process_memory_index_syncs
 from app.memory_system import graph_projection
 
 
@@ -176,4 +180,98 @@ def test_graph_projection_has_four_layers_and_timeline_without_source_text() -> 
     assert {node["label"] for node in projection["nodes"]} >= {"Source", "Fragment", "Statement", "Entity", "Event"}
     assert any(edge["type"] == "SUPPORTED_BY" for edge in projection["edges"])
     assert projection["timeline"][0]["entity_key"] == "event:follow_up"
+    assert next(node for node in projection["nodes"] if node["label"] == "Event")["memory_id"] == "memory-1"
     assert "可审阅的经验摘要" not in json.dumps(projection, ensure_ascii=False)
+
+
+def test_session_recalls_only_approved_project_memory_and_emits_a_safe_sse_event() -> None:
+    client = TestClient(app)
+    project_id = _project(client, "Memory session project")
+    run_id = _completed_run(client, project_id)
+    proposal = client.post(f"/api/projects/{project_id}/memory/proposals", json=_proposal_payload(run_id)).json()["proposal"]
+    card = client.post(
+        f"/api/projects/{project_id}/memory/proposals/{proposal['id']}/approve", json={"reviewed_by": "研究者"},
+    ).json()["memory"]
+    session = client.post(f"/api/projects/{project_id}/sessions", json={"title": "含长期记忆的会话"}).json()
+
+    with client.stream(
+        "POST", f"/api/projects/{project_id}/sessions/{session['id']}/chat/stream",
+        json={"message": "请提醒我调整关联分析需要怎样审阅"},
+    ) as response:
+        body = "".join(response.iter_text())
+    assert response.status_code == 200
+    events = [json.loads(line.removeprefix("data: ")) for line in body.splitlines() if line.startswith("data: {")]
+    memory_events = [item for item in events if item.get("event_type") == "memory.retrieval"]
+    assert len(memory_events) == 1
+    assert memory_events[0]["payload"]["result_count"] >= 1
+    assert "summary" not in json.dumps(memory_events[0], ensure_ascii=False)
+
+    state = client.get(f"/api/projects/{project_id}/sessions/{session['id']}/state").json()["state"]
+    assert state["selected_memory_ids"] == [card["id"]]
+    tools = client.get(f"/api/projects/{project_id}/agent/tools").json()["tools"]
+    assert "propose_long_term_memory" in {item["name"] for item in tools}
+    assert not {"approve_long_term_memory", "confirm_plan", "execute_analysis"} & {item["name"] for item in tools}
+
+
+def test_approved_memory_projects_to_neo4j_and_revocation_removes_card_nodes() -> None:
+    """Real service integration; opt in only when the disposable graph is up."""
+    if os.getenv("MEMORY_GRAPH_ENABLED", "false").lower() != "true":
+        pytest.skip("Neo4j integration is disabled for isolated unit tests")
+    from neo4j import GraphDatabase
+
+    client = TestClient(app)
+    project_id = _project(client, "Neo4j memory projection")
+    run_id = _completed_run(client, project_id)
+    proposal = client.post(f"/api/projects/{project_id}/memory/proposals", json=_proposal_payload(run_id)).json()["proposal"]
+    card = client.post(
+        f"/api/projects/{project_id}/memory/proposals/{proposal['id']}/approve", json={"reviewed_by": "研究者"},
+    ).json()["memory"]
+    assert process_memory_graph_syncs()["completed"] >= 1
+
+    driver = GraphDatabase.driver(
+        os.environ["NEO4J_URI"],
+        auth=(os.getenv("NEO4J_USERNAME", "neo4j"), os.environ["NEO4J_PASSWORD"]),
+    )
+    try:
+        with driver.session() as graph:
+            assert graph.run(
+                "MATCH (n:MemoryNode {project_id: $project_id, memory_id: $memory_id}) RETURN count(n) AS count",
+                project_id=project_id, memory_id=card["id"],
+            ).single()["count"] >= 4
+        revoked = client.post(
+            f"/api/projects/{project_id}/memories/{card['id']}/revoke",
+            json={"reviewed_by": "研究者", "reason": "验证撤回清理"},
+        )
+        assert revoked.status_code == 200
+        assert process_memory_graph_syncs()["completed"] >= 1
+        with driver.session() as graph:
+            assert graph.run(
+                "MATCH (n:MemoryNode {project_id: $project_id, memory_id: $memory_id}) RETURN count(n) AS count",
+                project_id=project_id, memory_id=card["id"],
+            ).single()["count"] == 0
+    finally:
+        driver.close()
+
+
+def test_approved_memory_is_hybrid_indexed_and_revocation_removes_vector_card() -> None:
+    """Real Milvus integration; relational review state remains the gate."""
+    if os.getenv("MILVUS_ENABLED", "false").lower() != "true":
+        pytest.skip("Milvus integration is disabled for isolated unit tests")
+    from app.memory_vector_store import hybrid_memory_ids
+
+    client = TestClient(app)
+    project_id = _project(client, "Milvus memory projection")
+    run_id = _completed_run(client, project_id)
+    proposal = client.post(f"/api/projects/{project_id}/memory/proposals", json=_proposal_payload(run_id)).json()["proposal"]
+    card = client.post(
+        f"/api/projects/{project_id}/memory/proposals/{proposal['id']}/approve", json={"reviewed_by": "研究者"},
+    ).json()["memory"]
+    assert process_memory_index_syncs()["completed"] >= 1
+    assert card["id"] in {memory_id for memory_id, _score in hybrid_memory_ids(project_id, "调整关联分析审阅经验")}
+
+    assert client.post(
+        f"/api/projects/{project_id}/memories/{card['id']}/revoke",
+        json={"reviewed_by": "研究者", "reason": "验证索引撤回"},
+    ).status_code == 200
+    assert process_memory_index_syncs()["completed"] >= 1
+    assert card["id"] not in {memory_id for memory_id, _score in hybrid_memory_ids(project_id, "调整关联分析审阅经验")}

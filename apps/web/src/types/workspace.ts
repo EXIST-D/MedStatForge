@@ -1,4 +1,4 @@
-export type View = 'assistant' | 'knowledge' | 'data' | 'plan' | 'runs' | 'results'
+export type View = 'assistant' | 'knowledge' | 'data' | 'plan' | 'runs' | 'results' | 'memory'
 
 export type Project = { id: string; name: string; created_at?: string }
 export type DatasetProfileSummary = {
@@ -57,13 +57,13 @@ export type ArtifactRef = { artifact_id: string; kind: string; uri?: string; ver
 export type ProjectState = {
   project_id: string; schema_version: 'project-state/v1'; revision?: number; snapshot_id?: string
   document_ids: string[]; dataset_ids: string[]; data_bundle_ids?: string[]; composite_analysis_plan_ids?: string[]; composite_run_ids?: string[]; index_version_ids?: string[]; method_profile_ids: string[]; dataset_profile_ids: string[]
-  analysis_plan_ids: string[]; analysis_run_ids: string[]; evidence_map_ids: string[]; manuscript_ids: string[]
+  analysis_plan_ids: string[]; analysis_run_ids: string[]; evidence_map_ids: string[]; manuscript_ids: string[]; long_term_memory_ids?: string[]
   artifact_refs: ArtifactRef[]; warnings: string[]; pending_hitl: Record<string, any>[]
 }
 export type SessionState = {
   session_id: string; project_id: string; schema_version: 'session-state/v1'; title: string; persistent_summary: string
   pending_hitl?: Record<string, any>; active_workflow_id?: string; active_task_id?: string
-  selected_dataset_id?: string; selected_plan_id?: string; selected_resource_ids: string[]
+  selected_dataset_id?: string; selected_plan_id?: string; selected_resource_ids: string[]; selected_memory_ids?: string[]
   recent_artifact_refs: ArtifactRef[]; message_count: number
 }
 export type ResearchSession = {

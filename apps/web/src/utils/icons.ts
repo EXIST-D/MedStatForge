@@ -24,6 +24,7 @@ export const appIcons = {
   evidence: 'bookmark-2',
   trace: 'activity',
   version: 'document-copy',
+  memory: 'bookmark-2',
   success: 'tick-circle',
   warning: 'warning-2',
   failure: 'close-circle',

@@ -29,6 +29,7 @@ from app.database import (
     KnowledgeIngestionJobRecord,
     MethodProfileRecord,
     MethodSynthesisRecord,
+    MemoryCardRecord,
     PlanRecord,
     ProjectRecord,
     ProjectIndexVersionRecord,
@@ -122,6 +123,7 @@ def build_project_state(session, project_id: str) -> ProjectState:
     sessions = list(session.scalars(select(ResearchSessionRecord).where(ResearchSessionRecord.project_id == project_id).order_by(ResearchSessionRecord.updated_at)))
     jobs = list(session.scalars(select(KnowledgeIngestionJobRecord).where(KnowledgeIngestionJobRecord.project_id == project_id).order_by(KnowledgeIngestionJobRecord.updated_at)))
     traces = list(session.scalars(select(RagTraceRecord).where(RagTraceRecord.project_id == project_id).order_by(RagTraceRecord.updated_at)))
+    memories = list(session.scalars(select(MemoryCardRecord).where(MemoryCardRecord.project_id == project_id).order_by(MemoryCardRecord.updated_at)))
 
     refs: list[ArtifactRef] = []
     refs.extend(
@@ -219,6 +221,12 @@ def build_project_state(session, project_id: str) -> ProjectState:
              metadata={"status": item.status})
         for item in traces
     )
+    refs.extend(
+        _ref(session, project_id=project_id, kind="memory_card", artifact_id=item.id,
+             uri=f"/api/projects/{project_id}/memories/{item.id}", sha256=item.canonical_sha256,
+             metadata={"status": item.status, "memory_type": item.memory_type})
+        for item in memories
+    )
 
     active = [item.id for item in workflows if item.status in {"running", "awaiting_confirmation", "needs_revision"}]
     pending_hitl = [
@@ -250,6 +258,7 @@ def build_project_state(session, project_id: str) -> ProjectState:
         *(item.updated_at for item in syntheses), *(item.updated_at for item in reproduction_plans),
         *(item.created_at for item in plans), *(item.updated_at for item in workflows),
         *(item.updated_at for item in sessions), *(item.updated_at for item in jobs),
+        *(item.updated_at for item in memories),
     ) or project.created_at
     return ProjectState(
         project_id=project_id,
@@ -261,6 +270,7 @@ def build_project_state(session, project_id: str) -> ProjectState:
         reproduction_plan_ids=[item.id for item in reproduction_plans], dataset_profile_ids=[item.id for item in datasets],
         analysis_plan_ids=[item.id for item in plans], analysis_run_ids=[item.id for item in runs],
         evidence_map_ids=[item.id for item in evidence_maps], manuscript_ids=[item.id for item in drafts],
+        long_term_memory_ids=[item.id for item in memories if item.status == "approved"],
         decisions=decisions, warnings=warnings, active_workflow_ids=active, pending_hitl=pending_hitl,
         artifact_refs=refs, updated_at=updated_at,
     )
@@ -322,6 +332,7 @@ def build_session_state(session, record: ResearchSessionRecord, *, message_count
         active_workflow_id=record.active_workflow_id, active_task_id=record.active_task_id,
         selected_dataset_id=record.selected_dataset_id, selected_plan_id=record.selected_plan_id,
         selected_resource_ids=[str(item) for item in _loads(record.selected_resource_ids_json, [])],
+        selected_memory_ids=[str(item) for item in _loads(record.selected_memory_ids_json, [])],
         recent_artifact_refs=refs, message_count=count, created_at=record.created_at, updated_at=record.updated_at,
     )
 
@@ -331,6 +342,7 @@ def update_session_state(
     record: ResearchSessionRecord,
     *,
     selected_resource_ids: list[str] | None = None,
+    selected_memory_ids: list[str] | None = None,
     selected_dataset_id: str | None = None,
     selected_plan_id: str | None = None,
     current_intent: str | None = None,
@@ -342,6 +354,8 @@ def update_session_state(
     """Apply prevalidated session changes and retain a bounded artifact trail."""
     if selected_resource_ids is not None:
         record.selected_resource_ids_json = json.dumps(list(dict.fromkeys(selected_resource_ids))[:24], ensure_ascii=False)
+    if selected_memory_ids is not None:
+        record.selected_memory_ids_json = json.dumps(list(dict.fromkeys(selected_memory_ids))[:24], ensure_ascii=False)
     if selected_dataset_id is not None:
         record.selected_dataset_id = selected_dataset_id
     if selected_plan_id is not None:

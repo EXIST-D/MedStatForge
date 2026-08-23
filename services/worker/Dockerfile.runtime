@@ -27,7 +27,8 @@ RUN apt-get update -qq \
 # schema/state feature changes.  Exact pins match services/api/requirements.txt.
 RUN pip install --no-cache-dir \
     alembic==1.16.5 \
-    langgraph-checkpoint-postgres==3.0.5
+    langgraph-checkpoint-postgres==3.0.5 \
+    neo4j==5.28.1
 
 WORKDIR /app
 COPY services/api/app ./app

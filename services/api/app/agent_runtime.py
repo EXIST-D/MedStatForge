@@ -45,6 +45,7 @@ SPECIALIST_TOOLS = [
     {"name": "create_method_reproduction_mapping", "agent": "方法复现 Agent", "description": "将 MethodSynthesis 与 DatasetProfile 映射为保守 ReproductionPlan；只生成审阅制品，不能确认或执行。"},
     {"name": "create_analysis_plan_draft", "agent": "统计方案 Agent", "description": "根据研究问题、数据盘点和文献证据创建可编辑草案；不能确认或执行。"},
     {"name": "explain_analysis_results", "agent": "结果解释 Agent", "description": "解释已导入的统一结果对象和审计产物，不生成未实际运行的结论。"},
+    {"name": "propose_long_term_memory", "agent": "Memory Agent", "description": "仅从当前项目已完成运行创建待研究者审阅的长期记忆草稿；不能批准、撤销、确认或执行。"},
 ]
 
 # Compatibility alias. The versioned source of truth lives in ``app.prompts``.
@@ -59,6 +60,7 @@ class AgentReply:
     sources: list[dict[str, Any]] | None = None
     pending_hitl: dict[str, Any] | None = None
     plan_draft: dict[str, Any] | None = None
+    memory_proposal: dict[str, Any] | None = None
 
 
 def session_title(message: str) -> str:
@@ -158,6 +160,7 @@ def _offline_reply(
     draft_creator: Any | None = None,
     method_synthesis_creator: Any | None = None,
     reproduction_plan_creator: Any | None = None,
+    memory_proposal_creator: Any | None = None,
     session_id: str | None = None,
 ) -> AgentReply:
     if _safe_execution_request(message):
@@ -230,6 +233,7 @@ def _model_agent_reply(
     draft_creator: Any | None = None,
     method_synthesis_creator: Any | None = None,
     reproduction_plan_creator: Any | None = None,
+    memory_proposal_creator: Any | None = None,
     on_event: Any | None = None,
     on_token: Any | None = None,
     model_context: ModelCallContext | None = None,
@@ -248,6 +252,7 @@ def _model_agent_reply(
     drafts: list[dict[str, Any]] = []
     method_syntheses: list[dict[str, Any]] = []
     reproduction_plans: list[dict[str, Any]] = []
+    memory_proposals: list[dict[str, Any]] = []
     context_data = project_context or {}
 
     def emit(kind: str | dict[str, Any], **payload: Any) -> None:
@@ -450,8 +455,44 @@ def _model_agent_reply(
             analysis_results=result_contracts,
         )
 
+    @tool("propose_long_term_memory")
+    def propose_long_term_memory(
+        run_id: str,
+        title: str,
+        summary: str,
+        statements: list[dict[str, Any]],
+        entities: list[dict[str, Any]] | None = None,
+        event_at: str = "",
+    ) -> str:
+        """Create a review-only memory proposal from a completed current-project run.
+
+        This tool cannot approve a memory, modify a card, confirm a plan or
+        execute analysis. Every statement must be derived from the completed
+        result/audit context and remains editable by the researcher.
+        """
+        if not allow("propose_long_term_memory"):
+            return _tool_observation("本轮工具调用预算已用尽。", status="warning")
+        if memory_proposal_creator is None:
+            return _tool_observation("当前会话无法创建长期记忆草稿。", status="warning", next_actions=["在结果与交付页选择已完成运行", "创建记忆草稿并审阅"])
+        try:
+            proposal = memory_proposal_creator(run_id, title, summary, statements, entities or [], event_at or None)
+        except ValueError as exc:
+            return _tool_observation(str(exc), status="warning", next_actions=["选择已完成运行", "检查记忆陈述是否为可核对的聚合经验"])
+        memory_proposals.append(proposal)
+        emit("tool_call", name="propose_long_term_memory", status="completed")
+        return _tool_observation(
+            "已创建待研究者审阅的长期记忆草稿；它尚未进入长期记忆库，也不会触发统计执行。",
+            next_actions=["在记忆库核对来源与陈述", "由研究者批准或拒绝"],
+            artifacts=[str(proposal.get("id"))], memory_proposal=proposal,
+        )
+
     context = "\n".join(f"{item['role']}: {item['content']}" for item in history[-HISTORY_LIMIT:])
-    request = {"messages": [SystemMessage(content=f"Persistent research note:\n{note}\n\nRecent history:\n{context}"), HumanMessage(content=message)]}
+    memory_context = str(context_data.get("memory_context") or "")
+    request = {"messages": [SystemMessage(content=(
+        f"Persistent research note:\n{note}\n\n"
+        f"Approved project memory (experience only, not literature evidence or a current result):\n{memory_context or 'None'}\n\n"
+        f"Recent history:\n{context}"
+    )), HumanMessage(content=message)]}
     config = {"recursion_limit": MAX_TOOL_CALLS * 2 + 2}
     spec = prompt("orchestrator")
     call_context = model_context or ModelCallContext(project_id=project_id)
@@ -465,7 +506,7 @@ def _model_agent_reply(
                     delegate_methodology_agent, delegate_data_explorer_agent, delegate_statistical_planning_agent,
                     delegate_result_interpretation_agent, search_knowledge_base, inspect_dataset,
                     summarize_statistical_methods, synthesize_multi_paper_methods, create_method_reproduction_mapping,
-                    create_analysis_plan_draft, explain_analysis_results,
+                    create_analysis_plan_draft, explain_analysis_results, propose_long_term_memory,
                 ],
                 system_prompt=spec.render(budget=MAX_TOOL_CALLS),
             )
@@ -487,7 +528,8 @@ def _model_agent_reply(
             record_chat_result(route, call_context, model_name=model_name, prompt_key=spec.key,
                                prompt_version=spec.version, started=started)
             return AgentReply(message=content, tool_calls=calls, trace=traces[-1] if traces else None,
-                              sources=sources[:8] or None, plan_draft=drafts[-1] if drafts else None)
+                              sources=sources[:8] or None, plan_draft=drafts[-1] if drafts else None,
+                              memory_proposal=memory_proposals[-1] if memory_proposals else None)
         except Exception as exc:
             record_chat_result(route, call_context, model_name=model_name, prompt_key=spec.key,
                                prompt_version=spec.version, started=started, error=exc)
@@ -507,25 +549,31 @@ def respond(
     draft_creator: Any | None = None,
     method_synthesis_creator: Any | None = None,
     reproduction_plan_creator: Any | None = None,
+    memory_proposal_creator: Any | None = None,
     session_id: str | None = None,
 ) -> AgentReply:
     if _safe_execution_request(message):
-        return _offline_reply(project_id, message, chunks, pending_hitl=pending_hitl, project_context=project_context, draft_creator=draft_creator)
+        return _offline_reply(project_id, message, chunks, pending_hitl=pending_hitl, project_context=project_context, draft_creator=draft_creator,
+                              memory_proposal_creator=memory_proposal_creator)
     if _direct_evidence_question(message):
-        return _offline_reply(project_id, message, chunks, pending_hitl=pending_hitl, project_context=project_context, draft_creator=draft_creator)
+        return _offline_reply(project_id, message, chunks, pending_hitl=pending_hitl, project_context=project_context, draft_creator=draft_creator,
+                              memory_proposal_creator=memory_proposal_creator)
     if _model_available() and not pending_hitl:
         try:
             return _model_agent_reply(
                 project_id, message, history, note, chunks, project_context=project_context,
                 draft_creator=draft_creator, method_synthesis_creator=method_synthesis_creator,
                 reproduction_plan_creator=reproduction_plan_creator,
+                memory_proposal_creator=memory_proposal_creator,
                 model_context=ModelCallContext(project_id=project_id, session_id=session_id),
             )
         except Exception:
             # Do not expose provider internals or keys. Trace remains truthful
             # through the deterministic tool path.
-            return _offline_reply(project_id, message, chunks, project_context=project_context, draft_creator=draft_creator)
-    return _offline_reply(project_id, message, chunks, pending_hitl=pending_hitl, project_context=project_context, draft_creator=draft_creator)
+            return _offline_reply(project_id, message, chunks, project_context=project_context, draft_creator=draft_creator,
+                                  memory_proposal_creator=memory_proposal_creator)
+    return _offline_reply(project_id, message, chunks, pending_hitl=pending_hitl, project_context=project_context, draft_creator=draft_creator,
+                          memory_proposal_creator=memory_proposal_creator)
 
 
 def stream_reply(
@@ -540,6 +588,8 @@ def stream_reply(
     draft_creator: Any | None = None,
     method_synthesis_creator: Any | None = None,
     reproduction_plan_creator: Any | None = None,
+    memory_proposal_creator: Any | None = None,
+    memory_trace: dict[str, Any] | None = None,
     session_id: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """SuperMew-style request stream: run the Agent in a worker thread and
@@ -560,6 +610,8 @@ def stream_reply(
     yield _events("task_created", status="accepted")
     yield _events("route_selected", route=route.model_dump(mode="json"))
     yield _events("agent_started", agent="orchestrator", status="running")
+    if memory_trace is not None:
+        yield _events("memory_retrieval", **memory_trace)
     yield _events("rag_step", step={"icon": "📨", "label": "请求已接收，正在准备回答", "detail": "", "elapsed_ms": 0, "stage_elapsed_ms": 0})
     event_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
     holder: dict[str, Any] = {}
@@ -575,6 +627,7 @@ def stream_reply(
                     project_id, message, history, note, chunks,
                     project_context=project_context, draft_creator=draft_creator, on_event=emit,
                     method_synthesis_creator=method_synthesis_creator, reproduction_plan_creator=reproduction_plan_creator,
+                    memory_proposal_creator=memory_proposal_creator,
                     on_token=lambda token: emit(_events("content", content=token)),
                     model_context=ModelCallContext(project_id=project_id, session_id=session_id),
                 )
@@ -588,6 +641,7 @@ def stream_reply(
                 holder["reply"] = _offline_reply(
                     project_id, message, chunks, pending_hitl=pending_hitl,
                     project_context=project_context, draft_creator=draft_creator,
+                    memory_proposal_creator=memory_proposal_creator,
                 )
                 if offline_search:
                     emit(_events("tool_call", name="search_knowledge_base", status="completed"))
@@ -595,6 +649,7 @@ def stream_reply(
             holder["reply"] = _offline_reply(
                 project_id, message, chunks, pending_hitl=pending_hitl,
                 project_context=project_context, draft_creator=draft_creator,
+                memory_proposal_creator=memory_proposal_creator,
             )
             holder["content_streamed"] = False
         finally:

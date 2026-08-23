@@ -43,3 +43,6 @@ langgraph-checkpoint==4.0.1
 # provides the PostgreSQL saver required for cross-process HITL recovery.
 langgraph-checkpoint-postgres==3.0.5
 langgraph-prebuilt==1.0.8
+# Neo4j stores only the rebuildable four-layer provenance projection of
+# researcher-approved memory cards. PostgreSQL remains the review source of truth.
+neo4j==5.28.1

@@ -31,6 +31,7 @@ from app.database import (
     ProjectIndexVersionRecord,
     ResourceRelationshipRecord,
     ProjectStateSnapshotRecord,
+    MemoryCardRecord, MemoryProposalRecord,
     SessionLocal, init_database, utc_now,
 )
 from app.contracts import (
@@ -113,6 +114,12 @@ from app.rag_evaluations import (
     run_rag_golden_evaluation,
 )
 from app.workflow_replay import replay_workflow_state
+from app.memory_system import (
+    MemoryConflictError, MemoryDomainError, approve_memory_proposal, create_memory_proposal,
+    memory_agent_context, memory_dict, project_memory_graph, proposal_dict, reject_memory_proposal, retrieve_memories, revoke_memory,
+)
+from app.memory_graph import graph_enabled, requeue_memory_graph
+from app.memory_index import requeue_memory_index
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
@@ -218,6 +225,47 @@ class SessionStateUpdateInput(BaseModel):
     selected_resource_ids: list[str] | None = Field(default=None, max_length=24)
     selected_dataset_id: str | None = Field(default=None, max_length=64)
     selected_plan_id: str | None = Field(default=None, max_length=64)
+
+
+class MemoryStatementInput(BaseModel):
+    text: str = Field(min_length=1, max_length=800)
+    kind: Literal["workflow_lesson", "method_lesson", "result_lesson", "safety_constraint", "limitation"] = "workflow_lesson"
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class MemoryEntityInput(BaseModel):
+    key: str = Field(min_length=1, max_length=180)
+    label: str = Field(min_length=1, max_length=240)
+    kind: Literal["profile", "event", "method", "dataset", "outcome", "constraint", "workflow"] = "workflow"
+    occurred_at: str | None = Field(default=None, max_length=40)
+
+
+class MemoryProposalInput(BaseModel):
+    """A researcher-authored/Agent-drafted candidate from a completed run."""
+
+    run_id: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=255)
+    summary: str = Field(min_length=1, max_length=2_000)
+    statements: list[MemoryStatementInput] = Field(min_length=1, max_length=12)
+    entities: list[MemoryEntityInput] = Field(default_factory=list, max_length=24)
+    event_at: str | None = Field(default=None, max_length=40)
+    created_by: Literal["researcher", "agent_draft"] = "researcher"
+
+
+class MemoryReviewInput(BaseModel):
+    reviewed_by: str = Field(min_length=1, max_length=120)
+    comment: str = Field(default="", max_length=2_000)
+
+
+class MemoryRevokeInput(BaseModel):
+    reviewed_by: str = Field(min_length=1, max_length=120)
+    reason: str = Field(min_length=1, max_length=2_000)
+
+
+class MemorySearchInput(BaseModel):
+    query: str = Field(min_length=1, max_length=4_000)
+    session_id: str | None = Field(default=None, max_length=64)
+    limit: int = Field(default=6, ge=1, le=12)
 
 
 class WorkflowInput(BaseModel):
@@ -894,6 +942,7 @@ def _session_dict(record: ResearchSessionRecord, *, message_count: int | None = 
             "active_workflow_id": record.active_workflow_id, "active_task_id": record.active_task_id,
             "selected_dataset_id": record.selected_dataset_id, "selected_plan_id": record.selected_plan_id,
             "selected_resource_ids": json.loads(record.selected_resource_ids_json or "[]"),
+            "selected_memory_ids": json.loads(record.selected_memory_ids_json or "[]"),
             "created_at": record.created_at.isoformat(), "updated_at": record.updated_at.isoformat()}
 
 
@@ -1262,6 +1311,31 @@ def _create_agent_reproduction_plan(
     return {"reproduction_plan": plan.model_dump(mode="json")}
 
 
+def _create_agent_memory_proposal(
+    session,
+    project_id: str,
+    run_id: str,
+    title: str,
+    summary: str,
+    statements: list[dict[str, object]],
+    entities: list[dict[str, object]],
+    event_at: str | None,
+) -> dict[str, object]:
+    """Agent write boundary: only a review draft from a completed run.
+
+    The Agent never sees approval/revocation endpoints or any SQL model. This
+    closure performs the same source, schema and duplicate gates as the web
+    API before returning a displayable draft.
+    """
+    proposal = create_memory_proposal(
+        session, project_id=project_id, run_id=run_id, title=title, summary=summary,
+        statements=[dict(item) for item in statements], entities=[dict(item) for item in entities],
+        event_at=event_at, created_by="agent_draft", model_metadata={"source": "orchestrator_tool"},
+    )
+    persist_project_state(session, project_id, reason="agent_memory_proposal")
+    return proposal_dict(session, proposal)
+
+
 def _session_intent(*, tool_calls: list[str], has_rag: bool, has_plan: bool = False) -> str:
     """Convert bounded Agent/Graph observations into a durable route label.
 
@@ -1292,16 +1366,26 @@ def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionReco
     history = _session_history(session, record.id)
     pending = json.loads(record.pending_hitl_json or "{}") or None
     session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=message, metadata_json="{}"))
+    recalled_memories, memory_trace = retrieve_memories(session, project_id=project_id, query=message, session_id=record.id, limit=6)
+    project_context = _agent_project_context(session, project_id)
+    project_context["memory_context"] = memory_agent_context(recalled_memories)
     reply = agent_respond(
         project_id, message, history, record.persistent_note, _project_chunks(session, project_id), pending_hitl=pending,
-        project_context=_agent_project_context(session, project_id), session_id=record.id,
+        project_context=project_context, session_id=record.id,
         draft_creator=lambda question, dataset_id: _create_agent_plan_draft(session, project_id, question, dataset_id),
         method_synthesis_creator=lambda resource_ids, question: _create_agent_method_synthesis(session, project_id, resource_ids, question),
         reproduction_plan_creator=lambda synthesis_id, dataset_id, question: _create_agent_reproduction_plan(session, project_id, synthesis_id, dataset_id, question),
+        memory_proposal_creator=lambda run_id, title, summary, statements, entities, event_at: _create_agent_memory_proposal(
+            session, project_id, run_id, title, summary, statements, entities, event_at,
+        ),
     )
-    metadata = {"tool_calls": reply.tool_calls, "rag_trace": reply.trace, "sources": reply.sources or []}
+    metadata = {"tool_calls": reply.tool_calls, "rag_trace": reply.trace, "sources": reply.sources or [],
+                "memory_retrieval": memory_trace, "memory_proposal_id": (reply.memory_proposal or {}).get("id")}
     session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=reply.message, metadata_json=json.dumps(metadata, ensure_ascii=False)))
-    trace_events: list[dict[str, object]] = [{"type": "tool_call", "name": item, "status": "completed"} for item in reply.tool_calls]
+    trace_events: list[dict[str, object]] = [
+        {"type": "memory_retrieval", "status": memory_trace["strategy"], "count": memory_trace["result_count"]},
+        *[{"type": "tool_call", "name": item, "status": "completed"} for item in reply.tool_calls],
+    ]
     if reply.trace:
         trace_events.append({"type": "rag_trace", "status": str(reply.trace.get("retrieval_status") or "completed")})
     if reply.pending_hitl:
@@ -1321,6 +1405,7 @@ def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionReco
     record.persistent_note = update_persistent_note(record.persistent_note, message)
     update_session_state(
         session, record, pending_hitl=reply.pending_hitl or {},
+        selected_memory_ids=[item["id"] for item in recalled_memories],
         current_intent=_session_intent(
             tool_calls=reply.tool_calls, has_rag=bool(reply.trace), has_plan=bool(reply.plan_draft),
         ),
@@ -1650,6 +1735,168 @@ def agent_configuration(project_id: str) -> dict[str, object]:
                 "telemetry": "model inputs, outputs, API keys and patient rows are not persisted in route telemetry",
             },
         }
+
+
+@app.get("/api/projects/{project_id}/memory/capabilities")
+def memory_capabilities(project_id: str) -> dict[str, object]:
+    """Expose safety boundaries and projection health without credentials."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+    return {
+        "scope": "project_private",
+        "source_policy": "only completed analysis runs may create long-memory proposals",
+        "review_policy": "Agent may draft a proposal; only a researcher may approve, reject or revoke it",
+        "forbidden": ["patient_rows", "raw_dataset", "document_full_text", "unconfirmed_plan", "hidden_reasoning"],
+        "graph_projection": {"enabled": graph_enabled(), "layers": ["Source", "Fragment", "Statement", "Entity", "Event"]},
+        "retrieval": "Milvus Dense+BM25 when index is ready; otherwise a project-scoped embedding/lexical fallback",
+    }
+
+
+@app.post("/api/projects/{project_id}/memory/proposals", status_code=status.HTTP_201_CREATED)
+def create_long_memory_proposal(project_id: str, payload: MemoryProposalInput) -> dict[str, object]:
+    """Create an auditable draft; this endpoint cannot approve or execute anything."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            proposal = create_memory_proposal(
+                session, project_id=project_id, run_id=payload.run_id, title=payload.title, summary=payload.summary,
+                statements=[item.model_dump() for item in payload.statements],
+                entities=[item.model_dump(exclude_none=True) for item in payload.entities], event_at=payload.event_at,
+                created_by=payload.created_by,
+                model_metadata={"source": "agent_tool" if payload.created_by == "agent_draft" else "researcher_ui"},
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MemoryConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (MemoryDomainError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="memory_proposal_created")
+        return {"proposal": proposal_dict(session, proposal)}
+
+
+@app.get("/api/projects/{project_id}/memory/proposals")
+def list_long_memory_proposals(project_id: str, status_filter: str | None = None, limit: int = 100) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        statement = select(MemoryProposalRecord).where(MemoryProposalRecord.project_id == project_id)
+        if status_filter:
+            statement = statement.where(MemoryProposalRecord.status == status_filter)
+        rows = session.scalars(statement.order_by(MemoryProposalRecord.updated_at.desc()).limit(max(1, min(limit, 200)))).all()
+        return {"proposals": [proposal_dict(session, row) for row in rows]}
+
+
+@app.get("/api/projects/{project_id}/memory/proposals/{proposal_id}")
+def get_long_memory_proposal(project_id: str, proposal_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        row = session.get(MemoryProposalRecord, proposal_id)
+        if row is None or row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="记忆草稿不存在")
+        return {"proposal": proposal_dict(session, row)}
+
+
+@app.post("/api/projects/{project_id}/memory/proposals/{proposal_id}/approve")
+def approve_long_memory_proposal(project_id: str, proposal_id: str, payload: MemoryReviewInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            card = approve_memory_proposal(
+                session, project_id=project_id, proposal_id=proposal_id, reviewed_by=payload.reviewed_by, comment=payload.comment,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MemoryConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (MemoryDomainError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="memory_approved")
+        return {"memory": memory_dict(session, card), "next_step": "Neo4j/Milvus 投影由 Worker Outbox 异步同步；批准记忆已可由安全回退检索读取。"}
+
+
+@app.post("/api/projects/{project_id}/memory/proposals/{proposal_id}/reject")
+def reject_long_memory_proposal(project_id: str, proposal_id: str, payload: MemoryReviewInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            proposal = reject_memory_proposal(
+                session, project_id=project_id, proposal_id=proposal_id, reviewed_by=payload.reviewed_by, comment=payload.comment,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MemoryConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="memory_proposal_rejected")
+        return {"proposal": proposal_dict(session, proposal)}
+
+
+@app.get("/api/projects/{project_id}/memories")
+def list_long_memories(project_id: str, include_revoked: bool = False, limit: int = 100) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        statement = select(MemoryCardRecord).where(MemoryCardRecord.project_id == project_id)
+        if not include_revoked:
+            statement = statement.where(MemoryCardRecord.status == "approved")
+        rows = session.scalars(statement.order_by(MemoryCardRecord.updated_at.desc()).limit(max(1, min(limit, 200)))).all()
+        return {"memories": [memory_dict(session, row) for row in rows]}
+
+
+@app.get("/api/projects/{project_id}/memories/{memory_id}")
+def get_long_memory(project_id: str, memory_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        row = session.get(MemoryCardRecord, memory_id)
+        if row is None or row.project_id != project_id:
+            raise HTTPException(status_code=404, detail="长期记忆不存在")
+        return {"memory": memory_dict(session, row)}
+
+
+@app.post("/api/projects/{project_id}/memories/{memory_id}/revoke")
+def revoke_long_memory(project_id: str, memory_id: str, payload: MemoryRevokeInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            card = revoke_memory(session, project_id=project_id, memory_id=memory_id, reviewed_by=payload.reviewed_by, reason=payload.reason)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except MemoryConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="memory_revoked")
+        return {"memory": memory_dict(session, card)}
+
+
+@app.post("/api/projects/{project_id}/memories/search")
+def search_long_memories(project_id: str, payload: MemorySearchInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        if payload.session_id:
+            _session_or_404(session, project_id, payload.session_id)
+        try:
+            memories, trace = retrieve_memories(
+                session, project_id=project_id, query=payload.query, session_id=payload.session_id, limit=payload.limit,
+            )
+        except MemoryDomainError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if payload.session_id:
+            update_session_state(session, _session_or_404(session, project_id, payload.session_id), selected_memory_ids=[item["id"] for item in memories])
+        return {"memories": memories, "trace": trace}
+
+
+@app.get("/api/projects/{project_id}/memory/graph")
+def get_long_memory_graph(project_id: str) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        return {"graph": project_memory_graph(session, project_id=project_id), "projection_enabled": graph_enabled()}
+
+
+@app.post("/api/projects/{project_id}/memory/projections/retry")
+def retry_long_memory_projections(project_id: str) -> dict[str, object]:
+    """Requeue only failed/deferred projection jobs; no memory content is changed."""
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        graph_count = requeue_memory_graph(session, project_id=project_id)
+        index_count = requeue_memory_index(session, project_id=project_id)
+        return {"queued": {"graph": graph_count, "index": index_count}}
 
 
 @app.get("/api/projects/{project_id}/state")
@@ -2195,6 +2442,10 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
         # stream planner finishes below.
         note = record.persistent_note
         project_context = _agent_project_context(session, project_id)
+        recalled_memories, memory_trace = retrieve_memories(
+            session, project_id=project_id, query=message, session_id=session_id, limit=6,
+        )
+        project_context["memory_context"] = memory_agent_context(recalled_memories)
         session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=message, metadata_json="{}"))
         stream_task_id = _id()
 
@@ -2210,10 +2461,17 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
             def reproduction_plan_creator(synthesis_id: str, dataset_id: str, question: str) -> dict[str, object]:
                 return _create_agent_reproduction_plan(session, project_id, synthesis_id, dataset_id, question)
 
+            def memory_proposal_creator(
+                run_id: str, title: str, summary: str, statements: list[dict[str, object]],
+                entities: list[dict[str, object]], event_at: str | None,
+            ) -> dict[str, object]:
+                return _create_agent_memory_proposal(session, project_id, run_id, title, summary, statements, entities, event_at)
+
             for event in stream_reply(
                 project_id, message, history, note, chunks, pending_hitl=pending, project_context=project_context,
                 draft_creator=draft_creator, method_synthesis_creator=method_synthesis_creator,
-                reproduction_plan_creator=reproduction_plan_creator, session_id=session_id,
+                reproduction_plan_creator=reproduction_plan_creator, memory_proposal_creator=memory_proposal_creator,
+                memory_trace=memory_trace, session_id=session_id,
             ):
                 envelope = normalize_event(event, project_id=project_id, session_id=session_id, task_id=stream_task_id)
                 events.append(envelope)
@@ -2224,10 +2482,13 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
             content = "".join(str(item.get("content", "")) for item in events if item["type"] == "content")
             trace = next((item.get("rag_trace") for item in events if item["type"] == "trace"), None)
             sources = next((item.get("sources") for item in events if item["type"] == "sources"), [])
+            memory_event = next((item for item in events if item["type"] == "memory_retrieval"), None)
             hitl = next((item.get("hitl") for item in events if item["type"] == "hitl_request"), None)
             calls = [str(item["name"]) for item in events if item["type"] == "tool_call"]
             record = _session_or_404(session, project_id, session_id)
-            session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=content, metadata_json=json.dumps({"tool_calls": calls, "rag_trace": trace, "sources": sources or []}, ensure_ascii=False)))
+            session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="assistant", content=content, metadata_json=json.dumps({
+                "tool_calls": calls, "rag_trace": trace, "sources": sources or [], "memory_retrieval": memory_event,
+            }, ensure_ascii=False)))
             agent_trace = AgentTraceRecord(
                 id=_id(), project_id=project_id, session_id=record.id, trace_kind="session_stream", status="completed",
                 events_json=json.dumps(_sanitize_trace_events(events), ensure_ascii=False),
@@ -2245,6 +2506,7 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
                 persist_event(session, event)
             update_session_state(
                 session, record, pending_hitl=hitl or {},
+                selected_memory_ids=[item["id"] for item in recalled_memories],
                 active_task_id=stream_task_id,
                 current_intent=_session_intent(
                     tool_calls=calls, has_rag=bool(trace),

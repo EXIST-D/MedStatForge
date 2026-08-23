@@ -67,6 +67,7 @@ class ProjectState(ContractModel):
     analysis_run_ids: list[str] = Field(default_factory=list)
     evidence_map_ids: list[str] = Field(default_factory=list)
     manuscript_ids: list[str] = Field(default_factory=list)
+    long_term_memory_ids: list[str] = Field(default_factory=list)
     decisions: list[dict[str, Any]] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     active_workflow_ids: list[str] = Field(default_factory=list)
@@ -91,9 +92,59 @@ class SessionState(ContractModel):
     selected_plan_id: str | None = None
     selected_resource_ids: list[str] = Field(default_factory=list)
     recent_artifact_refs: list[ArtifactRef] = Field(default_factory=list)
+    selected_memory_ids: list[str] = Field(default_factory=list)
     message_count: int = 0
     created_at: datetime = Field(default_factory=_utc_now)
     updated_at: datetime = Field(default_factory=_utc_now)
+
+
+class MemoryStatement(ContractModel):
+    """A reviewable, derived statement; never a copied source passage."""
+
+    statement_id: str
+    text: str = Field(min_length=1, max_length=800)
+    kind: Literal["workflow_lesson", "method_lesson", "result_lesson", "safety_constraint", "limitation"]
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class MemoryEntity(ContractModel):
+    """Project-scoped entity used by the Neo4j provenance/timeline projection."""
+
+    key: str = Field(min_length=1, max_length=180)
+    label: str = Field(min_length=1, max_length=240)
+    kind: Literal["profile", "event", "method", "dataset", "outcome", "constraint", "workflow"]
+    occurred_at: datetime | None = None
+
+
+class MemorySourceRef(ContractModel):
+    artifact_type: str
+    artifact_id: str
+    artifact_version: int | None = None
+    source_role: str = "completed_analysis"
+    source_sha256: str | None = None
+
+
+class MemoryContent(ContractModel):
+    schema_version: Literal["memory-content/v1"] = "memory-content/v1"
+    summary: str = Field(min_length=1, max_length=2_000)
+    statements: list[MemoryStatement] = Field(min_length=1, max_length=12)
+    entities: list[MemoryEntity] = Field(default_factory=list, max_length=24)
+    event_at: datetime | None = None
+
+
+class MemoryCard(ContractModel):
+    memory_id: str
+    project_id: str
+    proposal_id: str
+    title: str
+    memory_type: str = "analysis_lesson"
+    status: Literal["approved", "revoked", "superseded"] = "approved"
+    content: MemoryContent
+    source_refs: list[MemorySourceRef] = Field(default_factory=list)
+    approved_by: str
+    approved_at: datetime
+    revoked_at: datetime | None = None
+    revoke_reason: str = ""
 
 
 class AgentWorkingState(ContractModel):

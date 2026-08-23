@@ -24,6 +24,7 @@ _TYPE_MAP = {
     "specialist_step": "agent.progress",
     "tool_call": "agent.tool_call",
     "retrieval_started": "retrieval.started",
+    "memory_retrieval": "memory.retrieval",
     "trace": "retrieval.completed",
     "sources": "retrieval.sources",
     "artifact_created": "artifact.created",
@@ -70,6 +71,12 @@ def _safe_payload(raw: dict[str, Any], event_type: str) -> dict[str, Any]:
         return {"status": str(raw.get("status", "completed"))[:40], "agent": str(raw.get("agent", "orchestrator"))[:64]}
     if event_type == "retrieval.started":
         return {"tool": str(raw.get("tool", "search_knowledge_base"))[:100]}
+    if event_type == "memory.retrieval":
+        return {
+            "strategy": str(raw.get("strategy", "unknown"))[:80],
+            "result_count": int(raw.get("result_count") or 0),
+            "audit_id": str(raw.get("audit_id", ""))[:64],
+        }
     if event_type == "agent.progress":
         return {"label": str(raw.get("label", ""))[:160]}
     if event_type == "hitl.required":
@@ -150,7 +157,7 @@ def validate_sse_sequence(
             violations.append(f"{event_type or 'unknown'} 出现在 task.created 之前")
         if event_type == "agent.started" and "route.selected" not in seen:
             violations.append("agent.started 必须在 route.selected 之后")
-        if event_type in {"agent.tool_call", "retrieval.started", "retrieval.completed", "retrieval.sources", "rag.progress", "agent.progress", "hitl.required", "response.delta"} and "agent.started" not in seen:
+        if event_type in {"agent.tool_call", "retrieval.started", "retrieval.completed", "retrieval.sources", "memory.retrieval", "rag.progress", "agent.progress", "hitl.required", "response.delta"} and "agent.started" not in seen:
             violations.append(f"{event_type} 必须在 agent.started 之后")
         if event_type in {"retrieval.completed", "retrieval.sources"} and "retrieval.started" not in seen:
             violations.append(f"{event_type} 必须在 retrieval.started 之后")
