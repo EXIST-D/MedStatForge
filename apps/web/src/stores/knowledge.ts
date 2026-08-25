@@ -20,6 +20,7 @@ export const useKnowledgeStore = defineStore('knowledge', {
           { key: 'parse', label: '解析与分块', percent: 0, status: 'pending', message: '' },
           { key: 'parent_store', label: '父级分块入库', percent: 0, status: 'pending', message: '' },
           { key: 'hybrid_index', label: '向量化入库', percent: 0, status: 'pending', message: '' },
+          { key: 'multimodal', label: '图片证据与隐私检查', percent: 0, status: 'pending', message: '' },
         ],
       }
     },

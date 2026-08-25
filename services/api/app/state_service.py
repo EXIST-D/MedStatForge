@@ -22,6 +22,7 @@ from app.database import (
     ArtifactVersionRecord,
     CompositeAnalysisPlanRecord,
     CompositeRunRecord,
+    DataBundleMemberRecord,
     DataBundleRecord,
     DatasetFolderRecord,
     DatasetRecord,
@@ -105,25 +106,70 @@ def build_project_state(session, project_id: str) -> ProjectState:
     project = session.get(ProjectRecord, project_id)
     if project is None:
         raise LookupError("研究项目不存在")
-    resources = list(session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id).order_by(ResourceRecord.created_at)))
-    datasets = list(session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id).order_by(DatasetRecord.created_at)))
-    dataset_folders = list(session.scalars(select(DatasetFolderRecord).where(DatasetFolderRecord.project_id == project_id).order_by(DatasetFolderRecord.created_at)))
-    data_bundles = list(session.scalars(select(DataBundleRecord).where(DataBundleRecord.project_id == project_id).order_by(DataBundleRecord.updated_at)))
-    composite_plans = list(session.scalars(select(CompositeAnalysisPlanRecord).where(CompositeAnalysisPlanRecord.project_id == project_id).order_by(CompositeAnalysisPlanRecord.updated_at)))
+    resources = list(session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id, ResourceRecord.lifecycle_state == "active").order_by(ResourceRecord.created_at)))
+    datasets = list(session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id, DatasetRecord.lifecycle_state == "active").order_by(DatasetRecord.created_at)))
+    dataset_folders = list(session.scalars(select(DatasetFolderRecord).where(DatasetFolderRecord.project_id == project_id, DatasetFolderRecord.lifecycle_state == "active").order_by(DatasetFolderRecord.created_at)))
+    # A ProjectState is an authorization boundary for Agent/UI restoration.
+    # Derived contracts disappear from it as soon as any required source moves
+    # to the recycle bin, rather than being presented as still reproducible.
+    active_resource_ids = {item.id for item in resources}
+    active_dataset_ids = {item.id for item in datasets}
+    candidate_bundles = list(session.scalars(select(DataBundleRecord).where(DataBundleRecord.project_id == project_id, DataBundleRecord.lifecycle_state == "active").order_by(DataBundleRecord.updated_at)))
+    bundle_members = list(session.scalars(select(DataBundleMemberRecord).where(DataBundleMemberRecord.data_bundle_id.in_([item.id for item in candidate_bundles]))) if candidate_bundles else [])
+    member_ids_by_bundle: dict[str, set[str]] = {}
+    for member in bundle_members:
+        member_ids_by_bundle.setdefault(member.data_bundle_id, set()).add(member.dataset_id)
+    data_bundles = [
+        item for item in candidate_bundles
+        if member_ids_by_bundle.get(item.id, set()) and member_ids_by_bundle[item.id].issubset(active_dataset_ids)
+    ]
+    active_bundle_ids = {item.id for item in data_bundles}
+    composite_plans = list(session.scalars(select(CompositeAnalysisPlanRecord).where(
+        CompositeAnalysisPlanRecord.project_id == project_id,
+        CompositeAnalysisPlanRecord.lifecycle_state == "active",
+        CompositeAnalysisPlanRecord.data_bundle_id.in_(active_bundle_ids) if active_bundle_ids else False,
+    ).order_by(CompositeAnalysisPlanRecord.updated_at)))
     composite_runs = list(session.scalars(select(CompositeRunRecord).where(CompositeRunRecord.project_id == project_id).order_by(CompositeRunRecord.created_at)))
     index_versions = list(session.scalars(select(ProjectIndexVersionRecord).where(ProjectIndexVersionRecord.project_id == project_id).order_by(ProjectIndexVersionRecord.created_at)))
-    profiles = list(session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(ResourceRecord.project_id == project_id)))
-    syntheses = list(session.scalars(select(MethodSynthesisRecord).where(MethodSynthesisRecord.project_id == project_id).order_by(MethodSynthesisRecord.updated_at)))
-    reproduction_plans = list(session.scalars(select(ReproductionPlanRecord).where(ReproductionPlanRecord.project_id == project_id).order_by(ReproductionPlanRecord.updated_at)))
-    plans = list(session.scalars(select(PlanRecord).where(PlanRecord.project_id == project_id).order_by(PlanRecord.created_at)))
-    runs = list(session.scalars(select(RunRecord).join(PlanRecord).where(PlanRecord.project_id == project_id).order_by(RunRecord.created_at)))
-    evidence_maps = list(session.scalars(select(EvidenceMapRecord).where(EvidenceMapRecord.project_id == project_id).order_by(EvidenceMapRecord.created_at)))
-    drafts = list(session.scalars(select(ScientificDraftRecord).where(ScientificDraftRecord.project_id == project_id).order_by(ScientificDraftRecord.created_at)))
+    profiles = list(session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(ResourceRecord.project_id == project_id, ResourceRecord.lifecycle_state == "active")))
+    candidate_syntheses = list(session.scalars(select(MethodSynthesisRecord).where(MethodSynthesisRecord.project_id == project_id).order_by(MethodSynthesisRecord.updated_at)))
+    syntheses = [
+        item for item in candidate_syntheses
+        if (source_ids := {str(value) for value in _loads(item.resource_ids_json, [])})
+        and source_ids.issubset(active_resource_ids)
+    ]
+    active_synthesis_ids = {item.id for item in syntheses}
+    reproduction_plans = [
+        item for item in session.scalars(select(ReproductionPlanRecord).where(ReproductionPlanRecord.project_id == project_id).order_by(ReproductionPlanRecord.updated_at))
+        if item.dataset_id in active_dataset_ids and item.method_synthesis_id in active_synthesis_ids
+    ]
+    plans = list(session.scalars(select(PlanRecord).where(PlanRecord.project_id == project_id, PlanRecord.lifecycle_state == "active").order_by(PlanRecord.created_at)))
+    plan_by_id = {item.id: item for item in plans}
+    runs = [
+        item for item in session.scalars(select(RunRecord).join(PlanRecord).where(
+            PlanRecord.project_id == project_id, PlanRecord.lifecycle_state == "active",
+        ).order_by(RunRecord.created_at))
+        if (plan := plan_by_id.get(item.plan_id)) is not None
+        and (not plan.dataset_id or plan.dataset_id in active_dataset_ids)
+    ]
+    active_run_ids = {item.id for item in runs}
+    evidence_maps = list(session.scalars(select(EvidenceMapRecord).where(
+        EvidenceMapRecord.project_id == project_id,
+        EvidenceMapRecord.run_id.in_(active_run_ids) if active_run_ids else False,
+    ).order_by(EvidenceMapRecord.created_at)))
+    drafts = list(session.scalars(select(ScientificDraftRecord).where(
+        ScientificDraftRecord.project_id == project_id,
+        ScientificDraftRecord.run_id.in_(active_run_ids) if active_run_ids else False,
+    ).order_by(ScientificDraftRecord.created_at)))
     workflows = list(session.scalars(select(ResearchWorkflowRecord).where(ResearchWorkflowRecord.project_id == project_id).order_by(ResearchWorkflowRecord.updated_at)))
     sessions = list(session.scalars(select(ResearchSessionRecord).where(ResearchSessionRecord.project_id == project_id).order_by(ResearchSessionRecord.updated_at)))
     jobs = list(session.scalars(select(KnowledgeIngestionJobRecord).where(KnowledgeIngestionJobRecord.project_id == project_id).order_by(KnowledgeIngestionJobRecord.updated_at)))
     traces = list(session.scalars(select(RagTraceRecord).where(RagTraceRecord.project_id == project_id).order_by(RagTraceRecord.updated_at)))
     memories = list(session.scalars(select(MemoryCardRecord).where(MemoryCardRecord.project_id == project_id).order_by(MemoryCardRecord.updated_at)))
+    # Keep reviewed long-term memories dormant while a reversible upstream
+    # data/plan source is in the recycle bin; no raw outcome data is examined.
+    from app.memory_system import memory_sources_available
+    memories = [item for item in memories if item.status != "approved" or memory_sources_available(session, item)]
 
     refs: list[ArtifactRef] = []
     refs.extend(

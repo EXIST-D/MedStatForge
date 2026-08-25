@@ -107,7 +107,6 @@ watch(completedRuns, (items) => { if (!form.value.run_id && items[0]) form.value
 <template>
   <section class="content-workspace memory-workspace">
     <header class="memory-header">
-      <div><h3>记忆库</h3><p>将已完成研究中经研究者确认的可复用经验沉淀为项目私有长期记忆。</p></div>
       <div class="memory-header-actions"><button type="button" class="secondary" :disabled="loading" @click="load"><AppIcon name="refresh" :size="16" />刷新</button><button type="button" class="primary" :disabled="!completedRuns.length" @click="createOpen = !createOpen"><AppIcon name="add" :size="17" />主动记住</button></div>
     </header>
     <p v-if="error" class="memory-alert error"><AppIcon name="failure" :size="16" />{{ error }}</p><p v-if="notice" class="memory-alert success"><AppIcon name="success" :size="16" />{{ notice }}</p>

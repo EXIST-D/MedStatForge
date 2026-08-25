@@ -41,6 +41,11 @@ class ResourceRecord(Base):
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     extracted_text: Mapped[str] = mapped_column(Text, nullable=False)
     active_parse_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # The source row remains authoritative while in the recycle bin.  Query
+    # paths must always require ``active`` before returning source-derived
+    # text, evidence or a file path.
+    lifecycle_state: Mapped[str] = mapped_column(String(24), nullable=False, default="active", index=True)
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
@@ -201,6 +206,8 @@ class DatasetFolderRecord(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
+    lifecycle_state: Mapped[str] = mapped_column(String(24), nullable=False, default="active", index=True)
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
@@ -218,6 +225,8 @@ class DatasetRecord(Base):
     # legacy baseline creates ``datasets`` before later optional organizer
     # tables. Ownership is verified by every assignment endpoint.
     folder_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    lifecycle_state: Mapped[str] = mapped_column(String(24), nullable=False, default="active", index=True)
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
@@ -234,6 +243,8 @@ class DataBundleRecord(Base):
     validation_report_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     confirmation_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    lifecycle_state: Mapped[str] = mapped_column(String(24), nullable=False, default="active", index=True)
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
@@ -304,6 +315,8 @@ class CompositeAnalysisPlanRecord(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft", index=True)
     content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     confirmation_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    lifecycle_state: Mapped[str] = mapped_column(String(24), nullable=False, default="active", index=True)
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
@@ -364,6 +377,8 @@ class PlanRecord(Base):
     plan_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lifecycle_state: Mapped[str] = mapped_column(String(24), nullable=False, default="active", index=True)
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
@@ -638,6 +653,119 @@ class MemoryRetrievalAuditRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class ImageAssetRecord(Base):
+    """One version-bound, project-private visual occurrence in a resource.
+
+    The original binary stays under ``STORAGE_ROOT``.  This row carries only
+    source location, quality and privacy status so retrieval, audit and Agent
+    layers can enforce the visual evidence boundary without treating images as
+    ordinary text chunks.
+    """
+
+    __tablename__ = "image_assets"
+    __table_args__ = (
+        UniqueConstraint("parse_version_id", "anchor", "ordinal", name="uq_image_asset_parse_anchor"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    resource_id: Mapped[str] = mapped_column(ForeignKey("knowledge_resources.id", ondelete="CASCADE"), index=True)
+    parse_version_id: Mapped[str] = mapped_column(ForeignKey("resource_parse_versions.id", ondelete="CASCADE"), index=True)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
+    source_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    anchor: Mapped[str] = mapped_column(String(255), nullable=False)
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    mime_type: Mapped[str] = mapped_column(String(120), nullable=False, default="image/png")
+    width: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    height: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    bbox_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    quality_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    privacy_status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    privacy_reasons_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    processing_status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ImageEvidenceRecord(Base):
+    """A sanitized, cited OCR/caption/tag result; never a raw image payload."""
+
+    __tablename__ = "image_evidence"
+    __table_args__ = (UniqueConstraint("image_asset_id", "evidence_kind", "text", name="uq_image_evidence_asset_kind_text"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    image_asset_id: Mapped[str] = mapped_column(ForeignKey("image_assets.id", ondelete="CASCADE"), index=True)
+    evidence_kind: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[float] = mapped_column(nullable=False, default=0.0)
+    processor_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    processor_version: Mapped[str] = mapped_column(String(80), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="completed", index=True)
+    review_status: Mapped[str] = mapped_column(String(32), nullable=False, default="eligible", index=True)
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ImageProcessingOutboxRecord(Base):
+    """Durable local-vision work queue; API requests never process images."""
+
+    __tablename__ = "image_processing_outbox"
+    __table_args__ = (UniqueConstraint("image_asset_id", "operation", "status", name="uq_image_outbox_asset_operation_status"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    image_asset_id: Mapped[str] = mapped_column(ForeignKey("image_assets.id", ondelete="CASCADE"), index=True)
+    ingestion_job_id: Mapped[str | None] = mapped_column(ForeignKey("knowledge_ingestion_jobs.id", ondelete="SET NULL"), nullable=True, index=True)
+    operation: Mapped[str] = mapped_column(String(24), nullable=False, default="process")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ImageEvidenceIndexSyncRecord(Base):
+    """Separate index outbox so evidence persistence remains authoritative."""
+
+    __tablename__ = "image_evidence_index_syncs"
+    __table_args__ = (UniqueConstraint("image_evidence_id", "operation", "status", name="uq_image_index_evidence_operation_status"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    image_evidence_id: Mapped[str] = mapped_column(ForeignKey("image_evidence.id", ondelete="CASCADE"), index=True)
+    operation: Mapped[str] = mapped_column(String(24), nullable=False, default="upsert")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ImagePrivacyReviewRecord(Base):
+    """Explicit local-researcher privacy decision for one visual asset."""
+
+    __tablename__ = "image_privacy_reviews"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    image_asset_id: Mapped[str] = mapped_column(ForeignKey("image_assets.id", ondelete="CASCADE"), index=True)
+    decision: Mapped[str] = mapped_column(String(48), nullable=False)
+    reviewed_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    comment: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    risk_snapshot_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class ArtifactVersionRecord(Base):
     """Append-only index for durable research artifacts and their revisions."""
     __tablename__ = "artifact_versions"
@@ -654,6 +782,57 @@ class ArtifactVersionRecord(Base):
     reason: Mapped[str] = mapped_column(String(80), nullable=False, default="unspecified")
     schema_version: Mapped[str] = mapped_column(String(40), nullable=False, default="artifact/v1")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class TrashEntryRecord(Base):
+    """Append-only lifecycle record for one recoverable project object.
+
+    The entry contains only object references, file-location metadata and
+    aggregate dependency counts.  It never duplicates source text, image
+    pixels, patient rows or an artifact's sensitive content.
+    """
+
+    __tablename__ = "trash_entries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    object_type: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    object_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="trashed", index=True)
+    reason: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    original_location_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    storage_manifest_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    dependency_summary_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    purge_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class TrashOperationRecord(Base):
+    """Retryable projection/storage operation for a recycle-bin transition."""
+
+    __tablename__ = "trash_operations"
+    __table_args__ = (UniqueConstraint("trash_entry_id", "operation", "status", name="uq_trash_operation_entry_status"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    trash_entry_id: Mapped[str] = mapped_column(ForeignKey("trash_entries.id", ondelete="CASCADE"), index=True)
+    object_type: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    object_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    operation: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
 
 class ProjectStateSnapshotRecord(Base):

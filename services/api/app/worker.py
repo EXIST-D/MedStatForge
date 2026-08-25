@@ -28,6 +28,8 @@ from app.artifact_versions import record_artifact_version
 from app.state_service import persist_project_state
 from app.memory_graph import process_memory_graph_syncs
 from app.memory_index import process_memory_index_syncs
+from app.multimodal_document import process_image_evidence_index_syncs, process_multimodal_outbox
+from app.trash_service import process_trash_operations, queue_expired_purges
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
@@ -525,6 +527,18 @@ def main() -> None:
             # otherwise idle.
             process_memory_graph_syncs(limit=12)
             process_memory_index_syncs(limit=12)
+            # Local visual evidence has an independent durable outbox. It is
+            # intentionally processed here rather than inside the upload HTTP
+            # request, so quality/privacy/model work cannot fake progress or
+            # block a statistics run.
+            process_multimodal_outbox(limit=8)
+            process_image_evidence_index_syncs(limit=16)
+            # Recycle-bin file cleanup and projection updates are independent
+            # of statistics jobs.  PostgreSQL lifecycle state already gates
+            # access, so an index outage can only defer projection work.
+            with SessionLocal.begin() as session:
+                queue_expired_purges(session)
+            process_trash_operations(limit=16)
             continue
         _, run_id = item
         if run_id.startswith(COMPOSITE_PREFIX):

@@ -58,7 +58,8 @@ def test_dataset_folder_lifecycle_and_project_scoped_drag_assignment() -> None:
     assert unclassified.json()["dataset"]["folder_id"] is None
 
     deleted = client.delete(f"/api/projects/{project_id}/dataset-folders/{folder['id']}")
-    assert deleted.status_code == 204
+    assert deleted.status_code == 202
+    assert deleted.json()["trash_entry"]["object_type"] == "dataset_folder"
     assert client.get(f"/api/projects/{project_id}/dataset-folders").json()["folders"] == []
 
 

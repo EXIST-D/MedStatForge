@@ -29,6 +29,7 @@ from app.database import (
     MemoryProposalRecord,
     MemoryRetrievalAuditRecord,
     MemorySourceRecord,
+    DatasetRecord,
     PlanRecord,
     RunRecord,
     utc_now,
@@ -146,7 +147,12 @@ def _latest_artifact_version(session, project_id: str, artifact_type: str, artif
 def _completed_run_source(session, project_id: str, run_id: str) -> tuple[RunRecord, PlanRecord, ArtifactVersionRecord | None]:
     run = session.get(RunRecord, run_id)
     plan = session.get(PlanRecord, run.plan_id) if run is not None else None
-    if run is None or plan is None or plan.project_id != project_id:
+    dataset = session.get(DatasetRecord, plan.dataset_id) if plan is not None and plan.dataset_id else None
+    if (
+        run is None or plan is None or plan.project_id != project_id
+        or plan.lifecycle_state != "active"
+        or (dataset is not None and dataset.lifecycle_state != "active")
+    ):
         raise LookupError("已完成运行不存在或不属于当前项目")
     if run.status != "completed":
         raise MemoryDomainError("只有已完成的统计运行才能生成长期记忆草稿")
@@ -181,6 +187,7 @@ def _semantic_candidates(session, project_id: str, title: str, content: MemoryCo
         .where(MemoryCardRecord.project_id == project_id, MemoryCardRecord.status == "approved")
         .order_by(MemoryCardRecord.approved_at.desc()).limit(80)
     ))
+    cards = [card for card in cards if memory_sources_available(session, card)]
     if not cards:
         return []
     texts = [_memory_text(title, content), *[_memory_text(card.title, _card_content(card)) for card in cards]]
@@ -218,6 +225,29 @@ def _source_refs(session, memory_id: str) -> list[MemorySourceRef]:
         artifact_type=row.artifact_type, artifact_id=row.artifact_id, artifact_version=row.artifact_version,
         source_role=row.source_role, source_sha256=row.source_sha256,
     ) for row in session.scalars(select(MemorySourceRecord).where(MemorySourceRecord.memory_id == memory_id))]
+
+
+def memory_sources_available(session, card: MemoryCardRecord) -> bool:
+    """Hide derived experience while its reviewed upstream source is trashed.
+
+    We do not revoke the card on a reversible delete.  Restoring the source
+    makes the exact reviewed memory available again without inventing a new
+    approval event; permanently purging may revoke it through the trash worker.
+    """
+    sources = list(session.scalars(select(MemorySourceRecord).where(MemorySourceRecord.memory_id == card.id)))
+    for source in sources:
+        if source.artifact_type != "analysis_run":
+            continue
+        run = session.get(RunRecord, source.artifact_id)
+        plan = session.get(PlanRecord, run.plan_id) if run is not None else None
+        dataset = session.get(DatasetRecord, plan.dataset_id) if plan is not None and plan.dataset_id else None
+        if (
+            run is None or plan is None or plan.project_id != card.project_id
+            or plan.lifecycle_state != "active"
+            or (dataset is not None and dataset.lifecycle_state != "active")
+        ):
+            return False
+    return True
 
 
 def memory_dict(session, card: MemoryCardRecord) -> dict[str, Any]:
@@ -492,6 +522,7 @@ def retrieve_memories(
         .where(MemoryCardRecord.project_id == project_id, MemoryCardRecord.status == "approved")
         .order_by(MemoryCardRecord.approved_at.desc()).limit(120)
     ))
+    cards = [card for card in cards if memory_sources_available(session, card)]
     scored: list[tuple[float, MemoryCardRecord]] = []
     strategy = "lexical_fallback"
     if cards:
@@ -549,6 +580,7 @@ def project_memory_graph(session, *, project_id: str) -> dict[str, Any]:
         select(MemoryCardRecord).where(MemoryCardRecord.project_id == project_id, MemoryCardRecord.status == "approved")
         .order_by(MemoryCardRecord.approved_at)
     ))
+    cards = [card for card in cards if memory_sources_available(session, card)]
     projections = [graph_projection(memory_dict(session, card)) for card in cards]
     nodes: dict[str, dict[str, Any]] = {}
     edges: dict[tuple[str, str, str], dict[str, Any]] = {}

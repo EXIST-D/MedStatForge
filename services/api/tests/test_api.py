@@ -137,7 +137,7 @@ class ApiFlowTests(unittest.TestCase):
 
         self.assertEqual(job.status_code, 200)
         self.assertEqual(job.json()["status"], "completed")
-        self.assertEqual([step["key"] for step in job.json()["steps"]], ["upload", "cleanup", "parse", "parent_store", "hybrid_index"])
+        self.assertEqual([step["key"] for step in job.json()["steps"]], ["upload", "cleanup", "parse", "parent_store", "hybrid_index", "multimodal"])
         self.assertTrue(all(step["status"] == "completed" for step in job.json()["steps"]))
         self.assertGreater(resources.json()["resources"][0]["chunk_counts"]["l3"], 0)
         self.assertEqual(resources.json()["resources"][0]["index_status"], "indexed")
@@ -170,7 +170,8 @@ class ApiFlowTests(unittest.TestCase):
         resources = self.client.get(f"/api/projects/{project['id']}/resources")
         chunks = self.client.get(f"/api/resources/{resource['id']}/chunks")
 
-        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(deleted.status_code, 202)
+        self.assertEqual(deleted.json()["trash_entry"]["object_type"], "knowledge_resource")
         self.assertEqual(resources.json()["resources"], [])
         self.assertEqual(chunks.status_code, 404)
 

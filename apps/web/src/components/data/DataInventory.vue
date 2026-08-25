@@ -95,20 +95,35 @@ async function deleteActiveFolder() {
   const folder = activeFolder.value
   if (!selected.value || !folder || folderBusy.value) return
   const warning = folder.dataset_count > 0
-    ? `删除“${folder.name}”后，其中 ${folder.dataset_count} 个数据集会保留在项目内并归入“未分类”。是否继续？`
-    : `删除空文件夹“${folder.name}”？`
+    ? `将“${folder.name}”移入回收站？其中 ${folder.dataset_count} 个数据集会保持在项目中并暂时显示为“未分类”；恢复文件夹后会回到原分类。`
+    : `将空文件夹“${folder.name}”移入回收站？`
   if (!window.confirm(warning)) return
   folderBusy.value = true
   try {
     await request(`/api/projects/${selected.value.id}/dataset-folders/${folder.id}`, { method: 'DELETE' })
     await workspace.refreshCurrentProject()
     selectFolder('__all__')
-    workspace.notice = `已删除“${folder.name}”；数据文件未被删除。`
+    workspace.notice = `“${folder.name}”已移入回收站；数据文件没有被删除。`
   } catch (error) {
     workspace.notice = error instanceof Error ? error.message : '无法删除数据文件夹'
   } finally {
     folderBusy.value = false
   }
+}
+
+async function deleteDataset(datasetId: string) {
+  const dataset = datasets.value.find((item) => item.id === datasetId)
+  if (!selected.value || !dataset || busy.value) return
+  if (!window.confirm(`将“${dataset.name}”移入项目回收站？它会立即退出 Agent、数据包和统计执行范围，之后可以恢复。`)) return
+  busy.value = true
+  try {
+    await request(`/api/projects/${selected.value.id}/datasets/${dataset.id}`, { method: 'DELETE' })
+    if (expandedDatasetId.value === dataset.id) expandedDatasetId.value = ''
+    await workspace.refreshCurrentProject()
+    workspace.notice = `数据集“${dataset.name}”已移入回收站。`
+  } catch (error) {
+    workspace.notice = error instanceof Error ? error.message : '移入回收站失败'
+  } finally { busy.value = false }
 }
 
 function cancelFolderEditor() {
@@ -247,7 +262,7 @@ async function assignDatasetFolder(datasetId: string, folderId: string) {
         </aside>
 
         <section class="dataset-inventory-panel">
-          <header class="dataset-panel-heading"><div><h3>{{ activeFolder?.name || (activeFolderId === '__all__' ? '全部数据' : '未分类数据') }}</h3><p>{{ visibleDatasets.length }} 个数据集</p></div><div v-if="activeFolder" class="folder-actions"><button type="button" class="folder-rename-button" @click="beginFolderRename"><AppIcon name="settings" :size="15" />重命名</button><button type="button" class="folder-delete-button" :disabled="folderBusy" @click="deleteActiveFolder"><AppIcon name="delete" :size="15" />删除</button></div></header>
+          <header class="dataset-panel-heading"><div><h3>{{ activeFolder?.name || (activeFolderId === '__all__' ? '全部数据' : '未分类数据') }}</h3><p>{{ visibleDatasets.length }} 个数据集</p></div><div v-if="activeFolder" class="folder-actions"><button type="button" class="folder-rename-button" @click="beginFolderRename"><AppIcon name="settings" :size="15" />重命名</button><button type="button" class="folder-delete-button" :disabled="folderBusy" @click="deleteActiveFolder"><AppIcon name="delete" :size="15" />移入回收站</button></div></header>
           <div v-if="!visibleDatasets.length" class="data-inventory-empty"><AppIcon name="data" :size="25" /><p>{{ activeFolder ? '此文件夹尚无数据集' : activeFolderId === '__all__' ? '尚未上传研究数据' : '尚未上传未分类数据' }}</p></div>
           <section v-else class="dataset-inventory" aria-label="已上传数据集">
             <div class="dataset-inventory-heading" aria-hidden="true"><span>类型</span><span>数据集</span><span>查看详情</span></div>
@@ -269,7 +284,7 @@ async function assignDatasetFolder(datasetId: string, folderId: string) {
 
               <div v-if="expandedDatasetId === dataset.id" :id="`dataset-details-${dataset.id}`" class="dataset-inventory-details">
                 <dl><div v-for="detail in datasetInventoryDetails(dataset.profile)" :key="detail.label"><dt>{{ detail.label }}</dt><dd>{{ detail.value }}</dd></div></dl>
-                <div class="dataset-detail-side"><label class="dataset-folder-assignment">所在文件夹<select :value="dataset.folder_id || ''" @change="assignDatasetFolder(dataset.id, ($event.target as HTMLSelectElement).value)"><option value="">未分类</option><option v-for="folder in datasetFolders" :key="folder.id" :value="folder.id">{{ folder.name }}</option></select></label><div v-if="dataset.profile.variables?.length" class="dataset-variable-summary"><span>变量概览</span><p>{{ dataset.profile.variables.slice(0, 8).map((variable) => variable.name).join(' · ') }}<template v-if="dataset.profile.variables.length > 8"> · 等 {{ dataset.profile.variables.length }} 个变量</template></p></div></div>
+                <div class="dataset-detail-side"><label class="dataset-folder-assignment">所在文件夹<select :value="dataset.folder_id || ''" @change="assignDatasetFolder(dataset.id, ($event.target as HTMLSelectElement).value)"><option value="">未分类</option><option v-for="folder in datasetFolders" :key="folder.id" :value="folder.id">{{ folder.name }}</option></select></label><div v-if="dataset.profile.variables?.length" class="dataset-variable-summary"><span>变量概览</span><p>{{ dataset.profile.variables.slice(0, 8).map((variable) => variable.name).join(' · ') }}<template v-if="dataset.profile.variables.length > 8"> · 等 {{ dataset.profile.variables.length }} 个变量</template></p></div><button type="button" class="dataset-trash-button" :disabled="busy" @click="deleteDataset(dataset.id)"><AppIcon name="delete" :size="15" />移入回收站</button></div>
               </div>
             </article>
           </section>

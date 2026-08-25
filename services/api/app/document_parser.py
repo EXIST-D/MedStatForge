@@ -82,6 +82,12 @@ def _html_documents(path: Path) -> list[Document]:
 def load_documents(path: Path) -> list[Document]:
     """Load supported resources using LangChain loaders where applicable."""
     suffix = path.suffix.lower()
+    if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
+        # A standalone image has no untrusted text payload at this boundary.
+        # Its usable content is produced later by the privacy-gated visual
+        # evidence pipeline, while this minimal source marker retains a
+        # versioned knowledge-resource shell and upload progress contract.
+        return [Document(page_content=f"图像资源：{path.name}\n视觉证据正在等待本地隐私检查与处理。", metadata={"page": 1})]
     if suffix in {".txt", ".md", ".csv", ".py", ".r"}:
         return [Document(page_content=path.read_text(encoding="utf-8", errors="replace"), metadata={"page": 1})]
     if suffix in {".html", ".htm"}:
@@ -96,6 +102,15 @@ def load_documents(path: Path) -> list[Document]:
         if suffix in {".xlsx", ".xls"}:
             from langchain_community.document_loaders import UnstructuredExcelLoader
             return UnstructuredExcelLoader(str(path), mode="elements").load()
+        if suffix == ".pptx":
+            # python-pptx keeps slide order, which is the citation boundary
+            # used by both textual chunks and embedded-image occurrences.
+            from pptx import Presentation
+            presentation = Presentation(str(path))
+            return [Document(
+                page_content="\n".join(shape.text for shape in slide.shapes if hasattr(shape, "text") and str(shape.text).strip()),
+                metadata={"page": index},
+            ) for index, slide in enumerate(presentation.slides, start=1)]
     except Exception:
         # Lightweight fallbacks deliberately retain page metadata where it is
         # available. They do not claim to handle scanned PDFs or document OCR.
@@ -109,6 +124,10 @@ def load_documents(path: Path) -> list[Document]:
             from openpyxl import load_workbook
             book = load_workbook(path, read_only=True, data_only=True)
             return [Document(page_content="\n".join(" ".join(map(str, row)) for row in sheet.iter_rows(values_only=True) if any(value is not None for value in row)), metadata={"page": index, "sheet_name": sheet.title}) for index, sheet in enumerate(book.worksheets, start=1)]
+        if suffix == ".pptx":
+            from pptx import Presentation
+            presentation = Presentation(str(path))
+            return [Document(page_content="\n".join(shape.text for shape in slide.shapes if hasattr(shape, "text") and str(shape.text).strip()), metadata={"page": index}) for index, slide in enumerate(presentation.slides, start=1)]
     raise ValueError(f"unsupported resource type: {suffix}")
 
 

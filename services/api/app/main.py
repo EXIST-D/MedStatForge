@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import yaml
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,6 +32,8 @@ from app.database import (
     ResourceRelationshipRecord,
     ProjectStateSnapshotRecord,
     MemoryCardRecord, MemoryProposalRecord,
+    ImageAssetRecord, ImageEvidenceRecord, ImageEvidenceIndexSyncRecord,
+    ImageProcessingOutboxRecord, ImagePrivacyReviewRecord,
     SessionLocal, init_database, utc_now,
 )
 from app.contracts import (
@@ -120,10 +122,20 @@ from app.memory_system import (
 )
 from app.memory_graph import graph_enabled, requeue_memory_graph
 from app.memory_index import requeue_memory_index
+from app.multimodal_document import (
+    extract_document_image_occurrences, image_evidence_dict, list_resource_images,
+    record_multimodal_parse_quality, review_image_privacy, search_image_evidence,
+)
+from app.trash_service import (
+    PERMANENT_CONFIRMATION, TrashConflictError, active_filter,
+    is_active, list_trash_entries,
+    request_empty_trash, request_purge, restore_object, trash_entry_dict, trash_object,
+    trash_retention_days,
+)
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
-allowed_resource_suffixes = {".txt", ".md", ".csv", ".py", ".r", ".pdf", ".docx", ".xlsx", ".xls", ".html", ".htm"}
+allowed_resource_suffixes = {".txt", ".md", ".csv", ".py", ".r", ".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".html", ".htm", ".png", ".jpg", ".jpeg", ".webp"}
 allowed_dataset_suffixes = SUPPORTED_DATASET_SUFFIXES
 cors_origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if item.strip()]
 app = FastAPI(title="MedStatForge API", version="0.2.0")
@@ -162,6 +174,19 @@ class DatasetFolderInput(BaseModel):
 
 class DatasetFolderMoveInput(BaseModel):
     folder_id: str | None = Field(default=None, max_length=64)
+
+
+class TrashMoveInput(BaseModel):
+    """Optional researcher note; deleting never accepts source content here."""
+
+    reason: str = Field(default="", max_length=255)
+
+
+class TrashPurgeInput(BaseModel):
+    confirmation: str = Field(min_length=1, max_length=64)
+    # Results and long-term-memory cards are derived artifacts, not raw data.
+    # Keeping them is deliberate; clearing them requires an explicit choice.
+    remove_downstream_artifacts: bool = False
 
 
 class PlanUpdateInput(BaseModel):
@@ -204,6 +229,17 @@ class AssistantMessageInput(BaseModel):
 class RagQueryInput(BaseModel):
     question: str = Field(min_length=2, max_length=10_000)
     top_k: int = Field(default=8, ge=1, le=20)
+
+
+class ImageEvidenceQueryInput(BaseModel):
+    query: str = Field(min_length=2, max_length=10_000)
+    limit: int = Field(default=8, ge=1, le=30)
+
+
+class ImagePrivacyReviewInput(BaseModel):
+    reviewed_by: str = Field(min_length=1, max_length=120)
+    decision: Literal["quarantine", "allow_private_processing", "approve_private_retrieval"]
+    comment: str = Field(default="", max_length=2_000)
 
 
 class RagResumeInput(BaseModel):
@@ -467,6 +503,21 @@ def _safe_methodology_observation(run) -> dict[str, object]:
     }
 
 
+def _method_synthesis_sources_active(session, row: MethodSynthesisRecord, project_id: str) -> bool:
+    """A derived synthesis cannot outlive its project-private source set."""
+    try:
+        resource_ids = [str(item) for item in json.loads(row.resource_ids_json or "[]")]
+    except json.JSONDecodeError:
+        return False
+    if not resource_ids:
+        return False
+    rows = list(session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))))
+    return (
+        len(rows) == len(set(resource_ids))
+        and all(item.project_id == project_id and is_active(item) for item in rows)
+    )
+
+
 def _project_or_404(session, project_id: str) -> ProjectRecord:
     project = session.get(ProjectRecord, project_id)
     if project is None:
@@ -476,7 +527,7 @@ def _project_or_404(session, project_id: str) -> ProjectRecord:
 
 def _resource_or_404(session, resource_id: str) -> ResourceRecord:
     resource = session.get(ResourceRecord, resource_id)
-    if resource is None:
+    if resource is None or not is_active(resource):
         raise HTTPException(status_code=404, detail="知识资源不存在")
     return resource
 
@@ -500,6 +551,12 @@ def _resource_summary(session, resource: ResourceRecord) -> dict[str, object]:
     payload["page_count"] = max((item.page_start or 1 for item in chunks), default=0)
     payload["method_profile_status"] = "completed" if session.get(MethodProfileRecord, resource.id) else "not_generated"
     payload["index_status"] = "indexed" if payload["chunk_counts"]["l3"] else "pending"
+    image_rows = session.scalars(select(ImageAssetRecord).where(ImageAssetRecord.resource_id == resource.id)).all()
+    payload["image_summary"] = {
+        "count": len(image_rows),
+        "completed": sum(item.processing_status == "completed" for item in image_rows),
+        "needs_privacy_review": sum(item.privacy_status == "requires_review" for item in image_rows),
+    }
     if resource.active_parse_version_id:
         parse_version = session.get(ResourceParseVersionRecord, resource.active_parse_version_id)
         if parse_version is not None:
@@ -509,6 +566,7 @@ def _resource_summary(session, resource: ResourceRecord) -> dict[str, object]:
                 "mean_quality_score": quality.get("mean_quality_score", 0),
                 "ocr_status": quality.get("ocr_status", "unknown"),
                 "ocr_required_pages": quality.get("ocr_required_pages", []),
+                "multimodal": quality.get("multimodal", {}),
             }
     return payload
 
@@ -607,7 +665,7 @@ def _record_dataset_artifacts(session, dataset: DatasetRecord, profile: dict[str
 
 def _dataset_folder_or_404(session, project_id: str, folder_id: str) -> DatasetFolderRecord:
     folder = session.get(DatasetFolderRecord, folder_id)
-    if folder is None or folder.project_id != project_id:
+    if folder is None or folder.project_id != project_id or not is_active(folder):
         raise HTTPException(status_code=404, detail="数据文件夹不存在")
     return folder
 
@@ -663,7 +721,7 @@ def _record_dataset_folder_artifact(session, folder: DatasetFolderRecord, *, rea
 def _data_bundle_or_404(session, project_id: str, data_bundle_id: str) -> DataBundleRecord:
     _project_or_404(session, project_id)
     bundle = session.get(DataBundleRecord, data_bundle_id)
-    if bundle is None or bundle.project_id != project_id:
+    if bundle is None or bundle.project_id != project_id or not is_active(bundle):
         raise HTTPException(status_code=404, detail="数据包不存在")
     return bundle
 
@@ -737,6 +795,8 @@ def _bundle_profiles_and_paths(session, bundle: DataBundleRecord) -> tuple[dict[
         dataset = session.get(DatasetRecord, member.dataset_id)
         if dataset is None or dataset.project_id != bundle.project_id:
             raise DataBundleError("数据包成员已被删除或不属于当前项目")
+        if not is_active(dataset):
+            raise DataBundleError("数据包引用的数据集已在回收站或已永久清除；请先恢复后再继续")
         profiles[dataset.id] = dataset_profile_from_legacy(
             json.loads(dataset.profile_json or "{}"), dataset_id=dataset.id, sha256=dataset.content_sha256,
         )
@@ -773,6 +833,8 @@ def _validate_data_bundle_input(session, project_id: str, *, members: list[DataB
     datasets = {item.id: item for item in session.scalars(select(DatasetRecord).where(DatasetRecord.id.in_([member.dataset_id for member in members])))}
     if len(datasets) != len({item.dataset_id for item in members}) or any(item.project_id != project_id for item in datasets.values()):
         raise HTTPException(status_code=422, detail="数据包成员必须全部属于当前项目")
+    if any(not is_active(item) for item in datasets.values()):
+        raise HTTPException(status_code=422, detail="数据包成员已在回收站；请先恢复数据集")
     profiles = {
         item.id: dataset_profile_from_legacy(json.loads(item.profile_json or "{}"), dataset_id=item.id, sha256=item.content_sha256)
         for item in datasets.values()
@@ -812,7 +874,7 @@ def _replace_data_bundle_children(
 def _composite_plan_or_404(session, project_id: str, composite_plan_id: str) -> CompositeAnalysisPlanRecord:
     _project_or_404(session, project_id)
     row = session.get(CompositeAnalysisPlanRecord, composite_plan_id)
-    if row is None or row.project_id != project_id:
+    if row is None or row.project_id != project_id or not is_active(row):
         raise HTTPException(status_code=404, detail="组合统计方案不存在")
     return row
 
@@ -905,6 +967,7 @@ def _ingestion_steps() -> list[dict[str, object]]:
         {"key": "parse", "label": "解析与三级分块", "percent": 0, "status": "pending", "message": ""},
         {"key": "parent_store", "label": "父级块入库", "percent": 0, "status": "pending", "message": ""},
         {"key": "hybrid_index", "label": "向量化与混合索引", "percent": 0, "status": "pending", "message": ""},
+        {"key": "multimodal", "label": "图片证据与隐私检查", "percent": 0, "status": "pending", "message": ""},
     ]
 
 
@@ -991,6 +1054,7 @@ def _project_chunks(session, project_id: str) -> list[dict[str, object]]:
         .join(ResourceRecord, ResourceRecord.id == ChunkRecord.resource_id)
         .where(
             ChunkRecord.project_id == project_id,
+            ResourceRecord.lifecycle_state == "active",
             (ResourceRecord.active_parse_version_id.is_(None))
             | (ChunkRecord.parse_version_id == ResourceRecord.active_parse_version_id),
         )
@@ -1028,7 +1092,7 @@ def _validate_plan_record(session, plan: PlanRecord):
     contract = _plan_contract(plan)
     dataset = session.get(DatasetRecord, plan.dataset_id) if plan.dataset_id else None
     profile = None
-    if dataset is not None and dataset.project_id == plan.project_id:
+    if dataset is not None and dataset.project_id == plan.project_id and is_active(dataset):
         profile = dataset_profile_from_legacy(json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256)
     return contract, validate_plan(contract, profile)
 
@@ -1041,9 +1105,11 @@ def _validated_result_bundle_or_error(session, project_id: str, run_id: str):
         raise HTTPException(status_code=404, detail="运行记录不存在")
     plan = session.get(PlanRecord, run.plan_id)
     # Do not disclose whether a foreign project's run exists.
-    if plan is None or plan.project_id != project_id:
+    if plan is None or plan.project_id != project_id or not is_active(plan):
         raise HTTPException(status_code=404, detail="运行记录不存在")
     dataset = session.get(DatasetRecord, plan.dataset_id) if plan.dataset_id else None
+    if dataset is not None and not is_active(dataset):
+        raise HTTPException(status_code=404, detail="运行记录不存在")
     analysis_plan = _plan_contract(plan)
     bundle, quality = result_bundle_from_records(run, plan, dataset, analysis_plan)
     contract_quality = validate_result_bundle(bundle)
@@ -1060,7 +1126,7 @@ def _validated_result_bundle_or_error(session, project_id: str, run_id: str):
 def _project_plan_or_404(session, project_id: str, plan_id: str) -> PlanRecord:
     _project_or_404(session, project_id)
     plan = session.get(PlanRecord, plan_id)
-    if plan is None or plan.project_id != project_id:
+    if plan is None or plan.project_id != project_id or not is_active(plan):
         # Keep the local single-user deployment project-scoped today and avoid
         # disclosing whether a different project owns the requested plan.
         raise HTTPException(status_code=404, detail="分析方案不存在")
@@ -1179,30 +1245,54 @@ def _export_dict(row: ResultExportRecord, *, artifact_version: int | None = None
 
 def _agent_project_context(session, project_id: str) -> dict[str, object]:
     """Build a project-scoped, aggregate-only observation for Agent tools."""
-    datasets = session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id)).all()
+    datasets = session.scalars(select(DatasetRecord).where(
+        DatasetRecord.project_id == project_id, active_filter(DatasetRecord),
+    )).all()
     folder_names = {
         item.id: item.name
-        for item in session.scalars(select(DatasetFolderRecord).where(DatasetFolderRecord.project_id == project_id)).all()
+        for item in session.scalars(select(DatasetFolderRecord).where(
+            DatasetFolderRecord.project_id == project_id, active_filter(DatasetFolderRecord),
+        )).all()
     }
-    resources = {item.id: item.name for item in session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()}
-    profiles = session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()
+    resources = {item.id: item.name for item in session.scalars(select(ResourceRecord).where(
+        ResourceRecord.project_id == project_id, active_filter(ResourceRecord),
+    )).all()}
+    active_resource_ids = set(resources)
+    active_dataset_ids = {item.id for item in datasets}
+    profiles = session.scalars(select(MethodProfileRecord).join(ResourceRecord).where(
+        ResourceRecord.project_id == project_id, active_filter(ResourceRecord),
+    )).all()
     syntheses = session.scalars(
         select(MethodSynthesisRecord).where(MethodSynthesisRecord.project_id == project_id).order_by(MethodSynthesisRecord.updated_at.desc()).limit(12)
     ).all()
     reproduction_plans = session.scalars(
         select(ReproductionPlanRecord).where(ReproductionPlanRecord.project_id == project_id).order_by(ReproductionPlanRecord.updated_at.desc()).limit(12)
     ).all()
+    syntheses = [item for item in syntheses if (
+        (source_ids := {str(value) for value in json.loads(item.resource_ids_json or "[]")})
+        and source_ids.issubset(active_resource_ids)
+    )]
+    active_synthesis_ids = {item.id for item in syntheses}
+    reproduction_plans = [item for item in reproduction_plans if (
+        item.dataset_id in active_dataset_ids and item.method_synthesis_id in active_synthesis_ids
+    )]
     runs = session.scalars(
-        select(RunRecord).join(PlanRecord, RunRecord.plan_id == PlanRecord.id).where(PlanRecord.project_id == project_id)
+        select(RunRecord).join(PlanRecord, RunRecord.plan_id == PlanRecord.id).where(
+            PlanRecord.project_id == project_id, active_filter(PlanRecord),
+        )
         .order_by(RunRecord.created_at.desc()).limit(12)
     ).all()
     validated_result_bundles: list[dict[str, object]] = []
     approved_plans: dict[str, dict[str, object]] = {}
+    active_runs: list[RunRecord] = []
     for run in runs:
         plan = session.get(PlanRecord, run.plan_id)
-        if plan is None:
+        if plan is None or not is_active(plan):
             continue
         dataset = session.get(DatasetRecord, plan.dataset_id) if plan.dataset_id else None
+        if dataset is not None and not is_active(dataset):
+            continue
+        active_runs.append(run)
         contract = _plan_contract(plan)
         bundle, quality = result_bundle_from_records(run, plan, dataset, contract)
         if quality.passed and validate_result_bundle(bundle).passed:
@@ -1219,7 +1309,7 @@ def _agent_project_context(session, project_id: str) -> dict[str, object]:
                             for item in profiles],
         "method_syntheses": [MethodSynthesis.model_validate(json.loads(item.synthesis_json)).model_dump(mode="json") for item in syntheses],
         "reproduction_plans": [ReproductionPlan.model_validate(json.loads(item.plan_json)).model_dump(mode="json") for item in reproduction_plans],
-        "runs": [_run_dict(item) for item in runs],
+        "runs": [_run_dict(item) for item in active_runs],
         "validated_result_bundles": validated_result_bundles,
         "approved_analysis_plans": approved_plans,
     }
@@ -1229,7 +1319,7 @@ def _create_agent_plan_draft(session, project_id: str, research_question: str, d
     """Persist only a draft; confirmation and execution remain separate endpoints."""
     if dataset_id:
         dataset = session.get(DatasetRecord, dataset_id)
-        if dataset is None or dataset.project_id != project_id:
+        if dataset is None or dataset.project_id != project_id or not is_active(dataset):
             raise ValueError("指定数据集不属于当前项目")
     plan = PlanRecord(
         id=_id(), project_id=project_id, research_question=research_question.strip()[:5_000], dataset_id=dataset_id,
@@ -1257,7 +1347,7 @@ def _create_agent_method_synthesis(
         raise ValueError("请选择同一项目内 2–12 份不重复的知识资源")
     resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(selected))).all()
     resource_by_id = {item.id: item for item in resources}
-    if len(resource_by_id) != len(selected) or any(item.project_id != project_id for item in resources):
+    if len(resource_by_id) != len(selected) or any(item.project_id != project_id or not is_active(item) for item in resources):
         raise ValueError("所选知识资源不属于当前项目")
     profiles = [_extract_active_method_profile(session, resource_by_id[resource_id]) for resource_id in selected]
     context = SpecialistContext(project_id=project_id, question=research_question.strip()[:5_000], chunks=[], project_context={})
@@ -1287,10 +1377,10 @@ def _create_agent_reproduction_plan(
 ) -> dict[str, object]:
     """Request-scoped read-only mapping; it cannot create an executable plan."""
     synthesis_row = session.get(MethodSynthesisRecord, method_synthesis_id)
-    if synthesis_row is None or synthesis_row.project_id != project_id:
+    if synthesis_row is None or synthesis_row.project_id != project_id or not _method_synthesis_sources_active(session, synthesis_row, project_id):
         raise ValueError("指定的多篇论文方法综合不属于当前项目")
     dataset = session.get(DatasetRecord, dataset_id)
-    if dataset is None or dataset.project_id != project_id:
+    if dataset is None or dataset.project_id != project_id or not is_active(dataset):
         raise ValueError("指定数据集不属于当前项目")
     synthesis = MethodSynthesis.model_validate(json.loads(synthesis_row.synthesis_json))
     resource_ids = [str(item) for item in json.loads(synthesis_row.resource_ids_json or "[]")]
@@ -1298,7 +1388,7 @@ def _create_agent_reproduction_plan(
     for resource_id in resource_ids:
         resource = session.get(ResourceRecord, resource_id)
         profile_row = session.get(MethodProfileRecord, resource_id)
-        if resource is None or resource.project_id != project_id or profile_row is None:
+        if resource is None or resource.project_id != project_id or not is_active(resource) or profile_row is None:
             raise ValueError("综合结果引用的 MethodProfile 已不可用")
         profiles.append(_typed_method_profile(profile_row, resource_id=resource_id))
     dataset_profile = dataset_profile_from_legacy(json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256)
@@ -1372,6 +1462,7 @@ def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionReco
     reply = agent_respond(
         project_id, message, history, record.persistent_note, _project_chunks(session, project_id), pending_hitl=pending,
         project_context=project_context, session_id=record.id,
+        image_searcher=lambda query, limit: search_image_evidence(session, project_id=project_id, query=query, limit=limit),
         draft_creator=lambda question, dataset_id: _create_agent_plan_draft(session, project_id, question, dataset_id),
         method_synthesis_creator=lambda resource_ids, question: _create_agent_method_synthesis(session, project_id, resource_ids, question),
         reproduction_plan_creator=lambda synthesis_id, dataset_id, question: _create_agent_reproduction_plan(session, project_id, synthesis_id, dataset_id, question),
@@ -1625,6 +1716,8 @@ def _create_resource(session, *, project_id: str, name: str, resource_type: str,
 
 def _chunks_for_resource(session, resource_id: str, *, parse_version_id: str | None = None) -> list[ChunkRecord]:
     resource = session.get(ResourceRecord, resource_id)
+    if resource is None or not is_active(resource):
+        return []
     active = parse_version_id if parse_version_id is not None else (resource.active_parse_version_id if resource is not None else None)
     statement = select(ChunkRecord).where(ChunkRecord.resource_id == resource_id)
     if active:
@@ -1674,6 +1767,11 @@ def _reprocess_resource(session, resource: ResourceRecord) -> int:
     session.flush()
     _persist_method_regions(session, resource, parse_version.id)
     _record_parse_version_artifact(session, resource, parse_version)
+    image_assets = extract_document_image_occurrences(
+        session, resource=resource, parse_version_id=parse_version.id,
+        render_pdf_pages=bool(quality.get("ocr_required_pages")),
+    )
+    record_multimodal_parse_quality(session, parse_version_id=parse_version.id, assets=image_assets)
     # Historical chunks are retained in PostgreSQL for audit and the live RAG
     # query reconciles returned candidates against this active version.  The
     # deterministic chunk identity means vector upserts replace same-version
@@ -1690,8 +1788,19 @@ def _trace_status(trace: dict[str, object]) -> str:
 def _rag_response(session, *, project_id: str, question: str, top_k: int = 8, trace_id: str | None = None) -> dict[str, object]:
     chunks = _project_chunks(session, project_id)
     payload = run_rag(project_id, question, chunks, top_k=top_k, index_collection=_active_index_collection(session, project_id))
-    results = [{"resource_id": item["resource_id"], "resource_name": item.get("filename") or "私有资源", "resource_type": item.get("file_type") or "unknown", "chunk_id": item["id"], "score": item.get("rerank_score", item.get("score", 0)), "excerpt": str(item["text"])[:500], "citation": {"section": item.get("section", "unclassified"), "page": item.get("page_number")}, "chunk_level": item.get("chunk_level"), "merged_from_children": bool(item.get("merged_from_children"))} for item in payload["results"]]
+    results = [{"resource_id": item["resource_id"], "resource_name": item.get("filename") or "私有资源", "resource_type": item.get("file_type") or "unknown", "chunk_id": item["id"], "score": item.get("rerank_score", item.get("score", 0)), "excerpt": str(item["text"])[:500], "citation": {"section": item.get("section", "unclassified"), "page": item.get("page_number"), "evidence_type": "document_text"}, "chunk_level": item.get("chunk_level"), "merged_from_children": bool(item.get("merged_from_children"))} for item in payload["results"]]
+    image_results = search_image_evidence(session, project_id=project_id, query=question, limit=min(top_k, 8))
+    for item in image_results:
+        results.append({
+            "resource_id": item["resource_id"], "resource_name": "图片证据", "resource_type": "IMAGE_EVIDENCE",
+            "chunk_id": f"image-evidence:{item['id']}", "score": item["score"], "excerpt": item["text"],
+            "citation": item["citation"], "chunk_level": 3, "merged_from_children": False,
+        })
     trace = payload["trace"]
+    trace["multimodal_evidence"] = {
+        "retrieved_count": len(image_results), "privacy_policy": "only eligible project-private image evidence",
+        "citation_types": sorted({str(item["citation"].get("evidence_type")) for item in image_results}),
+    }
     if trace_id:
         row = session.get(RagTraceRecord, trace_id)
         if row is None or row.project_id != project_id:
@@ -1702,7 +1811,7 @@ def _rag_response(session, *, project_id: str, question: str, top_k: int = 8, tr
     record_artifact_version(
         session, project_id=project_id, artifact_type="rag_trace", artifact_id=trace_id,
         payload={"trace_id": trace_id, "status": _trace_status(trace), "trace": trace,
-                 "result_chunk_ids": [item["chunk_id"] for item in results]},
+                 "result_chunk_ids": [item["chunk_id"] for item in results], "image_evidence_ids": [item["id"] for item in image_results]},
         metadata={"retrieval_mode": trace.get("retrieval_mode")}, reason="rag_query",
     )
     persist_project_state(session, project_id, reason="rag_query")
@@ -1933,7 +2042,7 @@ def create_method_synthesis(project_id: str, payload: MethodSynthesisInput) -> d
         _project_or_404(session, project_id)
         resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))).all()
         resource_by_id = {item.id: item for item in resources}
-        if len(resource_by_id) != len(resource_ids) or any(item.project_id != project_id for item in resources):
+        if len(resource_by_id) != len(resource_ids) or any(item.project_id != project_id or not is_active(item) for item in resources):
             raise HTTPException(status_code=422, detail="知识资源不属于当前项目")
         persisted_profiles = [_extract_active_method_profile(session, resource_by_id[resource_id]) for resource_id in resource_ids]
         synthesis = synthesize_methodology_profiles(
@@ -1970,7 +2079,7 @@ def list_method_syntheses(project_id: str) -> dict[str, object]:
         return {"method_syntheses": [
             {"method_synthesis": MethodSynthesis.model_validate(json.loads(item.synthesis_json)).model_dump(mode="json"),
              "status": item.status, "created_at": item.created_at.isoformat(), "updated_at": item.updated_at.isoformat()}
-            for item in rows
+            for item in rows if _method_synthesis_sources_active(session, item, project_id)
         ]}
 
 
@@ -1979,7 +2088,7 @@ def get_method_synthesis(project_id: str, synthesis_id: str) -> dict[str, object
     with SessionLocal() as session:
         _project_or_404(session, project_id)
         row = session.get(MethodSynthesisRecord, synthesis_id)
-        if row is None or row.project_id != project_id:
+        if row is None or row.project_id != project_id or not _method_synthesis_sources_active(session, row, project_id):
             raise HTTPException(status_code=404, detail="多篇论文方法综合不存在")
         return {
             "method_synthesis": MethodSynthesis.model_validate(json.loads(row.synthesis_json)).model_dump(mode="json"),
@@ -1995,15 +2104,15 @@ def create_reproduction_plan(project_id: str, payload: ReproductionPlanInput) ->
         synthesis_row = session.get(MethodSynthesisRecord, payload.method_synthesis_id)
         # Scope is checked before dataset lookup to avoid revealing a foreign
         # synthesis or its project composition.
-        if synthesis_row is None or synthesis_row.project_id != project_id:
+        if synthesis_row is None or synthesis_row.project_id != project_id or not _method_synthesis_sources_active(session, synthesis_row, project_id):
             raise HTTPException(status_code=404, detail="多篇论文方法综合不存在")
         if bool(payload.dataset_id) == bool(payload.data_bundle_id):
             raise HTTPException(status_code=422, detail="复现映射必须且只能选择一个原子数据集或已审阅的数据包")
         synthesis = MethodSynthesis.model_validate(json.loads(synthesis_row.synthesis_json))
         resource_ids = [str(item) for item in json.loads(synthesis_row.resource_ids_json or "[]")]
         resources = {item.id: item for item in session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(resource_ids))).all()}
-        if len(resources) != len(resource_ids) or any(item.project_id != project_id for item in resources.values()):
-            raise HTTPException(status_code=409, detail="综合结果引用的知识资源已不可用")
+        if len(resources) != len(resource_ids) or any(item.project_id != project_id or not is_active(item) for item in resources.values()):
+            raise HTTPException(status_code=409, detail="综合结果引用的知识资源已移入回收站或已不可用")
         profiles: list[MethodProfile] = []
         missing_profiles: list[str] = []
         for resource_id in resource_ids:
@@ -2016,8 +2125,8 @@ def create_reproduction_plan(project_id: str, payload: ReproductionPlanInput) ->
             raise HTTPException(status_code=409, detail={"message": "综合结果缺少 MethodProfile", "resource_ids": missing_profiles})
         if payload.dataset_id:
             dataset = session.get(DatasetRecord, payload.dataset_id)
-            if dataset is None or dataset.project_id != project_id:
-                raise HTTPException(status_code=422, detail="数据集不属于当前项目")
+            if dataset is None or dataset.project_id != project_id or not is_active(dataset):
+                raise HTTPException(status_code=422, detail="数据集不属于当前项目或已移入回收站")
             dataset_profile = dataset_profile_from_legacy(
                 json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
             )
@@ -2034,8 +2143,8 @@ def create_reproduction_plan(project_id: str, payload: ReproductionPlanInput) ->
             if primary is None:
                 raise HTTPException(status_code=409, detail="数据包缺少主分析数据集")
             dataset = session.get(DatasetRecord, primary.dataset_id)
-            if dataset is None or dataset.project_id != project_id:
-                raise HTTPException(status_code=409, detail="数据包主分析数据集不可用")
+            if dataset is None or dataset.project_id != project_id or not is_active(dataset):
+                raise HTTPException(status_code=409, detail="数据包主分析数据集已移入回收站")
             # ``bindings_json`` is intentionally stored as portable JSON, so
             # reconstruct safe references from mappings rather than assuming
             # an ORM relationship or exposing source rows.
@@ -2072,6 +2181,10 @@ def list_reproduction_plans(project_id: str) -> dict[str, object]:
             {"reproduction_plan": ReproductionPlan.model_validate(json.loads(item.plan_json)).model_dump(mode="json"),
              "status": item.status, "created_at": item.created_at.isoformat(), "updated_at": item.updated_at.isoformat()}
             for item in rows
+            if (dataset := session.get(DatasetRecord, item.dataset_id)) is not None
+            and is_active(dataset)
+            and (synthesis := session.get(MethodSynthesisRecord, item.method_synthesis_id)) is not None
+            and _method_synthesis_sources_active(session, synthesis, project_id)
         ]}
 
 
@@ -2082,6 +2195,10 @@ def get_reproduction_plan(project_id: str, reproduction_plan_id: str) -> dict[st
         row = session.get(ReproductionPlanRecord, reproduction_plan_id)
         if row is None or row.project_id != project_id:
             raise HTTPException(status_code=404, detail="方法复现映射不存在")
+        dataset = session.get(DatasetRecord, row.dataset_id)
+        synthesis = session.get(MethodSynthesisRecord, row.method_synthesis_id)
+        if dataset is None or not is_active(dataset) or synthesis is None or not _method_synthesis_sources_active(session, synthesis, project_id):
+            raise HTTPException(status_code=404, detail="方法复现映射的上游来源已移入回收站")
         return {
             "reproduction_plan": ReproductionPlan.model_validate(json.loads(row.plan_json)).model_dump(mode="json"),
             "status": row.status, "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat(),
@@ -2097,11 +2214,11 @@ def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str
             _session_or_404(session, project_id, payload.session_id)
         if payload.dataset_id:
             dataset = session.get(DatasetRecord, payload.dataset_id)
-            if dataset is None or dataset.project_id != project_id:
+            if dataset is None or dataset.project_id != project_id or not is_active(dataset):
                 raise HTTPException(status_code=422, detail="数据集不属于当前项目")
         if payload.resource_ids:
             resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(payload.resource_ids))).all()
-            if len(resources) != len(set(payload.resource_ids)) or any(item.project_id != project_id for item in resources):
+            if len(resources) != len(set(payload.resource_ids)) or any(item.project_id != project_id or not is_active(item) for item in resources):
                 raise HTTPException(status_code=422, detail="知识资源不属于当前项目")
         workflow = ResearchWorkflowRecord(
             id=_id(), project_id=project_id, session_id=payload.session_id,
@@ -2133,7 +2250,7 @@ def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str
         # to artifact rows or the durable workflow state.
         resources = {
             item.id: item for item in session.scalars(
-                select(ResourceRecord).where(ResourceRecord.project_id == project_id)
+                select(ResourceRecord).where(ResourceRecord.project_id == project_id, active_filter(ResourceRecord))
             ).all()
         }
         for observation in state.get("methodology_runs") or []:
@@ -2472,6 +2589,7 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
                 draft_creator=draft_creator, method_synthesis_creator=method_synthesis_creator,
                 reproduction_plan_creator=reproduction_plan_creator, memory_proposal_creator=memory_proposal_creator,
                 memory_trace=memory_trace, session_id=session_id,
+                image_searcher=lambda query, limit: search_image_evidence(session, project_id=project_id, query=query, limit=limit),
             ):
                 envelope = normalize_event(event, project_id=project_id, session_id=session_id, task_id=stream_task_id)
                 events.append(envelope)
@@ -2867,7 +2985,22 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
             job = session.get(KnowledgeIngestionJobRecord, job_id)
             if job is not None:
                 _set_ingestion_step(job, "hybrid_index", status_value="completed", percent=100, message=index_message)
+                job.status, job.resource_id, job.message = "running", resource_id, "文本知识库已入库，正在提取图片证据"
+
+        update_stage("multimodal", "running", 5, "正在提取文档内图片并执行本地隐私检查")
+        with SessionLocal.begin() as session:
+            resource = _resource_or_404(session, resource_id)
+            assets = extract_document_image_occurrences(
+                session, resource=resource, parse_version_id=parse_version_id, ingestion_job_id=job_id,
+                render_pdf_pages=bool((quality or {}).get("ocr_required_pages")),
+            )
+            record_multimodal_parse_quality(session, parse_version_id=parse_version_id, assets=assets)
+            job = session.get(KnowledgeIngestionJobRecord, job_id)
+            if job is not None and not assets:
+                _set_ingestion_step(job, "multimodal", status_value="completed", percent=100, message="未发现符合质量阈值的可处理图片")
                 job.status, job.resource_id, job.message = "completed", resource_id, "知识库入库完成，可开始检索"
+            elif job is not None:
+                _set_ingestion_step(job, "multimodal", status_value="running", percent=20, message=f"已提取 {len(assets)} 个图片证据候选，等待本地视觉 Worker")
     except Exception as exc:
         target = locals().get("target")
         if isinstance(target, Path):
@@ -2929,7 +3062,9 @@ def get_knowledge_upload_job(project_id: str, job_id: str) -> dict[str, object]:
 def list_resources(project_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _project_or_404(session, project_id)
-        rows = session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id).order_by(ResourceRecord.created_at)).all()
+        rows = session.scalars(select(ResourceRecord).where(
+            ResourceRecord.project_id == project_id, active_filter(ResourceRecord),
+        ).order_by(ResourceRecord.created_at)).all()
         return {"resources": [_resource_summary(session, item) for item in rows]}
 
 
@@ -2978,44 +3113,155 @@ def list_chunks(resource_id: str) -> dict[str, list[dict[str, object]]]:
         return {"chunks": [_chunk_dict(item) for item in _chunks_for_resource(session, resource_id)]}
 
 
-@app.delete("/api/projects/{project_id}/resources/{resource_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
-def delete_resource(project_id: str, resource_id: str) -> Response:
-    """Delete one project-private resource and all derived evidence safely."""
-    storage_path: Path | None = None
-    with SessionLocal.begin() as session:
+@app.get("/api/projects/{project_id}/resources/{resource_id}/images")
+def list_resource_image_evidence(project_id: str, resource_id: str) -> dict[str, object]:
+    """List quality/privacy/evidence metadata without exposing raw binaries."""
+    with SessionLocal() as session:
         _project_or_404(session, project_id)
         resource = _resource_or_404(session, resource_id)
         if resource.project_id != project_id:
             raise HTTPException(status_code=404, detail="知识资源不存在")
-        chunks = _chunks_for_resource(session, resource_id)
-        # Index snapshots can be retained for rollback. A resource deletion is
-        # different: remove its private vector/text copies from every retained
-        # collection before deleting the source metadata.
-        collections = list(session.scalars(
-            select(ProjectIndexVersionRecord.collection_name).where(ProjectIndexVersionRecord.project_id == project_id)
-        ))
-        collections.append(os.getenv("MILVUS_COLLECTION", "medstatforge_chunks_v2"))
-        delete_resource_chunks(
-            [chunk.id for chunk in chunks if chunk.chunk_level == 3],
-            collection_names=collections,
-        )
-        storage_path = Path(resource.storage_path) if resource.storage_path else None
-        record_artifact_version(
-            session, project_id=project_id, artifact_type="knowledge_resource", artifact_id=resource.id,
-            payload={"resource_id": resource.id, "name": resource.name, "content_sha256": resource.content_sha256, "deleted": True},
-            metadata={"resource_type": resource.resource_type}, reason="knowledge_resource_deleted",
-        )
-        session.delete(resource)
-        session.flush()
-        persist_project_state(session, project_id, reason="knowledge_resource_deleted")
-    if storage_path is not None:
+        return {"resource_id": resource_id, "images": list_resource_images(session, project_id=project_id, resource_id=resource_id)}
+
+
+@app.get("/api/projects/{project_id}/images/{image_asset_id}/preview")
+def preview_resource_image(project_id: str, image_asset_id: str) -> FileResponse:
+    """Serve an explicit project-local preview only after privacy eligibility."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        image = session.get(ImageAssetRecord, image_asset_id)
+        if image is None or image.project_id != project_id:
+            raise HTTPException(status_code=404, detail="图像证据不存在")
+        resource = session.get(ResourceRecord, image.resource_id)
+        if resource is None or not is_active(resource):
+            raise HTTPException(status_code=404, detail="图像证据不存在")
+        if image.privacy_status not in {"low_risk", "approved_local"}:
+            raise HTTPException(status_code=409, detail="图像尚未通过隐私审阅，不能预览")
         try:
+            path = Path(image.storage_path).resolve()
             root = storage_root.resolve()
-            if root in storage_path.resolve().parents:
-                storage_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+            if root not in path.parents or not path.is_file():
+                raise ValueError("private image not found")
+        except (OSError, ValueError):
+            raise HTTPException(status_code=404, detail="项目私有图像文件不可用") from None
+        return FileResponse(path, media_type=image.mime_type, filename=f"evidence-{image.id}.png")
+
+
+@app.post("/api/projects/{project_id}/images/{image_asset_id}/privacy-review")
+def review_resource_image_privacy(project_id: str, image_asset_id: str, payload: ImagePrivacyReviewInput) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        image = session.get(ImageAssetRecord, image_asset_id)
+        if image is None or image.project_id != project_id:
+            raise HTTPException(status_code=404, detail="图像证据不存在")
+        try:
+            result = review_image_privacy(
+                session, asset=image, decision=payload.decision, reviewed_by=payload.reviewed_by, comment=payload.comment,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="image_privacy_reviewed")
+        return {"image": result}
+
+
+@app.post("/api/projects/{project_id}/images/search")
+def search_project_image_evidence(project_id: str, payload: ImageEvidenceQueryInput) -> dict[str, object]:
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        # PostgreSQL is the authorization source of truth. The Worker may
+        # separately accelerate exactly this reviewed evidence with Milvus.
+        return {"project_id": project_id, "results": search_image_evidence(session, project_id=project_id, query=payload.query.strip(), limit=payload.limit), "scope": "reviewed_project_private_image_evidence"}
+
+
+@app.delete("/api/projects/{project_id}/resources/{resource_id}", status_code=status.HTTP_202_ACCEPTED)
+def delete_resource(
+    project_id: str, resource_id: str, payload: TrashMoveInput | None = Body(default=None),
+) -> dict[str, object]:
+    """Move a knowledge source to the project recycle bin.
+
+    PostgreSQL state changes inside this request, so RAG/Agent authorization
+    closes immediately.  Vector and image projections are removed by the
+    durable Worker outbox rather than being mistaken for source-of-truth data.
+    """
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            entry = trash_object(
+                session, project_id=project_id, object_type="knowledge_resource", object_id=resource_id,
+                reason=(payload.reason if payload else ""),
+            )
+        except LookupError:
+            raise HTTPException(status_code=404, detail="知识资源不存在") from None
+        except TrashConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="knowledge_resource_trashed")
+        return {"trash_entry": trash_entry_dict(session, entry)}
+
+
+@app.get("/api/projects/{project_id}/trash")
+def list_project_trash(project_id: str, include_history: bool = False) -> dict[str, object]:
+    """Return safe lifecycle metadata only; never source content or paths."""
+    with SessionLocal() as session:
+        _project_or_404(session, project_id)
+        entries = list_trash_entries(session, project_id=project_id, include_history=include_history)
+        return {
+            "entries": [trash_entry_dict(session, entry) for entry in entries],
+            "policy": {
+                "permanent_confirmation": PERMANENT_CONFIRMATION,
+                "auto_purge_days": trash_retention_days(),
+                "automatic_purge_enabled": trash_retention_days() > 0,
+            },
+        }
+
+
+@app.post("/api/projects/{project_id}/trash/{trash_entry_id}/restore")
+def restore_project_trash(project_id: str, trash_entry_id: str) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            entry = restore_object(session, project_id=project_id, trash_entry_id=trash_entry_id)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="回收站条目不存在") from None
+        except TrashConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="trash_object_restored")
+        return {"trash_entry": trash_entry_dict(session, entry)}
+
+
+@app.post("/api/projects/{project_id}/trash/{trash_entry_id}/purge", status_code=status.HTTP_202_ACCEPTED)
+def purge_project_trash(project_id: str, trash_entry_id: str, payload: TrashPurgeInput) -> dict[str, object]:
+    if payload.confirmation != PERMANENT_CONFIRMATION:
+        raise HTTPException(status_code=409, detail="永久清除确认文本不匹配")
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            entry = request_purge(
+                session, project_id=project_id, trash_entry_id=trash_entry_id,
+                remove_downstream_artifacts=payload.remove_downstream_artifacts,
+            )
+        except LookupError:
+            raise HTTPException(status_code=404, detail="回收站条目不存在") from None
+        except TrashConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="trash_object_purge_requested")
+        return {"trash_entry": trash_entry_dict(session, entry)}
+
+
+@app.post("/api/projects/{project_id}/trash/empty", status_code=status.HTTP_202_ACCEPTED)
+def empty_project_trash(project_id: str, payload: TrashPurgeInput) -> dict[str, object]:
+    if payload.confirmation != PERMANENT_CONFIRMATION:
+        raise HTTPException(status_code=409, detail="永久清空确认文本不匹配")
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            entries = request_empty_trash(
+                session, project_id=project_id,
+                remove_downstream_artifacts=payload.remove_downstream_artifacts,
+            )
+        except TrashConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="trash_emptied_requested")
+        return {"purged_count": len(entries), "entries": [trash_entry_dict(session, item) for item in entries]}
 
 
 @app.post("/api/projects/{project_id}/knowledge/reindex")
@@ -3337,8 +3583,29 @@ async def upload_dataset(
 def list_datasets(project_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _project_or_404(session, project_id)
-        rows = session.scalars(select(DatasetRecord).where(DatasetRecord.project_id == project_id).order_by(DatasetRecord.created_at)).all()
+        rows = session.scalars(select(DatasetRecord).where(
+            DatasetRecord.project_id == project_id, active_filter(DatasetRecord),
+        ).order_by(DatasetRecord.created_at)).all()
         return {"datasets": [_dataset_dict(item) for item in rows]}
+
+
+@app.delete("/api/projects/{project_id}/datasets/{dataset_id}", status_code=status.HTTP_202_ACCEPTED)
+def delete_dataset(
+    project_id: str, dataset_id: str, payload: TrashMoveInput | None = Body(default=None),
+) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            entry = trash_object(
+                session, project_id=project_id, object_type="dataset", object_id=dataset_id,
+                reason=(payload.reason if payload else ""),
+            )
+        except LookupError:
+            raise HTTPException(status_code=404, detail="数据集不存在") from None
+        except TrashConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="dataset_trashed")
+        return {"trash_entry": trash_entry_dict(session, entry)}
 
 
 @app.get("/api/projects/{project_id}/dataset-folders")
@@ -3347,12 +3614,12 @@ def list_dataset_folders(project_id: str) -> dict[str, list[dict[str, object]]]:
         _project_or_404(session, project_id)
         folders = list(session.scalars(
             select(DatasetFolderRecord)
-            .where(DatasetFolderRecord.project_id == project_id)
+            .where(DatasetFolderRecord.project_id == project_id, active_filter(DatasetFolderRecord))
             .order_by(DatasetFolderRecord.created_at)
         ))
         counts = dict(session.execute(
             select(DatasetRecord.folder_id, func.count(DatasetRecord.id))
-            .where(DatasetRecord.project_id == project_id)
+            .where(DatasetRecord.project_id == project_id, active_filter(DatasetRecord))
             .group_by(DatasetRecord.folder_id)
         ).all())
         return {"folders": [_dataset_folder_dict(item, int(counts.get(item.id, 0))) for item in folders]}
@@ -3407,23 +3674,23 @@ def rename_dataset_folder(project_id: str, folder_id: str, payload: DatasetFolde
         return {"folder": _dataset_folder_dict(folder, int(count))}
 
 
-@app.delete("/api/projects/{project_id}/dataset-folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_dataset_folder(project_id: str, folder_id: str) -> Response:
+@app.delete("/api/projects/{project_id}/dataset-folders/{folder_id}", status_code=status.HTTP_202_ACCEPTED)
+def delete_dataset_folder(
+    project_id: str, folder_id: str, payload: TrashMoveInput | None = Body(default=None),
+) -> dict[str, object]:
     with SessionLocal.begin() as session:
-        folder = _dataset_folder_or_404(session, project_id, folder_id)
-        members = list(session.scalars(
-            select(DatasetRecord).where(
-                DatasetRecord.project_id == project_id,
-                DatasetRecord.folder_id == folder.id,
+        _project_or_404(session, project_id)
+        try:
+            entry = trash_object(
+                session, project_id=project_id, object_type="dataset_folder", object_id=folder_id,
+                reason=(payload.reason if payload else ""),
             )
-        ))
-        for dataset in members:
-            dataset.folder_id = None
-            _record_dataset_artifacts(session, dataset, json.loads(dataset.profile_json), reason="dataset_folder_deleted")
-        _record_dataset_folder_artifact(session, folder, reason="dataset_folder_deleted", state="deleted")
-        session.delete(folder)
-        persist_project_state(session, project_id, reason="dataset_folder_deleted")
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+        except LookupError:
+            raise HTTPException(status_code=404, detail="数据文件夹不存在") from None
+        except TrashConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="dataset_folder_trashed")
+        return {"trash_entry": trash_entry_dict(session, entry)}
 
 
 @app.put("/api/projects/{project_id}/datasets/{dataset_id}/folder")
@@ -3431,7 +3698,7 @@ def assign_dataset_folder(project_id: str, dataset_id: str, payload: DatasetFold
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
         dataset = session.get(DatasetRecord, dataset_id)
-        if dataset is None or dataset.project_id != project_id:
+        if dataset is None or dataset.project_id != project_id or not is_active(dataset):
             raise HTTPException(status_code=404, detail="数据集不存在")
         if payload.folder_id:
             _dataset_folder_or_404(session, project_id, payload.folder_id)
@@ -3468,7 +3735,9 @@ def list_data_bundles(project_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _project_or_404(session, project_id)
         rows = session.scalars(
-            select(DataBundleRecord).where(DataBundleRecord.project_id == project_id).order_by(DataBundleRecord.updated_at.desc())
+            select(DataBundleRecord).where(
+                DataBundleRecord.project_id == project_id, active_filter(DataBundleRecord),
+            ).order_by(DataBundleRecord.updated_at.desc())
         ).all()
         return {"data_bundles": [_data_bundle_dict(session, row) for row in rows]}
 
@@ -3501,6 +3770,25 @@ def update_data_bundle(project_id: str, data_bundle_id: str, payload: DataBundle
         return {"data_bundle": _data_bundle_dict(session, bundle)}
 
 
+@app.delete("/api/projects/{project_id}/data-bundles/{data_bundle_id}", status_code=status.HTTP_202_ACCEPTED)
+def delete_data_bundle(
+    project_id: str, data_bundle_id: str, payload: TrashMoveInput | None = Body(default=None),
+) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            entry = trash_object(
+                session, project_id=project_id, object_type="data_bundle", object_id=data_bundle_id,
+                reason=(payload.reason if payload else ""),
+            )
+        except LookupError:
+            raise HTTPException(status_code=404, detail="数据包不存在") from None
+        except TrashConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="data_bundle_trashed")
+        return {"trash_entry": trash_entry_dict(session, entry)}
+
+
 @app.post("/api/projects/{project_id}/data-bundles/{data_bundle_id}/validate")
 def validate_data_bundle(project_id: str, data_bundle_id: str) -> dict[str, object]:
     """Perform an aggregate-only preflight.  Worker repeats it before execution."""
@@ -3517,7 +3805,10 @@ def validate_data_bundle(project_id: str, data_bundle_id: str) -> dict[str, obje
             )
         except DataBundleError as exc:
             bundle.status = "needs_validation"
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            # A referenced dataset is recoverable, not malformed input.  The
+            # researcher must restore it before retrying this same bundle.
+            code = 409 if "回收站" in str(exc) or "永久清除" in str(exc) else 422
+            raise HTTPException(status_code=code, detail=str(exc)) from exc
         previous = session.scalar(
             select(func.max(BundleValidationReportRecord.version)).where(BundleValidationReportRecord.data_bundle_id == bundle.id)
         ) or 0
@@ -3642,7 +3933,9 @@ def list_composite_plans(project_id: str) -> dict[str, object]:
     with SessionLocal() as session:
         _project_or_404(session, project_id)
         rows = session.scalars(
-            select(CompositeAnalysisPlanRecord).where(CompositeAnalysisPlanRecord.project_id == project_id)
+            select(CompositeAnalysisPlanRecord).where(
+                CompositeAnalysisPlanRecord.project_id == project_id, active_filter(CompositeAnalysisPlanRecord),
+            )
             .order_by(CompositeAnalysisPlanRecord.updated_at.desc())
         ).all()
         return {"composite_plans": [_composite_plan_dict(session, row) for row in rows]}
@@ -3653,6 +3946,25 @@ def get_composite_plan(project_id: str, composite_plan_id: str) -> dict[str, obj
     with SessionLocal() as session:
         row = _composite_plan_or_404(session, project_id, composite_plan_id)
         return {"composite_plan": _composite_plan_dict(session, row)}
+
+
+@app.delete("/api/projects/{project_id}/composite-plans/{composite_plan_id}", status_code=status.HTTP_202_ACCEPTED)
+def delete_composite_plan(
+    project_id: str, composite_plan_id: str, payload: TrashMoveInput | None = Body(default=None),
+) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            entry = trash_object(
+                session, project_id=project_id, object_type="composite_analysis_plan", object_id=composite_plan_id,
+                reason=(payload.reason if payload else ""),
+            )
+        except LookupError:
+            raise HTTPException(status_code=404, detail="组合统计方案不存在") from None
+        except TrashConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="composite_plan_trashed")
+        return {"trash_entry": trash_entry_dict(session, entry)}
 
 
 @app.post("/api/projects/{project_id}/composite-plans/{composite_plan_id}/confirmations")
@@ -3744,7 +4056,7 @@ def list_analysis_modules(project_id: str, dataset_id: str | None = None) -> dic
         dataset_profile = None
         if dataset_id:
             dataset = session.get(DatasetRecord, dataset_id)
-            if dataset is None or dataset.project_id != project_id:
+            if dataset is None or dataset.project_id != project_id or not is_active(dataset):
                 raise HTTPException(status_code=422, detail="数据集不属于当前项目")
             dataset_profile = dataset_profile_from_legacy(
                 json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
@@ -3761,7 +4073,7 @@ def create_plan(project_id: str, payload: PlanInput) -> dict[str, object]:
         _project_or_404(session, project_id)
         if payload.dataset_id:
             dataset = session.get(DatasetRecord, payload.dataset_id)
-            if dataset is None or dataset.project_id != project_id:
+            if dataset is None or dataset.project_id != project_id or not is_active(dataset):
                 raise HTTPException(status_code=422, detail="数据集不属于当前项目")
         plan = PlanRecord(id=_id(), project_id=project_id, research_question=payload.research_question.strip(), dataset_id=payload.dataset_id,
                           config_json=json.dumps(payload.config, ensure_ascii=False))
@@ -3773,11 +4085,32 @@ def create_plan(project_id: str, payload: PlanInput) -> dict[str, object]:
     return _plan_dict(plan)
 
 
+@app.delete("/api/projects/{project_id}/plans/{plan_id}", status_code=status.HTTP_202_ACCEPTED)
+def delete_plan(
+    project_id: str, plan_id: str, payload: TrashMoveInput | None = Body(default=None),
+) -> dict[str, object]:
+    with SessionLocal.begin() as session:
+        _project_or_404(session, project_id)
+        try:
+            entry = trash_object(
+                session, project_id=project_id, object_type="analysis_plan", object_id=plan_id,
+                reason=(payload.reason if payload else ""),
+            )
+        except LookupError:
+            raise HTTPException(status_code=404, detail="分析方案不存在") from None
+        except TrashConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        persist_project_state(session, project_id, reason="analysis_plan_trashed")
+        return {"trash_entry": trash_entry_dict(session, entry)}
+
+
 @app.get("/api/projects/{project_id}/plans")
 def list_plans(project_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _project_or_404(session, project_id)
-        rows = session.scalars(select(PlanRecord).where(PlanRecord.project_id == project_id).order_by(PlanRecord.created_at.desc())).all()
+        rows = session.scalars(select(PlanRecord).where(
+            PlanRecord.project_id == project_id, active_filter(PlanRecord),
+        ).order_by(PlanRecord.created_at.desc())).all()
         return {"plans": [_plan_dict(row) for row in rows]}
 
 
@@ -3786,7 +4119,7 @@ def update_plan(plan_id: str, payload: PlanUpdateInput) -> dict[str, object]:
     """Save edits made in the form-based plan reviewer before explicit confirmation."""
     with SessionLocal.begin() as session:
         plan = session.get(PlanRecord, plan_id)
-        if plan is None:
+        if plan is None or not is_active(plan):
             raise HTTPException(status_code=404, detail="分析方案不存在")
         if plan.status == "confirmed":
             raise HTTPException(status_code=409, detail="已确认方案不可直接编辑；请创建新方案")
@@ -3819,7 +4152,7 @@ def save_module_plan_form(project_id: str, plan_id: str, payload: ModuleFormInpu
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
         plan = session.get(PlanRecord, plan_id)
-        if plan is None or plan.project_id != project_id:
+        if plan is None or plan.project_id != project_id or not is_active(plan):
             raise HTTPException(status_code=404, detail="分析方案不存在")
         if plan.status == "confirmed":
             raise HTTPException(status_code=409, detail="已确认方案不可编辑；请创建新方案版本")
@@ -3827,7 +4160,7 @@ def save_module_plan_form(project_id: str, plan_id: str, payload: ModuleFormInpu
         if not target_dataset_id:
             raise HTTPException(status_code=422, detail="模块化统计方案必须先关联已盘点数据集")
         dataset = session.get(DatasetRecord, target_dataset_id)
-        if dataset is None or dataset.project_id != project_id:
+        if dataset is None or dataset.project_id != project_id or not is_active(dataset):
             raise HTTPException(status_code=422, detail="方案关联的数据集不属于当前项目")
         profile = dataset_profile_from_legacy(
             json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256,
@@ -3915,7 +4248,7 @@ def _run_dict(run: RunRecord) -> dict[str, object]:
 def recommend_plan(plan_id: str) -> dict[str, object]:
     with SessionLocal.begin() as session:
         plan = session.get(PlanRecord, plan_id)
-        if plan is None:
+        if plan is None or not is_active(plan):
             raise HTTPException(status_code=404, detail="分析方案不存在")
         if not plan.dataset_id:
             raise HTTPException(status_code=422, detail="生成统计建议前必须选择数据集")
@@ -3959,7 +4292,7 @@ def validate_analysis_plan(plan_id: str) -> dict[str, object]:
     """Run the deterministic gate without granting execution permission."""
     with SessionLocal.begin() as session:
         plan = session.get(PlanRecord, plan_id)
-        if plan is None:
+        if plan is None or not is_active(plan):
             raise HTTPException(status_code=404, detail="分析方案不存在")
         if plan.status == "confirmed":
             raise HTTPException(status_code=409, detail="已确认方案不可重新校验；请先创建新版本")
@@ -3980,7 +4313,7 @@ def validate_analysis_plan(plan_id: str) -> dict[str, object]:
 def create_run(plan_id: str) -> dict[str, object]:
     with SessionLocal.begin() as session:
         plan = session.get(PlanRecord, plan_id)
-        if plan is None:
+        if plan is None or not is_active(plan):
             raise HTTPException(status_code=404, detail="分析方案不存在")
         if plan.status != "confirmed":
             raise HTTPException(status_code=409, detail="只有已确认的方案才可执行")
@@ -4013,7 +4346,7 @@ def list_project_runs(project_id: str) -> dict[str, list[dict[str, object]]]:
         _project_or_404(session, project_id)
         rows = session.scalars(
             select(RunRecord).join(PlanRecord, RunRecord.plan_id == PlanRecord.id)
-            .where(PlanRecord.project_id == project_id).order_by(RunRecord.created_at.desc())
+            .where(PlanRecord.project_id == project_id, active_filter(PlanRecord)).order_by(RunRecord.created_at.desc())
         ).all()
         return {"runs": [_run_dict(run) for run in rows]}
 
@@ -4022,7 +4355,9 @@ def list_project_runs(project_id: str) -> dict[str, list[dict[str, object]]]:
 def get_run(run_id: str) -> dict[str, object]:
     with SessionLocal() as session:
         run = session.get(RunRecord, run_id)
-        if run is None:
+        plan = session.get(PlanRecord, run.plan_id) if run is not None else None
+        dataset = session.get(DatasetRecord, plan.dataset_id) if plan is not None and plan.dataset_id else None
+        if run is None or plan is None or not is_active(plan) or (dataset is not None and not is_active(dataset)):
             raise HTTPException(status_code=404, detail="运行记录不存在")
         return _run_dict(run)
 

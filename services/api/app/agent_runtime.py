@@ -114,10 +114,28 @@ def _tool_search(
     *,
     top_k: int | None = None,
     on_step: Any | None = None,
+    image_searcher: Any | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     result = run_rag(project_id, message, chunks, top_k=top_k, on_step=on_step)
     trace = result["trace"]
     docs = result["results"]
+    # Visual assets are never injected as binaries.  The request-scoped
+    # callback supplies only privacy-eligible OCR/caption/tag evidence that
+    # already has a page/anchor citation.  Treat it as a distinct source type
+    # rather than silently mixing it into document chunks.
+    visual_hits = image_searcher(message, top_k or 8) if image_searcher is not None else []
+    visual_docs = [{
+        "id": f"image-evidence:{item.get('id')}", "resource_id": item.get("resource_id"),
+        "filename": "图片证据", "file_type": "IMAGE_EVIDENCE", "section": item.get("kind", "image"),
+        "page_number": (item.get("citation") or {}).get("page"), "text": item.get("text", ""),
+        "score": item.get("score", 0), "chunk_level": 3, "citation": item.get("citation"),
+        "evidence_type": (item.get("citation") or {}).get("evidence_type"),
+    } for item in visual_hits if isinstance(item, dict)]
+    docs = [*docs, *visual_docs]
+    trace["multimodal_evidence"] = {
+        "enabled": image_searcher is not None, "retrieved_count": len(visual_docs),
+        "citation_types": sorted({str(item.get("evidence_type")) for item in visual_docs if item.get("evidence_type")}),
+    }
     return trace, docs
 
 
@@ -162,6 +180,7 @@ def _offline_reply(
     reproduction_plan_creator: Any | None = None,
     memory_proposal_creator: Any | None = None,
     session_id: str | None = None,
+    image_searcher: Any | None = None,
 ) -> AgentReply:
     if _safe_execution_request(message):
         return AgentReply(
@@ -179,7 +198,7 @@ def _offline_reply(
         )
     if _needs_knowledge(message) or pending_hitl:
         evidence_top_k = 18 if _direct_evidence_question(message) else None
-        trace, docs = _tool_search(project_id, message, chunks, top_k=evidence_top_k)
+        trace, docs = _tool_search(project_id, message, chunks, top_k=evidence_top_k, image_searcher=image_searcher)
         if trace.get("retrieval_status") in {"clarify", "scope_select"}:
             hitl = {
                 "original_question": message,
@@ -237,6 +256,7 @@ def _model_agent_reply(
     on_event: Any | None = None,
     on_token: Any | None = None,
     model_context: ModelCallContext | None = None,
+    image_searcher: Any | None = None,
 ) -> AgentReply:
     """Use LangChain create_agent when enabled; fall back on any model/tool error.
 
@@ -274,7 +294,7 @@ def _model_agent_reply(
         if not allow("search_knowledge_base"):
             return _tool_observation("本轮工具调用预算已用尽，请基于已有证据给出结论。", status="warning")
         emit("retrieval_started", tool="search_knowledge_base")
-        trace, docs = _tool_search(project_id, query, chunks, on_step=on_event)
+        trace, docs = _tool_search(project_id, query, chunks, on_step=on_event, image_searcher=image_searcher)
         traces.append(trace)
         sources.extend(docs[:8])
         emit("tool_call", name="search_knowledge_base", status="completed")
@@ -551,13 +571,14 @@ def respond(
     reproduction_plan_creator: Any | None = None,
     memory_proposal_creator: Any | None = None,
     session_id: str | None = None,
+    image_searcher: Any | None = None,
 ) -> AgentReply:
     if _safe_execution_request(message):
         return _offline_reply(project_id, message, chunks, pending_hitl=pending_hitl, project_context=project_context, draft_creator=draft_creator,
-                              memory_proposal_creator=memory_proposal_creator)
+                              memory_proposal_creator=memory_proposal_creator, image_searcher=image_searcher)
     if _direct_evidence_question(message):
         return _offline_reply(project_id, message, chunks, pending_hitl=pending_hitl, project_context=project_context, draft_creator=draft_creator,
-                              memory_proposal_creator=memory_proposal_creator)
+                              memory_proposal_creator=memory_proposal_creator, image_searcher=image_searcher)
     if _model_available() and not pending_hitl:
         try:
             return _model_agent_reply(
@@ -566,14 +587,15 @@ def respond(
                 reproduction_plan_creator=reproduction_plan_creator,
                 memory_proposal_creator=memory_proposal_creator,
                 model_context=ModelCallContext(project_id=project_id, session_id=session_id),
+                image_searcher=image_searcher,
             )
         except Exception:
             # Do not expose provider internals or keys. Trace remains truthful
             # through the deterministic tool path.
             return _offline_reply(project_id, message, chunks, project_context=project_context, draft_creator=draft_creator,
-                                  memory_proposal_creator=memory_proposal_creator)
+                                  memory_proposal_creator=memory_proposal_creator, image_searcher=image_searcher)
     return _offline_reply(project_id, message, chunks, pending_hitl=pending_hitl, project_context=project_context, draft_creator=draft_creator,
-                          memory_proposal_creator=memory_proposal_creator)
+                          memory_proposal_creator=memory_proposal_creator, image_searcher=image_searcher)
 
 
 def stream_reply(
@@ -591,6 +613,7 @@ def stream_reply(
     memory_proposal_creator: Any | None = None,
     memory_trace: dict[str, Any] | None = None,
     session_id: str | None = None,
+    image_searcher: Any | None = None,
 ) -> Iterator[dict[str, Any]]:
     """SuperMew-style request stream: run the Agent in a worker thread and
     relay retrieval/tool events immediately while it is still answering.
@@ -630,6 +653,7 @@ def stream_reply(
                     memory_proposal_creator=memory_proposal_creator,
                     on_token=lambda token: emit(_events("content", content=token)),
                     model_context=ModelCallContext(project_id=project_id, session_id=session_id),
+                    image_searcher=image_searcher,
                 )
                 holder["content_streamed"] = True
             else:
@@ -641,7 +665,7 @@ def stream_reply(
                 holder["reply"] = _offline_reply(
                     project_id, message, chunks, pending_hitl=pending_hitl,
                     project_context=project_context, draft_creator=draft_creator,
-                    memory_proposal_creator=memory_proposal_creator,
+                    memory_proposal_creator=memory_proposal_creator, image_searcher=image_searcher,
                 )
                 if offline_search:
                     emit(_events("tool_call", name="search_knowledge_base", status="completed"))
@@ -649,7 +673,7 @@ def stream_reply(
             holder["reply"] = _offline_reply(
                 project_id, message, chunks, pending_hitl=pending_hitl,
                 project_context=project_context, draft_creator=draft_creator,
-                memory_proposal_creator=memory_proposal_creator,
+                memory_proposal_creator=memory_proposal_creator, image_searcher=image_searcher,
             )
             holder["content_streamed"] = False
         finally:

@@ -69,6 +69,21 @@ async function saveModuleForm(payload: ModuleFormState & { dataset_id: string })
   finally { saving.value = false }
 }
 
+async function trashPlan() {
+  if (!selected.value || !reviewed.value || saving.value) return
+  const plan = reviewed.value
+  if (!window.confirm(`将此统计方案移入回收站？它会立即退出审阅与 Worker 执行范围，之后可以恢复。`)) return
+  saving.value = true
+  try {
+    await request(`/api/projects/${selected.value.id}/plans/${plan.id}`, { method: 'DELETE' })
+    reviewed.value = null
+    await workspace.refreshCurrentProject()
+    if (workspace.plans[0]) edit(workspace.plans[0])
+    workspace.notice = '统计方案已移入回收站。'
+  } catch (error) { workspace.notice = error instanceof Error ? error.message : '移入回收站失败。' }
+  finally { saving.value = false }
+}
+
 watch([selected, datasets, activeDataset], loadCatalogue, { immediate: true })
 watch(plans, (items) => { if (!reviewed.value && items[0]) edit(items[0]) }, { immediate: true })
 </script>
@@ -88,7 +103,7 @@ watch(plans, (items) => { if (!reviewed.value && items[0]) edit(items[0]) }, { i
     <div v-else class="plan-layout module-plan-layout">
       <aside class="plan-list"><div class="plan-list-heading"><span>方案草案</span><small>{{ plans.length }}</small></div><button v-for="plan in plans" :key="plan.id" :class="{ active: reviewed?.id === plan.id }" type="button" @click="edit(plan)"><strong>{{ plan.research_question }}</strong><span><small><AppIcon :name="plan.status === 'confirmed' ? 'success' : plan.config?.module_form_validation?.valid ? 'review' : 'validation'" :size="13" />{{ plan.status === 'confirmed' ? '已确认' : plan.config?.module_form_validation?.valid ? '待确认' : '待补充' }}</small><em>{{ plan.config?.module_form?.selected_modules?.length || 0 }} 模块</em></span></button><p v-if="!plans.length">创建研究问题后，会生成一个可审阅方案草案。</p></aside>
 
-      <section class="plan-review module-review"><div v-if="loadingCatalogue" class="module-catalog-loading"><AppIcon name="running" :size="19" />正在读取医学统计 Skill 模块目录…</div><div v-else-if="!reviewed" class="module-editor-empty"><AppIcon name="review" :size="24" /><h4>{{ title }}</h4><p>在上方填写研究问题并关联数据集，即可进入模块化方案编排。</p></div><ModulePlanEditor v-else-if="activeDataset && catalogue.modules.length" :key="`${reviewed.id}-${activeDataset.id}`" :plan="reviewed" :dataset="activeDataset" :datasets="datasets" :catalogue="catalogue" :saving="saving" @save="saveModuleForm" @change-dataset="selectedDatasetId = $event" /></section>
+      <section class="plan-review module-review"><div v-if="loadingCatalogue" class="module-catalog-loading"><AppIcon name="running" :size="19" />正在读取医学统计 Skill 模块目录…</div><div v-else-if="!reviewed" class="module-editor-empty"><AppIcon name="review" :size="24" /><h4>{{ title }}</h4><p>在上方填写研究问题并关联数据集，即可进入模块化方案编排。</p></div><template v-else><div class="plan-lifecycle-actions"><span>此方案的运行记录与版本审计会保留在项目内。</span><button type="button" class="secondary danger-action" :disabled="saving" @click="trashPlan"><AppIcon name="delete" :size="15" />移入回收站</button></div><ModulePlanEditor v-if="activeDataset && catalogue.modules.length" :key="`${reviewed.id}-${activeDataset.id}`" :plan="reviewed" :dataset="activeDataset" :datasets="datasets" :catalogue="catalogue" :saving="saving" @save="saveModuleForm" @change-dataset="selectedDatasetId = $event" /></template></section>
     </div>
   </section>
 </template>

@@ -1,4 +1,4 @@
-export type View = 'assistant' | 'knowledge' | 'data' | 'plan' | 'runs' | 'results' | 'memory'
+export type View = 'assistant' | 'knowledge' | 'data' | 'plan' | 'runs' | 'results' | 'memory' | 'trash'
 
 export type Project = { id: string; name: string; created_at?: string }
 export type DatasetProfileSummary = {
@@ -53,6 +53,13 @@ export type Resource = {
   index_status?: 'pending' | 'indexed'; method_profile_status?: 'not_generated' | 'completed'
   parse_status?: string; parse_quality?: { mean_quality_score?: number; ocr_status?: string; ocr_required_pages?: number[] }
 }
+export type TrashOperation = { operation: 'deindex' | 'reindex' | 'purge'; status: 'queued' | 'retrying' | 'deferred' | 'completed' | 'failed'; attempts: number; error_message?: string | null }
+export type TrashEntry = {
+  id: string; project_id: string; object_type: 'knowledge_resource' | 'dataset' | 'dataset_folder' | 'data_bundle' | 'composite_analysis_plan' | 'analysis_plan'
+  object_id: string; display_name: string; status: 'trashed' | 'restoring' | 'restored' | 'purging' | 'purged'; reason?: string
+  dependencies: Record<string, number>; storage: { managed_files: number }; deleted_at: string; purge_after?: string | null; restored_at?: string | null; purged_at?: string | null; operations: TrashOperation[]
+}
+export type TrashPolicy = { permanent_confirmation: string; auto_purge_days: number; automatic_purge_enabled: boolean }
 export type ArtifactRef = { artifact_id: string; kind: string; uri?: string; version?: string; sha256?: string; media_type?: string; metadata?: Record<string, any> }
 export type ProjectState = {
   project_id: string; schema_version: 'project-state/v1'; revision?: number; snapshot_id?: string

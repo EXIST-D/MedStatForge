@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { request } from '@/utils/api'
 import type { Resource } from '@/types/workspace'
+import ImageEvidencePanel from './ImageEvidencePanel.vue'
 
 const props = defineProps<{ resources: Resource[]; focusedId?: string }>()
 const opened = ref('')
@@ -54,6 +55,7 @@ watch(() => props.focusedId, (id) => { const item = props.resources.find((resour
         <p v-if="!loading && !chunks.length">此资源暂无可展示文本块。</p>
         <section class="resource-quality"><div><strong>解析版本与方法证据</strong><small>质量 {{ Math.round(resource.parse_quality?.mean_quality_score || 0) }} · {{ resource.parse_quality?.ocr_status || '原生文本' }}<template v-if="resource.parse_quality?.ocr_required_pages?.length"> · {{ resource.parse_quality.ocr_required_pages.length }} 页待 OCR 复核</template></small></div><button type="button" :disabled="evidenceBusy" @click="loadAssertions(resource)">{{ evidenceBusy ? '正在校验…' : '生成 / 刷新断言证据' }}</button></section>
         <p v-if="evidenceError" class="evidence-error">{{ evidenceError }}</p>
+        <ImageEvidencePanel :resource="resource" />
         <section v-if="assertions.length" class="assertion-list"><article v-for="assertion in assertions" :key="assertion.assertion_id" :class="['assertion-row', assertion.status]"><button type="button" @click="toggleAssertion(resource, assertion.assertion_id)"><span :class="['assertion-status', assertion.status]">{{ ({ supported: '已支持', contradicted: '有冲突', insufficient: '证据不足', unknown: '未知' } as Record<string, string>)[assertion.status] || assertion.status }}</span><strong>{{ assertion.statement }}</strong><small>{{ assertion.evidence_links?.length || 0 }} 个来源 · 置信度 {{ Math.round((assertion.confidence || 0) * 100) }}%</small></button><div v-if="assertionDetails[assertion.assertion_id]" class="assertion-evidence"><article v-for="evidence in assertionDetails[assertion.assertion_id]" :key="`${evidence.chunk_id}-${evidence.stance}`"><span>{{ evidence.stance === 'contradicts' ? '反证' : '支持' }} · 页 {{ evidence.page || '—' }} · {{ evidence.section || '未分节' }}</span><p>{{ evidence.excerpt }}</p></article></div></article></section>
       </div>
     </article>

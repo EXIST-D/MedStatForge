@@ -55,6 +55,10 @@ services:
       EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
       OCR_SERVICE_URL: ${OCR_SERVICE_URL:-http://ocr:8090}
       OCR_TIMEOUT_SECONDS: ${OCR_TIMEOUT_SECONDS:-45}
+      # Visual analysis is a separate, local-only service. The API receives
+      # only sanitised evidence after its privacy gate, never original images.
+      VISION_SERVICE_URL: ${VISION_SERVICE_URL:-http://vision:8091}
+      VISION_TIMEOUT_SECONDS: ${VISION_TIMEOUT_SECONDS:-75}
       RERANK_BINDING_HOST: ${RERANK_BINDING_HOST:-}
       RERANK_API_KEY: ${RERANK_API_KEY:-}
       RERANK_MODEL: ${RERANK_MODEL:-}
@@ -75,6 +79,7 @@ services:
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-medstatforge-graph-local}
       MEMORY_GRAPH_TIMEOUT_SECONDS: ${MEMORY_GRAPH_TIMEOUT_SECONDS:-5}
       STORAGE_ROOT: /var/lib/medstatforge
+      TRASH_AUTO_PURGE_DAYS: ${TRASH_AUTO_PURGE_DAYS:-0}
       CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
     volumes:
       - project_data:/var/lib/medstatforge
@@ -88,6 +93,8 @@ services:
       embedding:
         condition: service_started
       ocr:
+        condition: service_started
+      vision:
         condition: service_started
       neo4j:
         condition: service_started
@@ -132,6 +139,52 @@ services:
       timeout: 5s
       retries: 8
 
+  vision:
+    image: medstatforge-vision:latest
+    build:
+      context: .
+      dockerfile: services/vision/Dockerfile
+    environment:
+      STORAGE_ROOT: /var/lib/medstatforge
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+      MODELSCOPE_CACHE: /models/modelscope
+      VISION_MODEL_ENABLED: ${VISION_MODEL_ENABLED:-true}
+      # Downloads are intentionally opt-in: an upload must never wait for a
+      # multi-hundred-MB model. Cached local models are used automatically.
+      VISION_ALLOW_MODEL_DOWNLOAD: ${VISION_ALLOW_MODEL_DOWNLOAD:-false}
+      VISION_CAPTION_MODEL: ${VISION_CAPTION_MODEL:-Salesforce/blip-image-captioning-base}
+      VISION_CLASSIFIER_MODEL: ${VISION_CLASSIFIER_MODEL:-openai/clip-vit-base-patch32}
+    volumes:
+      # A visual model can inspect only the private image storage and has no
+      # write mount. Its model cache is a separate local Docker volume.
+      - project_data:/var/lib/medstatforge:ro
+      - vision_model_cache:/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+
+  # An explicit maintenance task for the optional local caption/CLIP weights.
+  # It never mounts project documents and does not start as part of a normal
+  # compose up; run with: docker compose --profile model-prewarm run --rm vision-model-prewarm
+  vision-model-prewarm:
+    profiles: ["model-prewarm"]
+    image: medstatforge-vision:latest
+    build:
+      context: .
+      dockerfile: services/vision/Dockerfile
+    environment:
+      VISION_ALLOW_MODEL_DOWNLOAD: "true"
+      VISION_MODEL_ENABLED: "true"
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+      MODELSCOPE_CACHE: /models/modelscope
+      VISION_CAPTION_MODEL: ${VISION_CAPTION_MODEL:-Salesforce/blip-image-captioning-base}
+      VISION_CLASSIFIER_MODEL: ${VISION_CLASSIFIER_MODEL:-openai/clip-vit-base-patch32}
+    volumes:
+      - vision_model_cache:/models
+    command: ["python", "prewarm.py"]
+
   worker:
     build:
       context: .
@@ -142,8 +195,11 @@ services:
       DATABASE_URL: postgresql+psycopg://medstatforge:medstatforge@postgres:5432/medstatforge
       REDIS_URL: redis://redis:6379/0
       STORAGE_ROOT: /var/lib/medstatforge
+      TRASH_AUTO_PURGE_DAYS: ${TRASH_AUTO_PURGE_DAYS:-0}
       MILVUS_ENABLED: "true"
       MILVUS_URI: http://milvus:19530
+      VISION_SERVICE_URL: ${VISION_SERVICE_URL:-http://vision:8091}
+      VISION_TIMEOUT_SECONDS: ${VISION_TIMEOUT_SECONDS:-75}
       MEMORY_GRAPH_ENABLED: ${MEMORY_GRAPH_ENABLED:-true}
       NEO4J_URI: ${NEO4J_URI:-bolt://neo4j:7687}
       NEO4J_USERNAME: ${NEO4J_USERNAME:-neo4j}
@@ -161,6 +217,8 @@ services:
       milvus:
         condition: service_started
       neo4j:
+        condition: service_started
+      vision:
         condition: service_started
 
   web:
@@ -263,5 +321,6 @@ volumes:
   minio_data:
   milvus_data:
   embedding_model_cache:
+  vision_model_cache:
   neo4j_data:
   neo4j_logs:
