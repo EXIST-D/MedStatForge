@@ -1,9 +1,17 @@
 export type ReviewTab = 'overview' | 'workflow' | 'artifacts' | 'evidence' | 'trace'
 
 export type ReviewStageId =
-  | 'routing' | 'methodology' | 'data_exploration' | 'method_synthesis'
-  | 'reproduction_mapping' | 'analysis_planning' | 'validation' | 'hitl'
-  | 'execution' | 'interpretation' | 'writing'
+  | 'routing'
+  | 'methodology'
+  | 'data_exploration'
+  | 'method_synthesis'
+  | 'reproduction_mapping'
+  | 'analysis_planning'
+  | 'validation'
+  | 'hitl'
+  | 'execution'
+  | 'interpretation'
+  | 'writing'
 
 export type ReviewStageStatus = 'pending' | 'running' | 'completed' | 'needs_review' | 'failed' | 'cancelled'
 
@@ -11,7 +19,7 @@ export type ReviewStageDefinition = {
   id: ReviewStageId
   title: string
   description: string
-  icon: string
+  icon: import('@/utils/icons').AppIconName
   parallel?: boolean
 }
 

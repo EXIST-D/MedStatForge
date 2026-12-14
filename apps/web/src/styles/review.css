@@ -1,0 +1,455 @@
+/* Non-modal inspector for wide screens */
+.research-review-dock {
+  width: clamp(354px, 27vw, 420px);
+  flex: none;
+  min-width: 0;
+  border-left: 1px solid var(--border);
+  background: var(--rail);
+  overflow-wrap: anywhere;
+  animation: enter 0.18s ease;
+}
+.review-dock-content,
+.history-sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.review-dock-header,
+.review-tabs,
+.review-shortcuts button,
+.workflow-stage-button,
+.artifact-row,
+.artifact-detail-heading,
+.artifact-versions li,
+.trace-timeline li,
+.context-header,
+.context-status,
+.context-section-heading,
+.context-source-card,
+.confidence-card,
+.run-step,
+.workflow-resource-list label,
+.workflow-starter-safety,
+.hitl-safety,
+.hitl-options label,
+.review-packet-heading,
+.review-ack {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.review-dock-header {
+  min-height: 74px;
+  padding: 16px 16px 16px 22px;
+}
+.review-dock-header h2 {
+  font-size: 18px;
+}
+.review-dock-header > :first-child {
+  flex: 1;
+}
+.review-dock-header p {
+  font-size: 12px;
+}
+.review-dock-header i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  margin-right: 6px;
+}
+.review-dock-header i.running {
+  background: var(--green);
+}
+.review-dock-header i.warning {
+  background: var(--warning);
+}
+.history-sidebar .search-field {
+  background: var(--panel);
+  border-color: var(--border);
+  margin: 0 18px 14px;
+}
+.history-list,
+.review-dock-scroll {
+  overflow: auto;
+  padding: 0 16px 28px;
+  overscroll-behavior: contain;
+}
+.history-list button {
+  display: grid;
+  justify-content: stretch;
+  gap: 4px;
+  text-align: left;
+  width: 100%;
+  padding: 13px 12px;
+}
+.history-list button strong {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.history-list button.active,
+.artifact-row.active {
+  background: var(--selected);
+  color: var(--accent);
+}
+.review-tabs {
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  padding: 0 14px 12px;
+}
+.review-tabs button {
+  flex: 1;
+  padding: 8px 2px;
+  flex-direction: column;
+  color: var(--muted);
+  gap: 4px;
+  font-size: 12px;
+}
+.review-tabs button.active {
+  background: var(--panel);
+  box-shadow: var(--lift);
+  color: var(--accent);
+}
+.review-dock-scroll {
+  padding-top: 18px;
+}
+.review-dock-scroll :where(p, li, button) {
+  font-size: 13px;
+}
+.review-dock-scroll :where(h2, h3) {
+  font-size: 16px;
+  color: var(--text);
+}
+.review-dock-scroll small,
+.hitl-options small {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
+}
+.review-overview,
+.artifact-panel,
+.knowledge-context,
+.workflow-starter-body,
+.researcher-review-body,
+.review-packet-question,
+.review-packet-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.review-hero-card,
+.review-attention-card,
+.review-shortcuts,
+.artifact-detail,
+.context-card,
+.context-sources {
+  background: var(--panel);
+  border-radius: var(--radius);
+  padding: 16px;
+  box-shadow: var(--lift);
+}
+.review-empty,
+.context-empty {
+  min-height: 38dvh;
+}
+.review-hero-card p,
+.review-attention-card p,
+.artifact-reason {
+  margin: 8px 0;
+}
+.review-hero-card progress {
+  width: 100%;
+  accent-color: var(--action);
+}
+.review-attention-card {
+  color: var(--warning);
+}
+.review-attention-card button {
+  background: var(--tint);
+  color: var(--accent);
+}
+.review-shortcuts,
+.context-sources {
+  padding: 6px;
+}
+.review-shortcuts button,
+.artifact-row,
+.context-source-card {
+  width: 100%;
+  text-align: left;
+  justify-content: start;
+  padding: 13px 10px;
+}
+.review-shortcuts svg,
+.context-empty-icon,
+.context-source-card svg,
+.trace-node,
+.artifact-row svg,
+.artifact-versions svg,
+.workflow-starter-safety svg,
+.hitl-safety svg,
+.review-packet-heading svg {
+  color: var(--accent);
+}
+.workflow-timeline,
+.artifact-versions,
+.trace-timeline {
+  list-style: none;
+  padding: 0;
+}
+.workflow-stage {
+  position: relative;
+}
+.workflow-stage-button {
+  align-items: start;
+  padding: 10px 0 16px;
+}
+.workflow-stage-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  flex: none;
+  background: var(--panel);
+  color: var(--muted);
+}
+.workflow-stage:not(:last-child) .workflow-connector {
+  position: absolute;
+  left: 16px;
+  top: 24px;
+  bottom: -24px;
+  border-left: 1px solid var(--edge);
+}
+.workflow-stage-copy,
+.artifact-row > span:nth-child(2),
+.context-source-copy,
+.run-step-copy,
+.artifact-versions li div,
+.workflow-resource-list strong {
+  flex: 1;
+  min-width: 0;
+}
+.workflow-stage-meta,
+.artifact-row em,
+.artifact-hash,
+.artifact-versions em,
+.trace-timeline time,
+.context-status,
+.context-section-heading span,
+.context-source-score,
+.run-step time {
+  font-size: 12px;
+  color: var(--muted);
+  text-align: right;
+}
+.is-completed :is(.workflow-stage-icon, em),
+.run-step-dot {
+  color: var(--green);
+}
+.is-running :is(.workflow-stage-icon, em),
+.run-step-dot.active {
+  color: var(--accent);
+}
+.is-needs_review :is(.workflow-stage-icon, em) {
+  color: var(--warning);
+}
+.is-failed :is(.workflow-stage-icon, em) {
+  color: var(--danger);
+}
+.artifact-detail-heading,
+.context-header,
+.context-section-heading {
+  justify-content: space-between;
+}
+.artifact-versions li,
+.run-step,
+.trace-timeline li {
+  padding: 12px 0;
+}
+.trace-timeline time {
+  min-width: 54px;
+}
+.context-status {
+  gap: 5px;
+}
+.confidence-ring {
+  width: 62px;
+  aspect-ratio: 1;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(var(--action) var(--confidence), var(--hover) 0);
+}
+.confidence-ring strong {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  width: 53px;
+  height: 53px;
+  background: var(--panel);
+}
+.review-loading {
+  color: var(--muted);
+  padding: 16px;
+}
+/* Native dialogs keep keyboard focus and restore it on close. */
+.sheet {
+  overscroll-behavior: contain;
+}
+.sheet-body > header {
+  position: sticky;
+  top: -1px;
+  background: var(--panel);
+  z-index: 1;
+  padding: 16px 0;
+  margin: -12px 0 6px;
+}
+.sheet-body > footer {
+  position: sticky;
+  bottom: -1px;
+  flex-wrap: wrap;
+  margin: 14px 0 -14px;
+  padding: 15px 0;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+.sheet-body > header h2 {
+  overflow-wrap: anywhere;
+}
+.sheet:is(.workflow-starter, .hitl-drawer) {
+  width: min(560px, 94vw);
+}
+.sheet.researcher-review-dialog {
+  width: min(720px, 94vw);
+}
+.sheet fieldset {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  min-width: 0;
+  padding: 12px;
+}
+.sheet legend {
+  padding-inline: 6px;
+  font-size: 13px;
+}
+.workflow-resource-list {
+  max-height: 180px;
+  overflow: auto;
+}
+.workflow-resource-list label,
+.hitl-options label {
+  padding: 8px 0;
+  cursor: pointer;
+}
+.workflow-field em {
+  color: var(--muted);
+  font-size: 12px;
+}
+.workflow-starter-safety,
+.hitl-safety,
+.review-packet-question {
+  background: var(--tint);
+  color: var(--body);
+  font-size: 13px;
+  border-radius: 12px;
+  padding: 14px;
+}
+.hitl-intro,
+.hitl-options,
+.hitl-comment,
+.trash-confirmation p,
+.trash-confirmation label {
+  margin-bottom: 14px;
+}
+.researcher-review-body {
+  margin-top: 16px;
+}
+.review-packet-question {
+  gap: 4px;
+}
+.review-packet-question strong {
+  font-size: 16px;
+}
+.review-packet-section {
+  padding: 10px 0 20px;
+  border-bottom: 1px solid var(--border);
+  gap: 12px;
+}
+.review-packet-section ul {
+  padding-left: 20px;
+}
+.review-packet-section li strong {
+  margin-right: 12px;
+}
+.review-packet-heading,
+.review-ack {
+  align-items: start;
+}
+.review-ack {
+  cursor: pointer;
+}
+.review-packet-section.risks svg {
+  color: var(--warning);
+}
+.review-variable-list {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.review-variable-list span {
+  background: var(--soft);
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.review-variable-list small {
+  margin-left: 6px;
+}
+@media (min-width: 1161px) {
+  .panel-scrim {
+    display: none;
+  }
+}
+@media (max-width: 1160px) {
+  .research-review-dock {
+    position: fixed;
+    inset: 0 0 0 auto;
+    width: min(392px, 94vw);
+    z-index: 23;
+    box-shadow: var(--raised);
+  }
+}
+@media (max-width: 480px) {
+  .sheet-body > footer button {
+    font-size: 13px;
+    padding: 9px;
+  }
+  .review-dock-header {
+    min-height: 60px;
+  }
+  .review-dock-scroll {
+    padding: 13px;
+  }
+}
+
+@media (max-width: 370px) {
+  .sheet-body > footer button {
+    flex: 1 1 100%;
+  }
+  .sheet-body > footer {
+    gap: 5px;
+    padding-block: 9px;
+  }
+  .sheet-body > header h2 {
+    font-size: 17px;
+  }
+}

@@ -1,15 +1,33 @@
-# MedStatForge —— 个人 AI 知识库与医学统计助手
+# MedStatForge
 
-> **Med + Stat + Forge**：将私有文献、研究数据与统计方法“锻造”为可检索、可审阅、可确认、可复现的医学研究分析流程。
+面向个人研究者的本地医学科研工作台。用项目文献回答问题，核对引用和数据范围，设计统计方案。研究者确认后，系统调用 R 执行分析，并将结果、图表和审阅记录保存在同一项目中。
 
-MedStatForge 是一个面向单个研究者本地部署的医学科研工作台。它将项目私有知识库、Agent、RAG、多文件数据盘点、医学统计 Skill、人工确认与结果交付连接为一条可追溯的工程链路；它不是仅输出文本答案的通用聊天工具。
+[快速开始](#快速开始) · [工作台预览](#工作台预览) · [首次使用流程](#首次使用流程) · [前端开发指南](apps/web/README.md)
 
-项目采用 Docker Compose 本地编排。除 Docker 外，部署者不需要在宿主机安装 Python、Node.js、R、SPSS、Stata、SAS 或医学统计 Skill。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/assistant-dark.png">
+  <img src="assets/screenshots/assistant.png" alt="MedStatForge 研究助手首页，左侧可切换研究空间和统计分析，中央提供提问框和四种任务模板" width="100%">
+</picture>
+
+## 工作台预览
+
+以一项队列随访研究为例，研究者可以从文献里核对报告要求，比较基线与随访人数，再选择统计方法并审阅结果。下图均使用合成数据，点击可查看大图。
+
+| **知识库** · 查看文档的解析进度与索引状态。 | **研究助手** · 从回答跳转到原文，核对页码和上下文。 |
+| --- | --- |
+| [![知识库中的研究方案、数据字典与随访手册](assets/screenshots/knowledge.png)](assets/screenshots/knowledge.png) | [![研究助手回答中的引用片段与证据侧栏](assets/screenshots/evidence.png)](assets/screenshots/evidence.png) |
+| **数据盘点** · 按文件夹整理随访数据，检查记录数和变量。 | **统计方案** · 选择分析模块，绑定变量并设置输出。 |
+| [![数据盘点中的样本量、字段与变量概览](assets/screenshots/data.png)](assets/screenshots/data.png) | [![统计方案中的描述性统计模块与变量选择](assets/screenshots/plan.png)](assets/screenshots/plan.png) |
+| **运行与审阅** · 确认数据范围、方法和风险后提交执行。 | **结果与交付** · 核查结果和限制，下载图表、报告与交付包。 |
+| [![研究者逐项确认数据范围、统计方法与风险的审阅窗口](assets/screenshots/review.png)](assets/screenshots/review.png) | [![分析样本、诊断结果、可下载文件与研究报告](assets/screenshots/results.png)](assets/screenshots/results.png) |
+
+[查看浅色界面](assets/screenshots/assistant.png) · [查看深色界面](assets/screenshots/assistant-dark.png) · [查看手机布局](assets/screenshots/mobile.png)
 
 ---
 
 ## 目录
 
+- [工作台预览](#工作台预览)
 - [核心功能](#核心功能)
 - [技术栈](#技术栈)
 - [系统架构](#系统架构)
@@ -212,14 +230,14 @@ docker compose up --build -d api worker
 
 ## 首次使用流程
 
-1. **创建项目**：建立一个研究项目。文献、数据集、会话、计划、运行和制品均以项目为边界隔离。
-2. **上传知识材料**：在“知识库”上传论文、指南、量表、编码手册或研究代码，查看上传、解析、章节化、三级分块、父块入库和索引状态。
-3. **上传研究数据**：在“数据集”上传一个或多个数据文件；按需要建立文件夹整理基线、随访、结局或量表资料。页面只显示安全的聚合盘点。
-4. **声明数据包范围**：涉及多个文件时，在“数据包与组合方案”中明确文件角色、连接键、基数、时间关系和变量概念。系统不会擅自猜测或合并数据。
-5. **提出研究问题**：在“研究助手”描述研究需求，或在“统计方案”中选择数据集、统计模块和变量绑定。
-6. **审阅证据与方案**：核对引用来源、检索 Trace、方法综合、可复现映射、变量角色、缺失策略、分析参数、风险提示与待决事项。
-7. **确认并执行**：研究者确认当前方案哈希后，Redis Worker 才会调用医学统计 Skill；Agent 与网页均不能跳过此门。
-8. **审阅结果并交付**：在“结果与交付”查看导入结果、表格、图形、学术报告、Artifact Version 与安全 ZIP 交付包。
+1. 从顶栏打开项目选择器，新建或搜索研究项目。快捷键为 Ctrl / ⌘ K。
+2. 在「知识库」上传论文、指南或量表，查看解析与索引进度。
+3. 在「数据盘点」上传研究数据，可按文件夹整理基线、随访和结局资料。
+4. 涉及多个文件时，进入「数据包与组合」声明文件角色、连接键、基数、时间关系和变量概念。
+5. 在「研究助手」提出问题。可切换到「研究流程」，指定参与研究的文献和数据集。
+6. 在「研究审阅」核对阶段和证据。在「统计方案」选择数据集、统计模块和变量绑定，保存设置。
+7. 在「运行与审阅」独立核对范围、方法和风险。正式确认绑定审阅包哈希，随后提交给 Worker。
+8. 从目标运行打开「结果与交付」，查看表格、图形、学术报告和历史交付包。
 
 ---
 
@@ -254,8 +272,10 @@ MedStatForge/
 │       └── src/
 │           ├── components/               # Chat、知识库、数据、方案、审阅、运行、结果等页面组件
 │           ├── stores/                   # Pinia：项目、会话、知识、审阅与界面状态
+│           ├── styles/                   # 工作台主题、布局与各功能页面样式
 │           ├── types/                    # 前端接口与领域类型
 │           └── utils/                    # API、SSE、Markdown、图标等客户端基础设施
+├── assets/screenshots/                   # README 工作台截图，使用合成数据
 ├── services/
 │   ├── api/                              # FastAPI 后端、RAG、Agent、状态与 API 测试
 │   │   ├── app/
@@ -273,8 +293,7 @@ MedStatForge/
 ├── compose.yaml                          # 全部本地服务的 Docker Compose 编排
 ├── .env.example                          # 不含真实密钥的环境变量模板
 ├── .gitignore                            # 密钥、数据、制品、缓存与构建产物排除规则
-├── README.md                             # 项目简要总览
-└── REMADE.md                             # 本部署、使用与工程说明
+└── README.md                             # 部署、使用与工程说明
 ```
 
 运行期 PostgreSQL、Redis、Milvus、MinIO、Embedding 模型、项目文件和结果制品存储在 Docker named volumes 中，不位于仓库目录，也不应提交到 Git。

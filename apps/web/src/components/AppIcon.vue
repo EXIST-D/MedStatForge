@@ -1,27 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { appIcons, type AppIconName } from '@/utils/icons'
-import iconSet from '@/assets/iconsax-free.json'
 
-const props = withDefaults(defineProps<{
-  name: AppIconName
-  size?: number | string
-  variant?: 'linear' | 'bulk'
-  label?: string
-}>(), { size: 20, variant: 'linear', label: '' })
-
-const iconName = computed(() => appIcons[props.name])
-const svg = computed(() => {
-  const variants = iconSet[iconName.value as keyof typeof iconSet]
-  const source = variants?.[props.variant] || variants?.linear || ''
-  // The JSON is mechanically extracted from the pinned official Iconsax
-  // package at build time. It is static project data, never user input.
-  return source
-    .replace(/<svg([^>]*)>/, (_match, attrs) => `<svg${attrs.replace(/\s(width|height)="[^"]*"/g, '')} width="${props.size}" height="${props.size}" focusable="false">`)
-    .replace(/(fill|stroke)="(?!none)[^"]*"/g, '$1="currentColor"')
-})
+withDefaults(defineProps<{ name: AppIconName; size?: number | string; label?: string }>(), { size: 20 })
 </script>
 
 <template>
-  <span class="app-icon" :aria-hidden="label ? undefined : 'true'" :aria-label="label || undefined" :role="label ? 'img' : undefined" v-html="svg" />
+  <component
+    :is="appIcons[name]"
+    class="app-icon"
+    :size="size"
+    :stroke-width="1.8"
+    :aria-hidden="label ? undefined : 'true'"
+    :aria-label="label"
+    :role="label ? 'img' : undefined"
+  />
 </template>

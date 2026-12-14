@@ -1,0 +1,134 @@
+<script setup lang="ts">
+import { ref, onMounted } from 'vue'
+import { request } from '@/utils/api'
+import type { Resource } from '@/types/workspace'
+import ImageEvidencePanel from './ImageEvidencePanel.vue'
+
+const props = defineProps<{ resource: Resource }>()
+const readError = ref('')
+const chunks = ref<any[]>([])
+const loading = ref(false)
+const assertions = ref<any[]>([])
+const assertionDetails = ref<Record<string, any[]>>({})
+const evidenceBusy = ref(false)
+const evidenceError = ref('')
+
+async function inspect(resource: Resource) {
+  loading.value = true
+  assertions.value = []
+  assertionDetails.value = {}
+  evidenceError.value = ''
+  try {
+    chunks.value = (await request<{ chunks: any[] }>(`/api/resources/${resource.id}/chunks`)).chunks
+  } catch {
+    readError.value = '暂时无法读取文档片段'
+  } finally {
+    loading.value = false
+  }
+}
+async function loadAssertions(resource: Resource) {
+  if (!resource.project_id || evidenceBusy.value) return
+  evidenceBusy.value = true
+  evidenceError.value = ''
+  try {
+    // This explicit researcher action uses a parse-version cache. Excerpts
+    // remain in the resource store and never enter a versioned artifact.
+    await request(`/api/resources/${resource.id}/method-profile`, { method: 'POST' })
+    assertions.value = (
+      await request<{ assertions: any[] }>(
+        `/api/projects/${resource.project_id}/evidence-assertions?resource_id=${encodeURIComponent(resource.id)}`,
+      )
+    ).assertions
+  } catch (error) {
+    evidenceError.value = error instanceof Error ? error.message : '无法生成断言级证据校验'
+  } finally {
+    evidenceBusy.value = false
+  }
+}
+async function toggleAssertion(resource: Resource, assertionId: string) {
+  if (!resource.project_id) return
+  if (assertionDetails.value[assertionId]) {
+    const { [assertionId]: _, ...remaining } = assertionDetails.value
+    assertionDetails.value = remaining
+    return
+  }
+  try {
+    const detail = await request<{ evidence: any[] }>(
+      `/api/projects/${resource.project_id}/evidence-assertions/${assertionId}`,
+    )
+    assertionDetails.value = { ...assertionDetails.value, [assertionId]: detail.evidence }
+  } catch (error) {
+    evidenceError.value = error instanceof Error ? error.message : '无法读取证据片段'
+  }
+}
+onMounted(() => void inspect(props.resource))
+const assertionLabels: Record<string, string> = {
+  supported: '已支持',
+  contradicted: '有冲突',
+  insufficient: '证据不足',
+  unknown: '未知',
+}
+</script>
+<template>
+  <div class="chunk-preview">
+    <p>
+      {{ resource.page_count ? resource.page_count + ' 页 · ' : ''
+      }}{{ resource.chunk_counts?.l3 || 0 }} 个片段 · {{ resource.chunk_counts?.l1 || 0 }} 个章节 ·
+      {{ resource.chunk_counts?.l2 || 0 }} 个小节
+    </p>
+    <p v-if="readError" role="alert">{{ readError }}</p>
+    <p v-if="loading">正在读取可引用的分层块…</p>
+    <article v-for="chunk in chunks.filter((item) => item.chunk_level === 3).slice(0, 4)" :key="chunk.id">
+      <span>页 {{ chunk.page_number || '—' }} · {{ chunk.section }}</span>
+      <p>{{ chunk.text }}</p>
+    </article>
+    <p v-if="!loading && !readError && !chunks.length">此资源暂无可展示文本块。</p>
+    <section class="resource-quality">
+      <div>
+        <strong>解析版本与方法证据</strong
+        ><small
+          >质量 {{ Math.round(resource.parse_quality?.mean_quality_score || 0) }} ·
+          {{ resource.parse_quality?.ocr_status || '原生文本'
+          }}<template v-if="resource.parse_quality?.ocr_required_pages?.length">
+            · {{ resource.parse_quality.ocr_required_pages.length }} 页待 OCR 复核</template
+          ></small
+        >
+      </div>
+      <button type="button" :disabled="evidenceBusy" @click="loadAssertions(resource)">
+        {{ evidenceBusy ? '正在校验…' : '生成 / 刷新断言证据' }}
+      </button>
+    </section>
+    <p v-if="evidenceError" class="evidence-error">{{ evidenceError }}</p>
+    <ImageEvidencePanel :resource="resource" />
+    <section v-if="assertions.length" class="assertion-list">
+      <article
+        v-for="assertion in assertions"
+        :key="assertion.assertion_id"
+        :class="['assertion-row', assertion.status]"
+      >
+        <button type="button" @click="toggleAssertion(resource, assertion.assertion_id)">
+          <span :class="['assertion-status', assertion.status]">{{
+            assertionLabels[assertion.status] || assertion.status
+          }}</span
+          ><strong>{{ assertion.statement }}</strong
+          ><small
+            >{{ assertion.evidence_links?.length || 0 }} 个来源 · 置信度
+            {{ Math.round((assertion.confidence || 0) * 100) }}%</small
+          >
+        </button>
+        <div v-if="assertionDetails[assertion.assertion_id]" class="assertion-evidence">
+          <article
+            v-for="evidence in assertionDetails[assertion.assertion_id]"
+            :key="`${evidence.chunk_id}-${evidence.stance}`"
+          >
+            <span
+              >{{ evidence.stance === 'contradicts' ? '反证' : '支持' }} · 页 {{ evidence.page || '—' }} ·
+              {{ evidence.section || '未分节' }}</span
+            >
+            <p>{{ evidence.excerpt }}</p>
+          </article>
+        </div>
+      </article>
+    </section>
+  </div>
+</template>

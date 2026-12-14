@@ -1,14 +1,68 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { storeToRefs } from 'pinia'
+import { computed, ref } from 'vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useChatStore } from '@/stores/chat'
-import AppIcon from '@/components/AppIcon.vue'
-const workspace = useWorkspaceStore(); const chat = useChatStore(); const { selected } = storeToRefs(workspace)
+import type { ResearchSession } from '@/types/workspace'
+import AppIcon from './AppIcon.vue'
+const workspace = useWorkspaceStore()
+const chat = useChatStore()
 const emit = defineEmits<{ close: [] }>()
-const sessions = computed(() => chat.sessions)
-function close() { workspace.historyOpen = false; emit('close') }
-async function open(id: string) { const session = sessions.value.find((item) => item.id === id); if (session && selected.value) { await chat.openSession(selected.value.id, session); workspace.active = 'assistant'; close() } }
-function stamp(value?: string) { if (!value) return '刚刚'; const diff = Date.now() - new Date(value).getTime(); if (diff < 60_000) return '刚刚'; if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`; return new Date(value).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' }) }
+const query = ref('')
+const sessions = computed(() =>
+  chat.sessions.filter((item) =>
+    (item.title || '未命名会话').toLowerCase().includes(query.value.trim().toLowerCase()),
+  ),
+)
+async function open(item?: ResearchSession) {
+  if (!workspace.selected || chat.streaming || chat.opening) return
+  try {
+    if (!item) return await chat.loadSessions(workspace.selected.id)
+    emit('close')
+    workspace.active = 'assistant'
+    await chat.openSession(workspace.selected.id, item)
+  } catch {
+    workspace.notice = '无法读取历史会话，请重试'
+  }
+}
+function stamp(value?: string) {
+  return (
+    value && new Date(value).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', year: 'numeric' })
+  )
+}
 </script>
-<template><section class="history-sidebar" aria-label="历史会话"><header class="history-header"><div><span class="panel-eyebrow">CONVERSATION MEMORY</span><h2>历史会话</h2></div><button type="button" class="close-btn" aria-label="收起历史会话" @click="close"><AppIcon name="collapse" :size="18" /></button></header><div class="history-summary"><span><strong>{{ sessions.length }}</strong> 个会话</span><button type="button" @click="selected && chat.loadSessions(selected.id)"><AppIcon name="refresh" :size="15" /> 刷新</button></div><div class="history-list"><div v-if="!sessions.length" class="empty-history"><AppIcon name="history" :size="25" /><h3>暂无历史记录</h3><p>开始新对话后，研究助手会在这里保存上下文。</p></div><article v-for="session in sessions" :key="session.id" :class="['history-item', { active: chat.activeSession?.id === session.id }]"><button type="button" class="session-body" @click="open(session.id)"><span class="session-state-dot"></span><span class="session-info"><strong>{{ session.title || '未命名会话' }}</strong><small>{{ stamp(session.updated_at) }}</small></span></button><button type="button" class="history-delete-btn" title="删除会话" disabled><AppIcon name="delete" :size="16" /></button></article></div></section></template>
+<template>
+  <section class="history-sidebar" aria-label="历史会话">
+    <header class="review-dock-header">
+      <h2>历史会话</h2>
+      <button class="icon-button" aria-label="刷新会话" @click="open()">
+        <AppIcon name="refresh" :size="16" />
+      </button>
+      <button class="icon-button" aria-label="收起历史会话" @click="emit('close')">
+        <AppIcon name="close" :size="18" />
+      </button>
+    </header>
+    <label class="search-field"
+      ><AppIcon name="search" :size="16" /><input
+        v-model="query"
+        placeholder="搜索会话"
+        aria-label="搜索会话"
+        type="search"
+    /></label>
+    <div v-if="!sessions.length" class="zero">
+      <AppIcon name="history" :size="30" />
+      <h3>{{ query ? '没有匹配的会话' : '暂无历史会话' }}</h3>
+    </div>
+    <div v-else class="history-list">
+      <button
+        v-for="item in sessions"
+        :key="item.id"
+        :disabled="chat.streaming || chat.opening"
+        :class="{ active: item.id === chat.activeSession?.id }"
+        @click="open(item)"
+      >
+        <strong>{{ item.title || '未命名会话' }}</strong
+        ><small>{{ stamp(item.updated_at) }}</small>
+      </button>
+    </div>
+  </section>
+</template>

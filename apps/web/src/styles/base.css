@@ -1,0 +1,338 @@
+:root {
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei',
+    'Noto Sans CJK SC', sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+  --canvas: #fff;
+  --rail: #f6f7f9;
+  --panel: #fff;
+  --soft: #f5f6f8;
+  --hover: #eceef2;
+  --text: #1d1d21;
+  --body: #40424a;
+  --muted: #666a75;
+  --border: #e5e6eb;
+  --edge: #d7d9e0;
+  --accent: #0669df;
+  --action: #0569df;
+  --selected: #e4efff;
+  --tint: #f1f6ff;
+  --green: #168058;
+  --warning: #a9610c;
+  --danger: #c03937;
+  --raised: 0 12px 50px #1421431a, 0 2px 8px #1421430c;
+  --lift: 0 2px 4px #151f3706, 0 1px 2px #151f3705;
+  --radius: 16px;
+  color-scheme: light;
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: #18191b;
+  --rail: #202125;
+  --panel: #242529;
+  --soft: #2a2b30;
+  --hover: #34363b;
+  --text: #f4f5f7;
+  --body: #d4d6dd;
+  --muted: #a1a5b0;
+  --border: #37383e;
+  --edge: #484b52;
+  --accent: #6db2ff;
+  --action: #086ad9;
+  --selected: #243d5e;
+  --tint: #1c2c42;
+  --green: #5ed09d;
+  --warning: #ffc174;
+  --danger: #ff837b;
+  --raised: 0 12px 42px #0005;
+  --lift: 0 1px 4px #0002;
+}
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+body,
+h1,
+h2,
+h3,
+h4,
+h5,
+p,
+ol,
+ul,
+dl,
+dd,
+figure,
+fieldset {
+  margin: 0;
+}
+html,
+body,
+#app {
+  height: 100%;
+}
+body {
+  background: var(--canvas);
+  color: var(--text);
+  overflow: hidden;
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+strong,
+b {
+  font-weight: 600;
+}
+h1,
+h2,
+h3,
+h4 {
+  line-height: 1.35;
+}
+h1 {
+  font-size: 28px;
+  letter-spacing: -0.035em;
+}
+h2 {
+  font-size: 20px;
+}
+h3 {
+  font-size: 16px;
+}
+h4 {
+  font-size: 15px;
+}
+p,
+small,
+li,
+dd,
+strong,
+code {
+  overflow-wrap: anywhere;
+}
+p {
+  color: var(--muted);
+  line-height: 1.7;
+}
+small {
+  font-size: 12px;
+  color: var(--muted);
+}
+em {
+  font-style: normal;
+}
+a {
+  color: var(--accent);
+}
+a:hover {
+  text-decoration: underline;
+}
+kbd {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  line-height: 1.4;
+  font-family: inherit;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+}
+button,
+textarea,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: none;
+  border: 0;
+  font-weight: 500;
+  line-height: 1.4;
+  border-radius: 9px;
+  padding: 8px 12px;
+  transition:
+    background-color 0.16s,
+    color 0.16s,
+    box-shadow 0.16s;
+  max-width: 100%;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.46;
+}
+button:not(:disabled):hover {
+  background-color: var(--hover);
+}
+button:not(:disabled):active {
+  filter: brightness(0.93);
+}
+button:focus-visible,
+summary:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  outline-offset: 2px;
+}
+input:not([type='checkbox'], [type='radio'], [type='file']),
+select,
+textarea {
+  border: 1px solid var(--edge);
+  padding: 9px 11px;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  background: var(--panel);
+  border-radius: 10px;
+}
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--action);
+  height: 16px;
+  width: 16px;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.9;
+}
+textarea {
+  resize: vertical;
+}
+label {
+  font-size: 13px;
+  color: var(--body);
+  font-weight: 500;
+}
+label:has(> select, > textarea, > input:not([type='checkbox'], [type='radio'])) {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+summary {
+  cursor: pointer;
+}
+[hidden] {
+  display: none !important;
+}
+.app-icon {
+  flex: none;
+  vertical-align: middle;
+}
+button.icon-button,
+.review-icon-button,
+.icon-action {
+  flex: none;
+  height: 34px;
+  width: 34px;
+  padding: 0;
+  color: var(--body);
+}
+:is(
+  button.primary,
+  .review-primary-button,
+  .save-module-plan,
+  .dataset-upload-button,
+  .delivery-export-button,
+  .btn-primary,
+  .plan-create button,
+  .source-selection button,
+  .run-action-buttons button:not(.secondary)
+) {
+  background: var(--action);
+  color: white;
+  border: 1px solid transparent;
+  padding: 9px 16px;
+  font-weight: 500;
+}
+:is(
+    button.primary,
+    .review-primary-button,
+    .save-module-plan,
+    .dataset-upload-button,
+    .delivery-export-button,
+    .btn-primary,
+    .plan-create button,
+    .source-selection button,
+    .run-action-buttons button:not(.secondary)
+  ):not(:disabled):hover {
+  background: #005ecb;
+}
+.secondary,
+.review-secondary-button,
+.secondary-plan-button,
+.index-rebuild,
+.resource-quality button {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  box-shadow: var(--lift);
+  color: var(--body);
+}
+.text-action,
+.folder-create-button,
+.field-add-button {
+  color: var(--accent);
+}
+.danger,
+.danger-action,
+.trash-empty-button,
+.trash-purge-button,
+.folder-delete-button,
+.dataset-trash-button,
+.document-trash {
+  color: var(--danger);
+}
+.danger:not(:disabled):hover,
+.trash-purge-button:not(:disabled):hover,
+.document-trash:not(:disabled):hover {
+  background: color-mix(in srgb, var(--danger) 8%, var(--panel));
+}
+:is(.error, .delivery-error, .evidence-error, .index-error, .trash-error, [role='alert']) {
+  color: var(--danger);
+}
+:is(.success, .delivery-success) {
+  color: var(--green);
+}
+.warning {
+  color: var(--warning);
+}
+.spin {
+  animation: spin 1.2s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

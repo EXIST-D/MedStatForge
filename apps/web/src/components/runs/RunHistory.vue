@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { request } from '@/utils/api'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -11,33 +11,126 @@ const workspace = useWorkspaceStore()
 const { plans, runs, selected } = storeToRefs(workspace)
 const busy = ref('')
 const reviewing = ref<Plan | null>(null)
-const completedCount = computed(() => runs.value.filter((run) => run.status === 'completed' && run.job_type === 'execute').length)
+const states: Record<string, string> = {
+  queued: '排队中',
+  running: '进行中',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  pending: '待处理',
+}
+async function refresh() {
+  busy.value = 'refresh'
+  try {
+    await workspace.refreshCurrentProject()
+  } catch {
+    workspace.notice = '无法刷新运行记录'
+  } finally {
+    busy.value = ''
+  }
+}
 
 async function recommend(plan: Plan) {
   try {
     busy.value = plan.id
     await request(`/api/plans/${plan.id}/recommend`, { method: 'POST' })
-    await workspace.refreshCurrentProject(); workspace.notice = '已提交数据盘点与方法建议任务。'
-  } catch (error) { workspace.notice = error instanceof Error ? error.message : '任务提交失败' }
-  finally { busy.value = '' }
+    await workspace.refreshCurrentProject()
+    workspace.notice = '已提交数据盘点与方法建议任务。'
+  } catch (error) {
+    workspace.notice = error instanceof Error ? error.message : '任务提交失败'
+  } finally {
+    busy.value = ''
+  }
 }
 async function submitConfirmed(plan: Plan) {
+  // Confirmation already succeeded. Dismiss it before queueing to prevent a second submission.
+  reviewing.value = null
+  const projectId = selected.value?.id
   try {
     busy.value = plan.id
     await request(`/api/plans/${plan.id}/runs`, { method: 'POST' })
-    reviewing.value = null
-    await workspace.refreshCurrentProject()
-    workspace.notice = '审阅记录已锁定，统计执行任务已提交 Redis Worker。'
-  } catch (error) { workspace.notice = error instanceof Error ? error.message : '无法提交统计执行' }
-  finally { busy.value = '' }
+    if (selected.value?.id === projectId) workspace.notice = '审阅记录已锁定，统计任务已提交。'
+  } catch (error) {
+    if (selected.value?.id === projectId)
+      workspace.notice = '方案已确认，请刷新核对任务状态。' + (error instanceof Error ? error.message : '')
+  } finally {
+    if (selected.value?.id === projectId) await refresh()
+    busy.value = ''
+  }
+}
+function openResult(id: string) {
+  workspace.resultId = id
+  workspace.active = 'results'
 }
 </script>
 
 <template>
   <section class="content-workspace">
-    <div v-if="completedCount" class="run-tools"><button type="button" class="delivery-export-button" @click="workspace.active = 'results'"><AppIcon name="interpretation" :size="17" />查看 {{ completedCount }} 项结果</button></div>
-    <section class="run-actions"><article v-for="plan in plans" :key="plan.id"><div><strong>{{ plan.research_question }}</strong><small><AppIcon :name="plan.status === 'confirmed' ? 'success' : 'review'" :size="14" />{{ plan.status === 'confirmed' ? '已锁定确认' : '待研究者审阅' }}</small></div><div class="run-action-buttons"><button type="button" class="secondary" :disabled="!!busy || plan.status === 'confirmed'" @click="recommend(plan)"><AppIcon name="dataExplorer" :size="16" />盘点并建议</button><button type="button" :disabled="!!busy || plan.status === 'confirmed'" @click="reviewing = plan"><AppIcon name="review" :size="16" />{{ plan.status === 'confirmed' ? '已确认' : '打开审阅包' }}</button></div></article><p v-if="!plans.length" class="blank-library"><AppIcon name="plan" :size="20" />先在分析方案页创建并审阅方案。</p></section>
-    <section class="run-history"><div class="section-heading"><div><p class="panel-eyebrow">WORKER HISTORY</p><h3>任务与审计状态</h3></div><button v-if="completedCount" type="button" class="secondary" @click="workspace.active = 'results'">结果与交付</button></div><article v-for="run in runs" :key="run.id" class="run-row"><span :class="['run-dot', run.status]"></span><div><strong>{{ run.job_type === 'recommend' ? '方法建议' : '统计执行' }}</strong><p>{{ run.message.length > 180 ? `${run.message.slice(0, 180)}…` : run.message }}</p><small>{{ run.created_at?.replace('T', ' ').slice(0, 16) }} · {{ run.artifacts?.length || 0 }} 个审计产物</small></div><div class="run-row-state"><b>{{ run.status }}</b><button v-if="run.status === 'completed' && run.job_type === 'execute'" type="button" class="text-action" @click="workspace.active = 'results'">查看结果</button></div></article><p v-if="!runs.length" class="blank-library"><AppIcon name="runs" :size="20" />尚未提交运行任务。</p></section>
+    <div class="page-actions">
+      <button class="secondary" :disabled="!!busy" @click="refresh">
+        <AppIcon name="refresh" :class="{ spin: busy === 'refresh' }" :size="16" />刷新
+      </button>
+    </div>
+    <div v-if="!plans.length && !runs.length" class="plan-prerequisite">
+      <AppIcon name="review" :size="34" />
+      <h3>暂无可审阅的方案</h3>
+      <p>创建统计方案后，在这里核对方法、风险与数据范围。</p>
+      <button class="primary" @click="workspace.active = 'plan'">
+        前往统计方案<AppIcon name="arrow" :size="16" />
+      </button>
+    </div>
+    <section v-if="plans.length" class="run-actions">
+      <h3>研究方案</h3>
+      <article v-for="plan in plans" :key="plan.id">
+        <div>
+          <strong>{{ plan.research_question }}</strong
+          ><small
+            >{{ plan.id.slice(0, 8) }} ·
+            <AppIcon :name="plan.status === 'confirmed' ? 'success' : 'review'" :size="14" />{{
+              plan.status === 'confirmed' ? '已锁定确认' : '待研究者审阅'
+            }}</small
+          >
+        </div>
+        <div v-if="plan.status !== 'confirmed'" class="run-action-buttons">
+          <button type="button" class="secondary" :disabled="!!busy" @click="recommend(plan)">
+            <AppIcon name="dataExplorer" :size="16" />盘点并建议</button
+          ><button type="button" :disabled="!!busy" @click="reviewing = plan">
+            <AppIcon name="review" :size="16" />审阅方案
+          </button>
+        </div>
+      </article>
+    </section>
+    <section v-if="runs.length" class="run-history">
+      <h3>运行记录</h3>
+      <article v-for="run in runs" :key="run.id" class="run-row">
+        <span :class="['run-dot', run.status]"></span>
+        <div>
+          <strong>{{ run.job_type === 'recommend' ? '方法建议' : '统计执行' }}</strong>
+          <p>{{ run.message.length > 180 ? `${run.message.slice(0, 180)}…` : run.message }}</p>
+          <small
+            >{{ run.id.slice(0, 8) }} · {{ run.created_at?.replace('T', ' ').slice(0, 16) }} ·
+            {{ run.artifacts?.length || 0 }} 个审计产物</small
+          >
+        </div>
+        <div class="run-row-state">
+          <b>{{ states[run.status] || run.status }}</b
+          ><button
+            v-if="run.status === 'completed' && run.job_type === 'execute'"
+            type="button"
+            class="text-action"
+            @click="openResult(run.id)"
+          >
+            查看结果
+          </button>
+        </div>
+      </article>
+    </section>
   </section>
-  <ResearcherReviewDialog v-if="reviewing && selected" :project-id="selected.id" :plan="reviewing" @close="reviewing = null" @confirmed="submitConfirmed" />
+  <ResearcherReviewDialog
+    v-if="reviewing && selected"
+    :project-id="selected.id"
+    :plan="reviewing"
+    @close="reviewing = null"
+    @confirmed="submitConfirmed"
+  />
 </template>

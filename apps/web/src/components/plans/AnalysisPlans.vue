@@ -21,16 +21,34 @@ const activeDataset = computed<Dataset | null>(() => {
   const preferred = selectedDatasetId.value || reviewed.value?.dataset_id
   return datasets.value.find((dataset) => dataset.id === preferred) || datasets.value[0] || null
 })
-const title = computed(() => reviewed.value ? `方案 · ${reviewed.value.id.slice(0, 8)}` : '新建专业方案')
+const creating = ref(false)
+const newDataset = ref('')
+let catalogueRequest = 0
+function switchPlan(event: Event) {
+  const plan = plans.value.find((item) => item.id === (event.target as HTMLSelectElement).value)
+  if (plan) edit(plan)
+}
 
 async function loadCatalogue() {
-  if (!selected.value || !activeDataset.value) { catalogue.value = { schema_version: 'analysis-module-catalog/v1', modules: [] }; return }
+  const id = ++catalogueRequest
+  catalogue.value.modules = []
+  loadingCatalogue.value = false
+  if (!selected.value || !activeDataset.value) {
+    catalogue.value = { schema_version: 'analysis-module-catalog/v1', modules: [] }
+    return
+  }
   loadingCatalogue.value = true
   try {
-    catalogue.value = await request<AnalysisModuleCatalogue>(`/api/projects/${selected.value.id}/analysis-modules?dataset_id=${encodeURIComponent(activeDataset.value.id)}`)
+    const result = await request<AnalysisModuleCatalogue>(
+      `/api/projects/${selected.value.id}/analysis-modules?dataset_id=${encodeURIComponent(activeDataset.value.id)}`,
+    )
+    if (id === catalogueRequest) catalogue.value = result
   } catch (error) {
-    workspace.notice = error instanceof Error ? error.message : '无法加载统计模块目录。'
-  } finally { loadingCatalogue.value = false }
+    if (id === catalogueRequest)
+      workspace.notice = error instanceof Error ? error.message : '无法加载统计模块目录。'
+  } finally {
+    if (id === catalogueRequest) loadingCatalogue.value = false
+  }
 }
 
 function edit(plan: Plan) {
@@ -39,34 +57,57 @@ function edit(plan: Plan) {
 }
 
 async function create() {
-  if (!selected.value || question.value.trim().length < 5) { workspace.notice = '请填写至少 5 个字符的研究问题。'; return }
-  if (!selectedDatasetId.value) { workspace.notice = '请先在数据盘点页面上传并选择一个研究数据集。'; return }
+  if (saving.value) return
+  if (!selected.value || question.value.trim().length < 5) {
+    workspace.notice = '请填写至少 5 个字符的研究问题。'
+    return
+  }
+  if (!newDataset.value) {
+    workspace.notice = '请先在数据盘点页面上传并选择一个研究数据集。'
+    return
+  }
+  saving.value = true
   try {
     const plan = await request<Plan>(`/api/projects/${selected.value.id}/plans`, {
-      method: 'POST', body: JSON.stringify({ research_question: question.value.trim(), dataset_id: selectedDatasetId.value }),
+      method: 'POST',
+      body: JSON.stringify({ research_question: question.value.trim(), dataset_id: newDataset.value }),
     })
-    question.value = ''; reviewed.value = plan
+    question.value = ''
+    creating.value = false
+    edit(plan)
     await workspace.refreshCurrentProject()
     const refreshed = workspace.plans.find((item) => item.id === plan.id)
     if (refreshed) reviewed.value = refreshed
     workspace.notice = '方案草案已创建。请从模块目录选择统计方法并完成专用表单。'
-  } catch (error) { workspace.notice = error instanceof Error ? error.message : '创建方案草案失败。' }
+  } catch (error) {
+    workspace.notice = error instanceof Error ? error.message : '创建方案草案失败。'
+  } finally {
+    saving.value = false
+  }
 }
 
 async function saveModuleForm(payload: ModuleFormState & { dataset_id: string }) {
   if (!selected.value || !reviewed.value) return
   saving.value = true
   try {
-    const saved = await request<Plan>(`/api/projects/${selected.value.id}/plans/${reviewed.value.id}/module-form`, { method: 'PUT', body: JSON.stringify(payload) })
+    const saved = await request<Plan>(
+      `/api/projects/${selected.value.id}/plans/${reviewed.value.id}/module-form`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+    )
     reviewed.value = saved
     selectedDatasetId.value = saved.dataset_id || payload.dataset_id
     await workspace.refreshCurrentProject()
     const refreshed = workspace.plans.find((item) => item.id === saved.id)
     if (refreshed) reviewed.value = { ...refreshed, ...saved }
     const validation = saved.config?.module_form_validation
-    workspace.notice = validation?.valid ? '专业统计方案已保存，可进入确定性校验与人工确认。' : '方案已保存；请根据待补充项继续完成审阅。'
-  } catch (error) { workspace.notice = error instanceof Error ? error.message : '保存专业方案失败。' }
-  finally { saving.value = false }
+    workspace.notice = validation?.valid
+      ? '专业统计方案已保存，可进入确定性校验与人工确认。'
+      : '方案已保存；请根据待补充项继续完成审阅。'
+  } catch (error) {
+    workspace.notice = error instanceof Error ? error.message : '保存专业方案失败。'
+  } finally {
+    saving.value = false
+  }
 }
 
 async function trashPlan() {
@@ -80,30 +121,111 @@ async function trashPlan() {
     await workspace.refreshCurrentProject()
     if (workspace.plans[0]) edit(workspace.plans[0])
     workspace.notice = '统计方案已移入回收站。'
-  } catch (error) { workspace.notice = error instanceof Error ? error.message : '移入回收站失败。' }
-  finally { saving.value = false }
+  } catch (error) {
+    workspace.notice = error instanceof Error ? error.message : '移入回收站失败。'
+  } finally {
+    saving.value = false
+  }
 }
 
-watch([selected, datasets, activeDataset], loadCatalogue, { immediate: true })
-watch(plans, (items) => { if (!reviewed.value && items[0]) edit(items[0]) }, { immediate: true })
+watch(
+  datasets,
+  (items) => {
+    if (!items.some((d) => d.id === newDataset.value)) newDataset.value = items[0]?.id || ''
+  },
+  { immediate: true },
+)
+watch(
+  plans,
+  (items) => {
+    if (!reviewed.value && items[0]) edit(items[0])
+  },
+  { immediate: true },
+)
+watch(
+  () => [reviewed.value?.id, activeDataset.value?.id] as const,
+  () => {
+    if (reviewed.value) void loadCatalogue()
+  },
+  { immediate: true },
+)
 </script>
-
 <template>
   <section class="content-workspace plans-workspace">
-    <div class="plan-module-toolbar"><span class="module-count-chip"><AppIcon name="workflow" :size="15" />{{ catalogue.modules.length || '—' }} 个就绪模块</span></div>
-
-    <section class="plan-create">
-      <input v-model="question" placeholder="例如：评估治疗与 30 天再入院的调整后关联" @keyup.enter="create">
-      <select v-model="selectedDatasetId" :disabled="!datasets.length"><option value="" disabled>选择已盘点数据集</option><option v-for="dataset in datasets" :key="dataset.id" :value="dataset.id">{{ dataset.name }} · {{ dataset.profile.rows }} 行</option></select>
-      <button type="button" :disabled="!datasets.length" @click="create"><AppIcon name="add" :size="16" />创建专业方案</button>
-    </section>
-
-    <div v-if="!datasets.length" class="plan-prerequisite"><AppIcon name="data" :size="20" /><div><strong>先上传研究数据</strong><p>模块化表单只展示数据盘点的聚合变量名称；请前往“数据盘点”上传私有研究数据。</p></div></div>
-
-    <div v-else class="plan-layout module-plan-layout">
-      <aside class="plan-list"><div class="plan-list-heading"><span>方案草案</span><small>{{ plans.length }}</small></div><button v-for="plan in plans" :key="plan.id" :class="{ active: reviewed?.id === plan.id }" type="button" @click="edit(plan)"><strong>{{ plan.research_question }}</strong><span><small><AppIcon :name="plan.status === 'confirmed' ? 'success' : plan.config?.module_form_validation?.valid ? 'review' : 'validation'" :size="13" />{{ plan.status === 'confirmed' ? '已确认' : plan.config?.module_form_validation?.valid ? '待确认' : '待补充' }}</small><em>{{ plan.config?.module_form?.selected_modules?.length || 0 }} 模块</em></span></button><p v-if="!plans.length">创建研究问题后，会生成一个可审阅方案草案。</p></aside>
-
-      <section class="plan-review module-review"><div v-if="loadingCatalogue" class="module-catalog-loading"><AppIcon name="running" :size="19" />正在读取医学统计 Skill 模块目录…</div><div v-else-if="!reviewed" class="module-editor-empty"><AppIcon name="review" :size="24" /><h4>{{ title }}</h4><p>在上方填写研究问题并关联数据集，即可进入模块化方案编排。</p></div><template v-else><div class="plan-lifecycle-actions"><span>此方案的运行记录与版本审计会保留在项目内。</span><button type="button" class="secondary danger-action" :disabled="saving" @click="trashPlan"><AppIcon name="delete" :size="15" />移入回收站</button></div><ModulePlanEditor v-if="activeDataset && catalogue.modules.length" :key="`${reviewed.id}-${activeDataset.id}`" :plan="reviewed" :dataset="activeDataset" :datasets="datasets" :catalogue="catalogue" :saving="saving" @save="saveModuleForm" @change-dataset="selectedDatasetId = $event" /></template></section>
+    <div v-if="!datasets.length" class="plan-prerequisite">
+      <AppIcon name="data" :size="34" />
+      <h3>先添加研究数据</h3>
+      <p>盘点数据后，就能选择变量并设计统计方案。</p>
+      <button class="primary" @click="workspace.active = 'data'">
+        前往数据盘点<AppIcon name="arrow" :size="16" />
+      </button>
     </div>
+    <template v-else>
+      <div v-if="plans.length" class="page-actions">
+        <button class="secondary" :disabled="saving" @click="creating = !creating">
+          <AppIcon :name="creating ? 'close' : 'add'" :size="16" />{{ creating ? '取消新建' : '新建方案' }}
+        </button>
+        <button v-if="reviewed" class="primary" @click="workspace.active = 'runs'">
+          前往审阅<AppIcon name="arrow" :size="16" />
+        </button>
+      </div>
+      <form v-if="!plans.length || creating" class="plan-create" @submit.prevent="create">
+        <h3>新建统计方案</h3>
+        <label
+          >研究问题<input
+            v-model="question"
+            minlength="5"
+            required
+            placeholder="例如，评估治疗与 30 天再入院的关联"
+        /></label>
+        <label
+          >研究数据<select v-model="newDataset" required>
+            <option v-for="dataset in datasets" :key="dataset.id" :value="dataset.id">
+              {{ dataset.name }} · {{ dataset.profile.rows }} 行
+            </option>
+          </select></label
+        >
+        <button :disabled="saving || question.trim().length < 5 || !newDataset">
+          <AppIcon name="add" :size="16" />创建草案
+        </button>
+      </form>
+      <template v-if="reviewed">
+        <div class="plan-lifecycle-actions">
+          <label
+            >当前方案<select :value="reviewed.id" :disabled="saving" @change="switchPlan">
+              <option v-for="item in plans" :key="item.id" :value="item.id">
+                {{ item.research_question }} ·
+                {{
+                  item.status === 'confirmed'
+                    ? '已确认'
+                    : item.config?.module_form_validation?.valid
+                      ? '待确认'
+                      : '待补充'
+                }}
+                · {{ item.id.slice(0, 8) }}
+              </option>
+            </select></label
+          >
+          <button class="danger" :disabled="saving" @click="trashPlan">
+            <AppIcon name="delete" :size="15" />移入回收站
+          </button>
+        </div>
+        <p v-if="loadingCatalogue">正在读取统计模块…</p>
+        <ModulePlanEditor
+          v-else-if="activeDataset && catalogue.modules.length"
+          :key="reviewed.id + '-' + activeDataset.id"
+          :plan="reviewed"
+          :dataset="activeDataset"
+          :datasets="datasets"
+          :catalogue="catalogue"
+          :saving="saving"
+          @save="saveModuleForm"
+          @change-dataset="selectedDatasetId = $event"
+        />
+        <div v-else class="module-editor-empty">
+          未能加载统计模块<button class="secondary" @click="loadCatalogue">重试</button>
+        </div>
+      </template>
+    </template>
   </section>
 </template>

@@ -1,0 +1,705 @@
+/* Shared page controls and list surfaces */
+.page {
+  position: relative;
+  overflow-wrap: anywhere;
+}
+.page-actions,
+.bundle-tools,
+.bundle-actions,
+.memory-create-actions,
+.composite-actions,
+.trash-confirmation-actions,
+.trash-entry-actions,
+.memory-review-actions > div,
+.image-evidence-row footer,
+.folder-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.page-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.page .search-field {
+  width: min(270px, 100%);
+}
+.page
+  :is(
+    .blank-library,
+    .delivery-empty,
+    .plan-prerequisite,
+    .memory-empty,
+    .trash-empty-state,
+    .data-inventory-empty,
+    .bundle-workspace > .bundle-empty
+  ) {
+  min-height: clamp(270px, 52dvh, 620px);
+}
+:is(
+    .blank-library,
+    .delivery-empty,
+    .plan-prerequisite,
+    .memory-empty,
+    .trash-empty-state,
+    .data-inventory-empty,
+    .bundle-empty
+  )
+  > :is(h3, h4, strong) {
+  font-size: 19px;
+  color: var(--text);
+}
+:is(.plan-prerequisite, .delivery-empty, .review-empty, .zero) button {
+  margin-top: 10px;
+}
+.page :where(h3, h4) + p {
+  margin-top: 5px;
+}
+:is(.document-row, .trash-entry, .index-version-list li, .dataset-inventory-row) {
+  border-bottom: 1px solid var(--border);
+}
+.documents,
+.dataset-inventory,
+.trash-list {
+  border-top: 1px solid var(--border);
+}
+.document-row,
+.document-info,
+.document-status,
+.resource-quality,
+.image-evidence-panel header,
+.image-evidence-head,
+.selected-file,
+.upload-progress-header,
+.upload-step-header,
+.upload-step-label,
+.upload-toggle,
+.trash-entry,
+.trash-toolbar,
+.trash-policy,
+.trash-entry-title,
+.memory-review-actions,
+.memory-meta,
+.memory-meta span,
+.trash-history-toggle,
+.bundle-list-head,
+.composite-summary,
+.dataset-folder-rail-heading,
+.dataset-folder-item,
+.plan-lifecycle-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.document-info {
+  flex: 1;
+  justify-content: start;
+  text-align: left;
+  padding: 16px 10px;
+  min-width: 0;
+}
+.document-details,
+.selected-file-copy,
+.trash-entry-main {
+  flex: 1;
+  min-width: 0;
+}
+.document-icon,
+.trash-entry-icon,
+.dataset-format-badge {
+  display: grid;
+  place-items: center;
+  background: var(--tint);
+  color: var(--accent);
+  border-radius: 11px;
+  min-width: 40px;
+  height: 43px;
+}
+.document-icon.pdf {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.document-status {
+  font-size: 12px;
+  gap: 5px;
+}
+.document-trash {
+  color: var(--muted);
+}
+.document-trash:hover {
+  color: var(--danger);
+}
+:is(
+    .document-details,
+    .selected-file,
+    .upload-progress-header,
+    .resource-quality,
+    .image-evidence-panel header,
+    .index-version-list,
+    .memory-card,
+    .dataset-inventory-summary,
+    .bundle-workspace
+  )
+  small {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
+}
+.wide-sheet {
+  width: min(780px, 94vw);
+}
+.sheet-body {
+  overflow-wrap: anywhere;
+}
+.wide-sheet h2 {
+  font-size: 17px;
+}
+.chunk-preview,
+.image-evidence-panel,
+.index-version-panel,
+.upload-section,
+.upload-progress,
+.upload-step-list,
+.image-evidence-tags,
+.assertion-list,
+.image-evidence-row,
+.image-evidence-tags span {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.chunk-preview > article,
+.assertion-evidence article,
+.image-evidence-row,
+.upload-progress,
+.selected-file,
+.assertion-row {
+  background: var(--soft);
+  padding: 16px;
+  border-radius: 13px;
+}
+.chunk-preview > article p,
+.assertion-evidence p {
+  color: var(--body);
+  white-space: pre-line;
+  margin-top: 6px;
+}
+.chunk-preview > article span,
+.assertion-evidence span,
+.image-evidence-tags b,
+.image-evidence-head em,
+.assertion-status {
+  font-size: 12px;
+  color: var(--accent);
+}
+.resource-quality,
+.image-evidence-panel,
+.assertion-list {
+  border-top: 1px solid var(--border);
+  padding-block: 16px;
+}
+.resource-quality,
+.image-evidence-panel header,
+.image-evidence-head,
+.upload-step-header,
+.upload-progress-header,
+.trash-toolbar,
+.memory-review-actions,
+.bundle-list-head,
+.composite-summary,
+.dataset-folder-rail-heading,
+.plan-lifecycle-actions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.image-evidence-head em.requires_review,
+.image-risk,
+.assertion-status.contradicted {
+  color: var(--warning);
+}
+.image-evidence-tags span,
+.assertion-row button {
+  display: grid;
+  text-align: left;
+  justify-content: start;
+  gap: 4px;
+}
+.image-evidence-row footer {
+  margin: 0;
+  justify-content: start;
+  color: var(--accent);
+}
+.index-rebuild {
+  justify-self: start;
+}
+.index-version-list {
+  padding: 0;
+  list-style: none;
+}
+.index-version-list li {
+  padding-block: 14px;
+  display: flex;
+  gap: 12px;
+}
+.index-state {
+  margin-top: 6px;
+  flex: none;
+  background: var(--muted);
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.index-state.active {
+  background: var(--green);
+}
+.index-state.failed {
+  background: var(--danger);
+}
+.upload-dropzone {
+  background: var(--tint);
+  color: var(--accent);
+  border: 1px dashed color-mix(in srgb, var(--accent) 42%, transparent);
+  padding: 36px 12px;
+  border-radius: 16px;
+  flex-direction: column;
+}
+.upload-dropzone span:last-child {
+  font-size: 13px;
+  color: var(--body);
+}
+.selected-file {
+  flex-wrap: wrap;
+}
+.upload-progress-header {
+  text-align: left;
+  padding: 0;
+  font-size: 13px;
+}
+.upload-toggle {
+  color: var(--accent);
+}
+.upload-step-header {
+  font-size: 13px;
+}
+.upload-step-label {
+  gap: 6px;
+}
+.upload-step-percent {
+  font-weight: 500;
+}
+.upload-step-bar {
+  height: 5px;
+  border-radius: 4px;
+  background: var(--edge);
+  margin-block: 6px;
+  overflow: hidden;
+}
+.upload-step-bar div {
+  height: 100%;
+  background: var(--action);
+}
+.upload-step-completed,
+.upload-progress:not(.failed) .upload-step-completed b {
+  color: var(--green);
+}
+.upload-step-completed .upload-step-bar div {
+  background: var(--green);
+}
+.upload-step-failed,
+.upload-progress.failed .upload-progress-header {
+  color: var(--danger);
+}
+.upload-step-failed .upload-step-bar div {
+  background: var(--danger);
+}
+/* Data and multi-file analysis */
+.dataset-organizer,
+.bundle-layout {
+  display: grid;
+  grid-template-columns: clamp(186px, 22%, 250px) minmax(0, 1fr);
+  gap: 26px;
+}
+.dataset-folder-rail,
+.bundle-list {
+  align-self: start;
+  display: grid;
+  gap: 4px;
+  background: var(--soft);
+  border-radius: var(--radius);
+  padding: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.dataset-folder-rail-heading,
+.bundle-list-head {
+  padding-left: 9px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.dataset-folder-item,
+.bundle-list-item {
+  text-align: left;
+  padding: 11px;
+  justify-content: start;
+  gap: 9px;
+  color: var(--body);
+}
+.dataset-folder-item strong {
+  font-weight: 500;
+  flex: 1;
+}
+.dataset-folder-item.active,
+.bundle-list-item.active {
+  background: var(--panel);
+  color: var(--accent);
+  box-shadow: var(--lift);
+}
+.dataset-folder-item.is-drop-target {
+  outline: 2px dashed var(--accent);
+}
+.folder-name-editor {
+  padding: 8px;
+}
+.folder-name-editor button[type='submit'] {
+  color: var(--accent);
+}
+.dataset-panel-heading,
+.bundle-card-head {
+  margin-bottom: 16px;
+}
+.dataset-inventory-heading,
+.dataset-inventory-summary {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  gap: 14px;
+  padding: 13px 10px;
+  width: 100%;
+  text-align: left;
+}
+.dataset-inventory-heading,
+.dataset-disclosure,
+.dataset-inventory-details dt,
+.audit-link dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+.dataset-format-badge {
+  font-size: 12px;
+  height: 34px;
+}
+.dataset-inventory-row.expanded .dataset-inventory-summary {
+  color: var(--accent);
+}
+.is-dragging {
+  opacity: 0.45;
+}
+.dataset-inventory-details,
+.memory-graph-layout,
+.bundle-field-grid,
+.memory-form-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.dataset-inventory-details,
+.trash-policy,
+.bundle-confirm,
+.composite-run,
+.bundle-member-row,
+.concept-card,
+.bundle-link-grid,
+.composite-item,
+.audit-link {
+  border-radius: 13px;
+  background: var(--soft);
+  padding: 16px;
+  margin-bottom: 14px;
+}
+.dataset-inventory-details dl,
+.dataset-detail-side,
+.bundle-confirm,
+.memory-list,
+.bundle-editor,
+.bundle-workspace,
+.community-list,
+.memory-timeline,
+.memory-card,
+.memory-create-card,
+.memory-graph-card {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.dataset-inventory-details dl > div,
+.audit-link dl {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dataset-detail-side button,
+.bundle-confirm button {
+  justify-self: start;
+}
+.source-selection,
+.bundle-card,
+.memory-card,
+.memory-create-card,
+.memory-graph-card {
+  padding: clamp(16px, 2vw, 26px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--lift);
+}
+.source-selection {
+  display: grid;
+  gap: 12px;
+}
+.source-selection button {
+  justify-self: start;
+}
+.bundle-workspace {
+  margin-top: -6px;
+}
+.bundle-list-item {
+  display: grid;
+}
+.bundle-status,
+.privacy-pill,
+.bundle-card-head p,
+.memory-card-heading span,
+.memory-meta,
+.trash-policy,
+.trash-entry p,
+.trash-operations,
+.trash-dependencies,
+.trash-entry-title span,
+.trash-entry-title em,
+.trash-toolbar,
+.trash-history-toggle {
+  color: var(--muted);
+  font-size: 13px;
+}
+.bundle-status.reviewed,
+.privacy-pill,
+.trash-entry-title .restored,
+.trash-operations .completed {
+  color: var(--green);
+}
+.bundle-inline-warning,
+.bundle-decisions,
+.memory-similarity {
+  color: var(--warning);
+  margin: 8px 0;
+}
+.bundle-card-head h4,
+.memory-card-heading h4 {
+  font-size: 17px;
+}
+.bundle-card .bundle-empty {
+  min-height: 0;
+  padding: 12px;
+}
+.bundle-member-row,
+.bundle-link-grid,
+.concept-heading,
+.concept-binding,
+.composite-item {
+  display: grid;
+  align-items: end;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+}
+.bundle-member-row {
+  grid-template-columns: auto 1fr 1fr 1fr auto;
+  align-items: center;
+}
+.concept-heading {
+  grid-template-columns: 1fr 1fr auto;
+}
+.concept-binding {
+  grid-template-columns: 1fr 1fr 1fr auto;
+  margin-top: 12px;
+}
+.composite-summary,
+.audit-link dl,
+.bundle-confirm,
+.composite-run {
+  margin-top: 14px;
+}
+.review-check,
+.trash-downstream-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.memory-form-grid .wide {
+  grid-column: 1/-1;
+}
+.memory-meta,
+.trash-entry-title,
+.trash-operations,
+.trash-dependencies {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.memory-meta span {
+  gap: 6px;
+}
+.memory-statements ul,
+.composite-run ul {
+  padding-inline-start: 20px;
+}
+.memory-statements li {
+  margin: 10px 0;
+}
+.memory-timeline {
+  padding: 0;
+  list-style: none;
+}
+.community-list > div,
+.memory-timeline li {
+  display: grid;
+  gap: 4px;
+  padding: 14px;
+  background: var(--soft);
+  border-radius: 12px;
+}
+.memory-timeline time {
+  color: var(--accent);
+  font-size: 13px;
+}
+.trash-policy {
+  margin: 0;
+}
+.trash-entry {
+  padding: 20px 4px;
+}
+.trash-entry p {
+  margin-top: 4px;
+}
+.trash-operations,
+.trash-dependencies {
+  display: flex;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.trash-operations .failed {
+  color: var(--danger);
+}
+@container (max-width:900px) {
+  .bundle-member-row,
+  .concept-binding,
+  .concept-heading {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dataset-organizer,
+  .bundle-layout {
+    gap: 14px;
+  }
+  .dataset-inventory-details {
+    grid-template-columns: 1fr;
+  }
+  .trash-entry {
+    flex-wrap: wrap;
+  }
+  .trash-entry-actions {
+    flex-basis: 100%;
+  }
+}
+@container (max-width:740px) {
+  .dataset-organizer,
+  .bundle-layout,
+  .memory-graph-layout,
+  .bundle-field-grid,
+  .memory-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dataset-folder-rail,
+  .bundle-list {
+    max-height: 270px;
+    overflow: auto;
+  }
+  .memory-tabs button {
+    padding-inline: 9px;
+  }
+}
+@container (max-width:560px) {
+  .page-actions {
+    position: static;
+    justify-content: start;
+    gap: 6px;
+  }
+  .page-actions button {
+    font-size: 13px;
+    padding-inline: 10px;
+  }
+  .data-workspace-toolbar {
+    display: flex;
+    flex-direction: column;
+    align-items: start;
+    gap: 16px;
+  }
+  .page .search-field {
+    width: 100%;
+  }
+  .dataset-inventory-heading,
+  .dataset-inventory-summary {
+    grid-template-columns: 48px 1fr auto;
+    gap: 8px;
+    padding-inline: 3px;
+  }
+  .document-info {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 5px 10px;
+  }
+  .document-icon {
+    grid-row: span 2;
+  }
+  .document-row {
+    gap: 2px;
+  }
+  .bundle-member-row,
+  .concept-binding,
+  .concept-heading {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .memory-tabs {
+    width: 100%;
+  }
+  .memory-tabs button {
+    flex: 1;
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+  .trash-entry-icon {
+    display: none;
+  }
+  .trash-policy {
+    align-items: start;
+  }
+}
+
+.memory-card-heading > div {
+  flex: 1;
+}
+.memory-card-heading {
+  align-items: flex-start;
+}
+.bundle-list .bundle-empty {
+  min-height: 54px;
+  padding: 14px;
+}
+@container (max-width:400px) {
+  .memory-card-heading {
+    gap: 6px;
+  }
+  .memory-source-badge {
+    font-size: 12px;
+  }
+}

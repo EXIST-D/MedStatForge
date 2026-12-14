@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 
-const stylesheet = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+const entry = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+const stylesheet = [...entry.matchAll(/@import ['"](.+?)['"]/g)]
+  .map(([, path]) => readFileSync(new URL(path, import.meta.url), 'utf8'))
+  .join('\n')
 
 /**
  * These selectors belonged to superseded UI compositions: the first sidebar
@@ -49,7 +52,14 @@ describe('stylesheet governance', () => {
   })
 
   it('retains the current component-owned layout anchors', () => {
-    for (const selector of ['sidebar', 'chat-workspace', 'references-details', 'research-review-dock', 'module-plan-editor', 'delivery-workspace']) {
+    for (const selector of [
+      'sidebar',
+      'chat-workspace',
+      'references-details',
+      'research-review-dock',
+      'module-plan-editor',
+      'delivery-workspace',
+    ]) {
       expect(stylesheet).toContain(`.${selector}`)
     }
   })

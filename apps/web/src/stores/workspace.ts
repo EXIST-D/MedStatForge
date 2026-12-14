@@ -2,29 +2,90 @@ import { defineStore } from 'pinia'
 import { request } from '@/utils/api'
 import type { Dataset, DatasetFolder, Plan, Project, Resource, Run, View } from '@/types/workspace'
 
+const preference = 'medstatforge:project'
+export type Appearance = 'auto' | 'light' | 'dark'
 export const useWorkspaceStore = defineStore('workspace', {
   state: () => ({
-    projects: [] as Project[], selected: null as Project | null, resources: [] as Resource[], datasets: [] as Dataset[], datasetFolders: [] as DatasetFolder[],
-    plans: [] as Plan[], runs: [] as Run[], active: 'assistant' as View, notice: '', theme: 'light' as 'light' | 'dark', historyOpen: false,
+    projects: [] as Project[],
+    selected: null as Project | null,
+    resources: [] as Resource[],
+    datasets: [] as Dataset[],
+    datasetFolders: [] as DatasetFolder[],
+    plans: [] as Plan[],
+    runs: [] as Run[],
+    active: 'assistant' as View,
+    notice: '',
+    theme: 'auto' as Appearance,
+    historyOpen: false,
+    loading: true,
+    loadError: '',
+    switching: false,
+    requestId: 0,
+    showUpload: false,
+    resultId: '',
   }),
-  getters: {
-    projectMeta: (state) => state.selected ? `${state.resources.length} 份资源 · ${state.datasets.length} 个数据集 · 项目私有` : '创建项目以开始',
-    latestRun: (state) => state.runs[0] || null,
-    activePlan: (state) => state.plans.find((plan) => plan.status === 'confirmed') || state.plans[0] || null,
-  },
   actions: {
-    async loadProjects() { this.projects = (await request<{ projects: Project[] }>('/api/projects')).projects; if (!this.selected && this.projects[0]) await this.selectProject(this.projects[0]) },
-    async selectProject(project: Project) {
-      this.selected = project
-      const [resources, datasets, folders, plans, runs] = await Promise.all([
-        request<{ resources: Resource[] }>(`/api/projects/${project.id}/resources`), request<{ datasets: Dataset[] }>(`/api/projects/${project.id}/datasets`),
-        request<{ folders: DatasetFolder[] }>(`/api/projects/${project.id}/dataset-folders`),
-        request<{ plans: Plan[] }>(`/api/projects/${project.id}/plans`), request<{ runs: Run[] }>(`/api/projects/${project.id}/runs`),
-      ])
-      this.resources = resources.resources; this.datasets = datasets.datasets; this.datasetFolders = folders.folders; this.plans = plans.plans; this.runs = runs.runs
+    async loadProjects() {
+      this.loading = true
+      this.loadError = ''
+      try {
+        const { projects } = await request<{ projects: Project[] }>('/api/projects')
+        this.projects = projects
+        const preferred = this.selected?.id || localStorage.getItem(preference)
+        const project = projects.find((item) => item.id === preferred) || projects[0]
+        if (project) await this.selectProject(project)
+      } catch (error) {
+        this.loadError = error instanceof Error ? error.message : '无法连接到工作台'
+      } finally {
+        this.loading = false
+      }
     },
-    async createProject(name: string) { const project = await request<Project>('/api/projects', { method: 'POST', body: JSON.stringify({ name }) }); await this.loadProjects(); await this.selectProject(project); this.notice = '研究项目已创建。' },
-    async refreshCurrentProject() { if (this.selected) await this.selectProject(this.selected) },
-    toggleTheme() { this.theme = this.theme === 'light' ? 'dark' : 'light' },
+    async selectProject(project: Project) {
+      const requestId = ++this.requestId
+      this.switching = this.selected?.id !== project.id
+      try {
+        const base = `/api/projects/${project.id}`
+        const [resources, datasets, folders, plans, runs] = await Promise.all([
+          request<{ resources: Resource[] }>(base + '/resources'),
+          request<{ datasets: Dataset[] }>(base + '/datasets'),
+          request<{ folders: DatasetFolder[] }>(base + '/dataset-folders'),
+          request<{ plans: Plan[] }>(base + '/plans'),
+          request<{ runs: Run[] }>(base + '/runs'),
+        ])
+        if (requestId !== this.requestId) return
+        if (this.selected?.id !== project.id) {
+          this.active = 'assistant'
+          this.showUpload = false
+          this.historyOpen = false
+          this.resultId = ''
+          this.notice = ''
+        }
+        // Publish the project and all of its lists together.
+        // Object-style patches would merge into the previous entry in projects.
+        this.$patch((state) => {
+          state.selected = project
+          state.resources = resources.resources
+          state.datasets = datasets.datasets
+          state.datasetFolders = folders.folders
+          state.plans = plans.plans
+          state.runs = runs.runs
+        })
+        localStorage.setItem(preference, project.id)
+      } finally {
+        if (requestId === this.requestId) this.switching = false
+      }
+    },
+    async createProject(name: string) {
+      const project = await request<Project>('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify({ name: name.trim() }),
+      })
+      this.projects.unshift(project)
+      await this.selectProject(project)
+      this.notice = '研究项目已创建'
+    },
+    async refreshCurrentProject() {
+      if (this.selected && !this.switching) await this.selectProject(this.selected)
+    },
   },
 })
