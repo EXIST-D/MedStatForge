@@ -187,6 +187,10 @@ def build_research_workflow_graph(
 
     def choose(state: ResearchWorkflowState) -> str:
         intent = RequestRoute.model_validate(state["route"]).intent
+        if intent in {"analysis_planning", "method_reproduction", "full_research_workflow", "data_exploration"} and not state.get("dataset_id"):
+            return "direct"
+        if intent in {"rag_qa", "method_extraction"} and not state.get("resource_ids"):
+            return "direct"
         if intent == "rag_qa": return "rag"
         if intent == "method_extraction": return "methods"
         if intent == "data_exploration": return "data"
@@ -194,7 +198,7 @@ def build_research_workflow_graph(
         return "direct"
 
     def direct(_: ResearchWorkflowState) -> dict[str, Any]:
-        return {"status": "completed", "response": "请补充研究问题、文献范围或数据集，我会选择对应的研究工作流。"}
+        return {"status": "completed", "response": "请选择本次要分析的数据集或要检索的参考文献，再开始研究。"}
 
     def rag(state: ResearchWorkflowState) -> dict[str, Any]:
         emit("正在执行项目私有知识库检索")
@@ -202,7 +206,9 @@ def build_research_workflow_graph(
         return {"rag": _durable_rag_observation(result), "status": "completed", "response": "已完成私有知识库证据检索。"}
 
     def methods(state: ResearchWorkflowState, *, reduce_profiles: bool = True) -> dict[str, Any]:
-        resource_ids = state.get("resource_ids") or [None]
+        resource_ids = state.get("resource_ids") or []
+        if not resource_ids:
+            return {"methodology_runs": []}
         emit("正在提取文献方法", f"{len(resource_ids)} 个资源")
         context = SpecialistContext(
             project_id=state["project_id"], question=state["question"], chunks=runtime_context.chunks,

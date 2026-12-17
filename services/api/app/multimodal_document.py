@@ -7,6 +7,8 @@ outbox.  Only sanitised evidence text can reach search or an Agent citation.
 """
 
 from __future__ import annotations
+from app.knowledge_privacy import redact
+from app.research_documents import chart_kind
 
 import base64
 import binascii
@@ -18,7 +20,7 @@ import re
 import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Iterable
 from uuid import uuid4
 
 import httpx
@@ -39,6 +41,7 @@ from app.database import (
     utc_now,
 )
 from app.document_parser import sanitize_text
+from app.knowledge_index import eligible_image_evidence, image_index_entry
 
 
 MULTIMODAL_SCHEMA_VERSION = "multimodal-document/v1"
@@ -403,7 +406,7 @@ def _evidence_kind_to_citation(kind: str) -> str:
 
 
 def _create_evidence(session, asset: ImageAssetRecord, *, kind: str, text: str, confidence: float, processor: dict[str, object], review_status: str) -> ImageEvidenceRecord | None:
-    cleaned = sanitize_text(text).strip()
+    cleaned = redact(sanitize_text(text)).strip()
     if not cleaned:
         return None
     existing = session.scalars(select(ImageEvidenceRecord).where(
@@ -431,6 +434,9 @@ def _finish_ingestion_multimodal_step(session, job_id: str | None) -> None:
     job = session.get(KnowledgeIngestionJobRecord, job_id)
     if job is None:
         return
+    # SessionLocal has autoflush disabled. Count pending items only after the
+    # final worker update is visible in this transaction.
+    session.flush()
     pending = session.scalars(select(ImageProcessingOutboxRecord).where(
         ImageProcessingOutboxRecord.ingestion_job_id == job_id,
         ImageProcessingOutboxRecord.status.in_(["queued", "retrying", "processing"]),
@@ -507,6 +513,10 @@ def process_multimodal_outbox(*, limit: int = 12) -> dict[str, int]:
                 caption = analysis.get("caption") if isinstance(analysis.get("caption"), dict) else {}
                 _create_evidence(session, asset, kind="ocr", text=str(ocr.get("text") or ""), confidence=float(ocr.get("confidence") or 0), processor=processor, review_status=review_status)
                 _create_evidence(session, asset, kind="caption", text=str(caption.get("text") or ""), confidence=float(caption.get("confidence") or 0), processor=processor, review_status=review_status)
+                chart = chart_kind(str(ocr.get("text") or "") + " " + str(caption.get("text") or ""))
+                if chart != "figure":
+                    _create_evidence(session, asset, kind="scene_tag", text=f"{chart} chart (verify source)",
+                                     confidence=0, processor=processor, review_status=review_status)
                 for key, evidence_kind in (("object_tags", "object_tag"), ("scene_tags", "scene_tag")):
                     for tag in analysis.get(key) or []:
                         if isinstance(tag, dict):
@@ -537,10 +547,12 @@ def process_image_evidence_index_syncs(*, limit: int = 24) -> dict[str, int]:
             row = session.get(ImageEvidenceIndexSyncRecord, sync_id)
             if row is None or row.status not in {"queued", "retrying"}:
                 continue
-            evidence = session.get(ImageEvidenceRecord, row.image_evidence_id)
-            asset = session.get(ImageAssetRecord, evidence.image_asset_id) if evidence else None
-            row.attempts += 1; row.last_attempt_at = utc_now()
-            if evidence is None or asset is None or evidence.review_status != "eligible" or asset.privacy_status not in {"low_risk", "approved_local"}:
+            row.attempts += 1
+            row.last_attempt_at = utc_now()
+            entry = session.execute(
+                eligible_image_evidence(row.project_id).where(ImageEvidenceRecord.id == row.image_evidence_id)
+            ).one_or_none()
+            if row.operation != "delete" and entry is None:
                 row.status, row.error_message, row.completed_at = "blocked", "evidence is not eligible for retrieval", utc_now()
                 continue
             if os.getenv("MILVUS_ENABLED", "false").lower() != "true":
@@ -548,13 +560,9 @@ def process_image_evidence_index_syncs(*, limit: int = 24) -> dict[str, int]:
             try:
                 from app.image_evidence_store import delete_evidence, index_evidence
                 if row.operation == "delete":
-                    delete_evidence(evidence.id)
+                    delete_evidence(row.image_evidence_id)
                 else:
-                    index_evidence({
-                        "id": evidence.id, "project_id": evidence.project_id, "image_asset_id": asset.id,
-                        "resource_id": asset.resource_id, "evidence_kind": evidence.evidence_kind,
-                        "page_number": asset.page_number, "text": evidence.text,
-                    })
+                    index_evidence(image_index_entry(*entry))
                 row.status, row.error_message, row.completed_at = "completed", "", utc_now(); outcome["completed"] += 1
             except Exception as exc:
                 row.status = "retrying" if row.attempts < 8 else "failed"; row.error_message = f"{type(exc).__name__}: {str(exc)[:400]}"; outcome["failed"] += 1
@@ -613,35 +621,37 @@ def review_image_privacy(session, *, asset: ImageAssetRecord, decision: str, rev
     return image_evidence_dict(asset, evidence)
 
 
-def search_image_evidence(session, *, project_id: str, query: str, limit: int = 8) -> list[dict[str, object]]:
-    """Project-scoped conservative retrieval over eligible visual evidence.
-
-    The index worker accelerates this via Milvus when enabled, while this
-    database scoring remains authoritative and gives deterministic local
-    behaviour during index recovery.
-    """
-    terms = {value for value in re.findall(r"[a-z0-9_]+|[\u4e00-\u9fff]{1,2}", query.lower()) if value}
-    rows = session.scalars(select(ImageEvidenceRecord)
-        .join(ImageAssetRecord)
-        .join(ResourceRecord, ResourceRecord.id == ImageAssetRecord.resource_id)
-        .where(
-        ImageEvidenceRecord.project_id == project_id, ImageEvidenceRecord.review_status == "eligible",
-        ImageEvidenceRecord.status == "completed", ImageAssetRecord.processing_status == "completed",
-        ImageAssetRecord.privacy_status.in_(["low_risk", "approved_local"]),
-        ResourceRecord.lifecycle_state == "active",
-    )).all()
+def search_image_evidence(session, *, project_id: str, query: str, limit: int = 8, resource_ids: list[str] | None = None) -> list[dict[str, object]]:
+    """Use the index for ranking only. Always fetch eligible text and citations from the DB."""
+    if not query.strip() or limit < 1:
+        return []
+    query = redact(query)
+    statement = eligible_image_evidence(project_id)
+    if resource_ids is not None:
+        statement = statement.where(ImageAssetRecord.resource_id.in_(resource_ids))
     ranked: list[tuple[float, ImageEvidenceRecord, ImageAssetRecord]] = []
-    for evidence in rows:
-        asset = session.get(ImageAssetRecord, evidence.image_asset_id)
-        if asset is None:
-            continue
-        text = evidence.text.lower()
-        score = sum(1 for term in terms if term in text) + evidence.confidence * 0.2
-        if score > 0:
-            ranked.append((score, evidence, asset))
-    ranked.sort(key=lambda item: item[0], reverse=True)
+    if os.getenv("MILVUS_ENABLED", "false").lower() == "true":
+        if not session.scalar(select(statement.exists())):
+            return []
+        from app.image_evidence_store import hybrid_search
+        try:
+            candidates = hybrid_search(project_id, query, limit=max(12, limit * 2), resource_ids=resource_ids)
+        except Exception:
+            candidates = []
+        scores = {hit["evidence_id"]: float(hit["score"]) for hit in candidates if hit.get("evidence_id")}
+        if scores:
+            matches = statement.where(ImageEvidenceRecord.id.in_(scores))
+            ranked = [(scores[evidence.id], evidence, asset) for evidence, asset in session.execute(matches)]
+    if not ranked:
+        terms = set(re.findall(r"[a-z0-9_]+|[\u4e00-\u9fff]{1,2}", query.lower()))
+        for evidence, asset in session.execute(statement):
+            text = evidence.text.lower()
+            matches = sum(1 for term in terms if term in text)
+            if matches:
+                ranked.append((matches + evidence.confidence * 0.2, evidence, asset))
+    ranked.sort(key=lambda item: (-item[0], item[1].id))
     return [{
-        "id": evidence.id, "image_asset_id": asset.id, "resource_id": asset.resource_id, "text": evidence.text,
+        "id": evidence.id, "image_asset_id": asset.id, "resource_id": asset.resource_id, "text": redact(evidence.text),
         "score": round(score, 4), "kind": evidence.evidence_kind,
         "citation": {"evidence_type": _evidence_kind_to_citation(evidence.evidence_kind), "image_asset_id": asset.id, "resource_id": asset.resource_id, "page": asset.page_number, "anchor": asset.anchor},
     } for score, evidence, asset in ranked[:limit]]

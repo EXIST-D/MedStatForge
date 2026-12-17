@@ -19,3 +19,9 @@ export function normalizeEvidenceExcerpt(value: unknown, maxLength = 520): strin
   if (normalized.length <= maxLength) return normalized
   return `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`
 }
+
+export function sourcePosition(source: { file_type?: string; filename?: string; page_number?: number }): string {
+  if (!source.page_number) return ''
+  const xml = /^n?xml$/i.test(source.file_type || '') || /\.n?xml$/i.test(source.filename || '')
+  return '第 ' + source.page_number + (xml ? ' 节 · ' : ' 页 · ')
+}

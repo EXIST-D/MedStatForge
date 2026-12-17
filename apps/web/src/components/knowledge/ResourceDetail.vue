@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { request } from '@/utils/api'
 import type { Resource } from '@/types/workspace'
 import ImageEvidencePanel from './ImageEvidencePanel.vue'
 
 const props = defineProps<{ resource: Resource }>()
+const unit = computed(() => /\.n?xml$/i.test(props.resource.name) ? '节' : '页')
 const readError = ref('')
 const chunks = ref<any[]>([])
 const loading = ref(false)
@@ -72,14 +73,14 @@ const assertionLabels: Record<string, string> = {
 <template>
   <div class="chunk-preview">
     <p>
-      {{ resource.page_count ? resource.page_count + ' 页 · ' : ''
+      {{ resource.page_count ? resource.page_count + ' ' + unit + ' · ' : ''
       }}{{ resource.chunk_counts?.l3 || 0 }} 个片段 · {{ resource.chunk_counts?.l1 || 0 }} 个章节 ·
       {{ resource.chunk_counts?.l2 || 0 }} 个小节
     </p>
     <p v-if="readError" role="alert">{{ readError }}</p>
     <p v-if="loading">正在读取可引用的分层块…</p>
     <article v-for="chunk in chunks.filter((item) => item.chunk_level === 3).slice(0, 4)" :key="chunk.id">
-      <span>页 {{ chunk.page_number || '—' }} · {{ chunk.section }}</span>
+      <span>{{ unit }} {{ chunk.page_number || '—' }} · {{ chunk.section }}</span>
       <p>{{ chunk.text }}</p>
     </article>
     <p v-if="!loading && !readError && !chunks.length">此资源暂无可展示文本块。</p>
@@ -88,8 +89,10 @@ const assertionLabels: Record<string, string> = {
         <strong>解析版本与方法证据</strong
         ><small
           >质量 {{ Math.round(resource.parse_quality?.mean_quality_score || 0) }} ·
-          {{ resource.parse_quality?.ocr_status || '原生文本'
-          }}<template v-if="resource.parse_quality?.ocr_required_pages?.length">
+          {{ unit === '节' ? '结构化全文' : resource.parse_quality?.ocr_status || '原生文本'
+          }}<template v-if="resource.parse_quality?.section_link_count">
+            · {{ resource.parse_quality.section_link_count }} 处图表或附件引用</template>
+          <template v-if="resource.parse_quality?.ocr_required_pages?.length">
             · {{ resource.parse_quality.ocr_required_pages.length }} 页待 OCR 复核</template
           ></small
         >
@@ -122,7 +125,7 @@ const assertionLabels: Record<string, string> = {
             :key="`${evidence.chunk_id}-${evidence.stance}`"
           >
             <span
-              >{{ evidence.stance === 'contradicts' ? '反证' : '支持' }} · 页 {{ evidence.page || '—' }} ·
+              >{{ evidence.stance === 'contradicts' ? '反证' : '支持' }} · {{ unit }} {{ evidence.page || '—' }} ·
               {{ evidence.section || '未分节' }}</span
             >
             <p>{{ evidence.excerpt }}</p>

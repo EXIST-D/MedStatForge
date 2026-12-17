@@ -7,9 +7,10 @@ from collections.abc import Callable
 from typing import Any
 
 from app.contracts import EvidenceBundle, EvidenceItem, MethodProfile, MethodSynthesis
-from app.contracts.adapters import method_profile_from_legacy
+from app.method_extraction import extract_method_profile
+from app.document_quality import method_region_candidates
+from app.knowledge_privacy import safe_chunk, redact
 from app.method_reproduction import synthesize_method_profiles
-from app.profiles import method_profile
 from app.rag_orchestrator import run_rag
 from app.prompts import prompt
 
@@ -57,7 +58,9 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
     if on_step:
         on_step({"type": "specialist_step", "agent": DEFINITION.agent_type, "label": "正在提取文献方法", "task_id": task.task_id})
 
-    scoped_chunks = [item for item in context.chunks if not context.resource_id or item.get("resource_id") == context.resource_id]
+    scoped_chunks = [safe_chunk(item) for item in context.chunks
+                     if item.get("project_id", context.project_id) == context.project_id
+                     and (not context.resource_id or item.get("resource_id") == context.resource_id)]
     if context.allow_model:
         rag_result = run_rag(context.project_id, context.question, scoped_chunks, top_k=12, on_step=on_step)
         trace, docs = rag_result["trace"], rag_result["results"]
@@ -80,8 +83,17 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
     # that selected document's section chunks as a conservative fallback
     # rather than claiming there is no method evidence.
     evidence_docs = docs or scoped_chunks
-    legacy = method_profile(context.resource_id or "project-knowledge", evidence_docs)
-    deterministic = method_profile_from_legacy(legacy, resource_id=context.resource_id)
+    version = next((row["parse_version_id"] for row in scoped_chunks if row.get("parse_version_id")), "")
+    deterministic = extract_method_profile(
+        resource_id=context.resource_id or "project-knowledge", parse_version_id=version,
+        chunks=scoped_chunks, method_regions=method_region_candidates(scoped_chunks))
+    if not version:
+        # Unversioned pre-migration consumers require the old underscore method identifiers.
+        deterministic = deterministic.model_copy(update={
+            "parse_version_id": None, "cache_key": None,
+            "statistical_methods": [m.model_copy(update={"method": m.method.replace("-", "_")})
+                                    for m in deterministic.statistical_methods],
+        })
     evidence = [
         EvidenceItem(
             claim=str(doc.get("text", ""))[:500],
@@ -90,7 +102,7 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
             page=doc.get("page_number"),
             chunk_id=doc.get("id"),
             evidence_text=str(doc.get("text", ""))[:1500],
-            confidence=float(doc.get("score") or 0.0),
+            confidence=max(0.0, min(1.0, float(doc.get("score") or 0.0))),
             evidence_type="extracted",
         )
         for doc in evidence_docs[:12]
@@ -99,16 +111,37 @@ def run(context: SpecialistContext, *, on_step: Callable[[dict[str, Any]], None]
     enriched, model_meta = invoke_structured_model(
         DEFINITION,
         MethodProfile,
-        question=context.question,
+        question=redact(context.question),
         payload={"deterministic_profile": deterministic.model_dump(mode="json"), "evidence": bundle.model_dump(mode="json")},
         state=state,
-        allow_model=context.allow_model,
+        allow_model=context.allow_model and bool(evidence),
     )
-    output = enriched or deterministic
+    if enriched:
+        # Reject untraceable methods and references outside the actual evidence packet.
+        allowed = {item.chunk_id for item in evidence if item.chunk_id}
+        refs = set(enriched.evidence_refs)
+        for item in [*enriched.statistical_methods, *enriched.fields, *enriched.variables]:
+            refs.update(getattr(item, "evidence_refs", []))
+        if not refs or not refs <= allowed or any(not item.evidence_refs for item in enriched.statistical_methods):
+            state.model_applied = False
+            state.emit("method_evidence_rejected")
+            enriched = None
+    # Keep the same version-bound core for ingestion, workflow and synthesis.
+    # Proposed additions stay pending; the model cannot overwrite a reported field.
+    output = deterministic
+    if enriched:
+        proposed = [f"{f.field}：{f.value}（{','.join(f.evidence_refs)}）" for f in enriched.fields
+                    if f.evidence_refs and f.value and not any(
+                        old.field == f.field and old.value == f.value for old in deterministic.fields)]
+        proposed.extend(f"方法 {m.method}（{','.join(m.evidence_refs)}）" for m in enriched.statistical_methods
+                        if not any(old.method == m.method for old in deterministic.statistical_methods))
+        if proposed:
+            output = deterministic.model_copy(update={"inferred_information": [
+                *deterministic.inferred_information, *proposed], "extraction_status": "partial"})
     # Identity and project scope are controlled by the application, never by
     # the model response.
     output = output.model_copy(update={
-        "profile_id": output.profile_id or (context.resource_id or task.task_id),
+        "profile_id": deterministic.profile_id or (context.resource_id or task.task_id),
         "document_id": context.resource_id or output.document_id,
     })
     result = finish_result(
@@ -138,12 +171,12 @@ def run_many(
     """
     scoped_ids = list(dict.fromkeys(item for item in resource_ids if item))
     if not scoped_ids:
-        return [run(context, on_step=on_step)]
+        return []
 
     def invoke(resource_id: str) -> SpecialistRun[MethodProfile]:
         scoped_context = SpecialistContext(
             project_id=context.project_id,
-            question=context.question,
+            question=redact(context.question),
             session_id=context.session_id,
             workflow_id=context.workflow_id,
             chunks=context.chunks,

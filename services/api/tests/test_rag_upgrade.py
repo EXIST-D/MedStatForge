@@ -18,7 +18,6 @@ from app.rag_cache import cache_key
 from app.rag_embedding import embed
 from app.milvus_store import index_chunks
 from app.main import app
-from app.rag_types import ChunkPayload
 
 
 class RagUpgradeTests(unittest.TestCase):
@@ -196,6 +195,7 @@ class RagUpgradeTests(unittest.TestCase):
     @patch("app.milvus_store.embed")
     def test_native_index_flushes_before_queryable_hybrid_retrieval(self, embedding: Mock, client_factory: Mock) -> None:
         client = Mock(); client.has_collection.return_value = True; client_factory.return_value = client
+        client.query.return_value = [{"chunk_id": "chunk", "project_id": "project", "resource_id": "resource", "chunk_level": 3}]
         embedding.return_value = ([[0.0] * 1024], {"embedding_mode": "test"})
 
         index_chunks([{"id": "chunk", "project_id": "project", "resource_id": "resource", "text": "Methods", "section": "Methods", "page_number": 1, "filename": "paper.pdf", "file_type": "PDF", "chunk_level": 3, "chunk_idx": 0, "parent_chunk_id": "parent", "root_chunk_id": "root"}])
@@ -212,7 +212,6 @@ class RagUpgradeTests(unittest.TestCase):
         self.assertIn("hf-mirror.com", dockerfile)
         self.assertIn("download.pytorch.org/whl/cpu", requirements)
         self.assertIn("torch==2.6.0+cpu", requirements)
-        self.assertIn("download.pytorch.org/whl/cpu", requirements)
 
     @unittest.skipUnless(SOURCE_TESTS_AVAILABLE, "requires the repository source mount")
     def test_embedding_service_prefers_modelscope_snapshot_cache(self) -> None:

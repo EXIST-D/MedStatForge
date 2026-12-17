@@ -14,10 +14,11 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any, Protocol
 
+from app.method_fields import extract_fields
 from app.contracts import MethodField, MethodProfile, StatisticalMethod
 
 
-EXTRACTOR_VERSION = "method-extractor/v2"
+EXTRACTOR_VERSION = "method-extractor/v3"
 COMMON_FIELDS = (
     "study_design", "sample_size", "population", "outcomes", "exposures", "covariates",
     "preprocessing", "missing_data", "descriptive_analysis", "statistical_methods",
@@ -31,10 +32,6 @@ def extraction_cache_key(*, parse_version_id: str, prompt_version: str, model_ro
         "prompt_version": prompt_version, "model_route": model_route, "contract_version": contract_version,
     }, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def _sentences(text: str) -> list[str]:
-    return [item.strip() for item in re.split(r"(?<=[。.!?])\s+|\n+", text) if item.strip()]
 
 
 def _hits(chunks: Iterable[dict[str, Any]], pattern: str) -> list[dict[str, Any]]:
@@ -57,9 +54,9 @@ def _first_value(chunks: list[dict[str, Any]], pattern: str, group: int = 1) -> 
     for chunk in hits:
         match = re.search(pattern, str(chunk.get("text") or ""), re.IGNORECASE)
         if match:
-            value = match.group(group)
+            value = match.group(group) or next((v for v in match.groups() if v), None)
             if value:
-                return value.strip(), hits
+                return value.strip(), [chunk]
     return None, hits
 
 
@@ -122,13 +119,11 @@ def extract_method_profile(
         chunk for chunk in chunks
         if int(chunk.get("chunk_level") or 3) == 3 and str(chunk.get("id")) in region_chunk_ids
     ]
-    fallback_used = False
     if not method_chunks:
         method_chunks = [
             chunk for chunk in chunks if int(chunk.get("chunk_level") or 3) == 3
             and re.search(r"methods?|statistical|analysis|方法|统计", str(chunk.get("section") or ""), re.IGNORECASE)
         ]
-        fallback_used = bool(method_chunks)
     if not method_chunks:
         # Plain-text notes and some PDF loaders do not preserve heading lines;
         # still constrain fallback to chunks explicitly containing a methods
@@ -137,31 +132,52 @@ def extract_method_profile(
             chunk for chunk in chunks if int(chunk.get("chunk_level") or 3) == 3
             and re.search(r"\bmethods?\b|statistical\s+analysis|方法|统计", str(chunk.get("text") or ""), re.IGNORECASE)
         ]
-        fallback_used = bool(method_chunks)
     scope = {
+        "source": "methods", "review_status": "needs_review",
         "parse_version_id": parse_version_id, "method_region_ids": region_ids,
         "chunk_count": len(method_chunks), "coverage": "method_regions" if region_chunk_ids else "section_fallback",
     }
-    design, design_hits = _first_value(method_chunks, r"\b(retrospective\s+cohort|prospective\s+cohort|cross[ -]?sectional|case[ -]?control|randomi[sz]ed[^.\n]{0,60})\b|(回顾性队列|前瞻性队列|横断面|病例对照|随机对照)")
-    sample_raw, sample_hits = _first_value(method_chunks, r"(?:\bn\s*=\s*|included\s+|enrolled\s+|纳入\s*)([0-9]{2,7})")
-    sample_size = int(sample_raw) if sample_raw and sample_raw.isdigit() else None
-    missing, missing_hits = _first_value(method_chunks, r"(multiple\s+imputation|complete[ -]?case|listwise deletion|多重插补|完整案例|删除缺失)")
+    design, design_hits = _first_value(method_chunks, r"\b(retrospective\s+cohort|prospective\s+cohort|cross[ -]?sectional|case[ -]?control|randomi[sz]ed(?:[- ,]+(?:controlled|clinical|parallel|cluster|double[- ]blind|placebo[- ]controlled)){0,4}(?: trial)?)\b|(回顾性队列|前瞻性队列|横断面|病例对照|随机对照)")
+    # A group size, an exclusion count and a total sample are not interchangeable.
+    sizes: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    sample_pattern = re.compile(
+        r"(?:\bn\s*=\s*|included\s+|enrolled\s+|纳入\s*)"
+        r"(\d{1,3}(?:[,\u00a0\u2009\u202f ]\d{3})+|\d{2,8})(?!\d|[,\u00a0\u2009\u202f ]\d{3}|\.\d)", re.I)
+    for chunk in method_chunks:
+        text = str(chunk["text"])
+        for match in sample_pattern.finditer(text):
+            if re.match(r"\s*(?:%|years?|months?|days?|岁|年|个月|天|次)", text[match.end():], re.I):
+                continue
+            sizes[int(re.sub(r"\D", "", match[1]))].append(chunk)
+    sample_size = next(iter(sizes)) if len(sizes) == 1 else None
+    sample_hits = [chunk for group in sizes.values() for chunk in group]
+    missing, missing_hits = _first_value(method_chunks, r"(multiple\s+imputation|mode imputation|complete[ -]?case|listwise deletion|多重插补|完整案例|删除缺失)")
     alpha, alpha_hits = _first_value(method_chunks, r"(?:alpha|α|significance level|显著性水平)\s*(?:=|<|≤)?\s*(0?\.0[0-9]+)")
     software_hits = _hits(method_chunks, r"\b(R|SPSS|SAS|Stata|Python)\b")
     software = sorted({match.group(1) for chunk in software_hits for match in re.finditer(r"\b(R|SPSS|SAS|Stata|Python)\b", str(chunk.get("text") or ""), re.IGNORECASE)})
     method_patterns = {
+        "gee": r"generalized estimating equations?|generalised estimating equations?|广义估计方程",
+        "log-binomial": r"log[- ]binomial regression",
         "logistic-regression": r"logistic\s+regression|Logistic 回归",
         "linear-regression": r"linear\s+regression|multiple\s+regression|线性回归|多元回归",
-        "survival": r"cox\s+(?:proportional hazards|regression)|kaplan.?meier|生存分析|Cox 回归",
+        "survival": r"\bproportional[- ]hazards? (?:cox )?(?:model|regression)|cox\s+(?:proportional hazards?|survival model|model|regression)|kaplan.?meier|生存分析|Cox 回归",
         "mixed-effects": r"mixed.?effects|混合效应",
-        "group-comparison": r"t.?test|ANOVA|Mann.?Whitney|Kruskal.?Wallis|方差分析|秩和检验",
-        "missing-data": r"multiple\s+imputation|多重插补",
+        "group-comparison": r"\bt[- ]?tests?\b|ANOVA|Mann.?Whitney|Kruskal.?Wallis|方差分析|秩和检验",
+        "missing-data": r"multiple\s+imputation|mode imputation|多重插补|众数插补",
         "factor-analysis": r"exploratory factor|confirmatory factor|EFA|CFA|因子分析",
     }
     methods: list[StatisticalMethod] = []
+    sample_field = _field("sample_size", sample_size, sample_hits, scope=scope)
+    if len(sizes) > 1:
+        sample_field.status = "conflicted"
+        sample_field.value = list(sizes)
+        sample_field.warning = "多个样本数可能来自不同筛选阶段、组别或分析集，请核对。"
+        sample_field.scope = {**scope, "candidate_evidence": {
+            str(size): list(dict.fromkeys(c["id"] for c in rows if c.get("id")))
+            for size, rows in sizes.items()}}
     fields: list[MethodField] = [
         _field("study_design", design, design_hits, scope=scope),
-        _field("sample_size", sample_size, sample_hits, scope=scope),
+        sample_field,
         _field("missing_data", missing, missing_hits, scope=scope),
         _field("software", software, software_hits, scope=scope),
         _field("significance_standard", f"alpha={alpha}" if alpha else None, alpha_hits, scope=scope),
@@ -171,6 +187,16 @@ def extract_method_profile(
         if hits:
             refs = list(dict.fromkeys(str(item.get("id")) for item in hits if item.get("id")))
             methods.append(StatisticalMethod(method=module_id, purpose="论文报告的统计方法", evidence_refs=refs, evidence_type="extracted"))
+    added, variables, values = extract_fields(chunks, method_chunks, scope, _field)
+    fields.extend(added)
+    # Only bind roles to a single unambiguous analysis, never to every model in a paper.
+    analyses = [m for m in methods if m.method != "missing-data"]
+    if len(analyses) == 1 and values.get("outcomes") and values.get("exposures"):
+        analysis = analyses[0]
+        analysis.outcome = values["outcomes"]
+        analysis.predictors = values["exposures"]
+        analysis.covariates = values.get("covariates", [])
+        analysis.evidence_refs = list(dict.fromkeys(analysis.evidence_refs + [ref for v in variables for ref in v.evidence_refs]))
     for plugin in PLUGINS:
         plugin_fields, plugin_methods = plugin.extract(method_chunks, scope)
         fields.extend(plugin_fields)
@@ -184,12 +210,17 @@ def extract_method_profile(
     for field_name in COMMON_FIELDS:
         if field_name not in known:
             fields.append(_field(field_name, None, [], scope=scope, warning="当前已解析的方法章节范围内未发现直接报告"))
-    unknown = [item.field for item in fields if item.status == "unknown"]
+    unknown = [item.field for item in fields if item.status != "reported"]
     status = "completed" if method_chunks and methods and not unknown else "partial"
     cache_key = extraction_cache_key(parse_version_id=parse_version_id, prompt_version=prompt_version, model_route=model_route)
     return MethodProfile(
         profile_id=resource_id, document_id=resource_id, study_design=design, sample_size=sample_size,
-        missing_data_strategy=missing, statistical_methods=methods, evidence_refs=method_refs,
+        variables=variables, primary_outcomes=values.get("outcomes", []),
+        population=(values.get("population") or [None])[0], preprocessing=values.get("preprocessing", []),
+        descriptive_analysis=values.get("descriptive_analysis", []), sensitivity_analysis=values.get("sensitivity_analysis", []),
+        missing_data_strategy=missing, statistical_methods=methods,
+        evidence_refs=list(dict.fromkeys(ref for field in fields for ref in field.evidence_refs)),
+        inferred_information=[f"{item.field}：{item.value}" for item in fields if item.status in {"inferred","conflicted"}],
         confidence=round(sum(item.confidence for item in fields) / len(fields), 2) if fields else 0.0,
         unavailable_information=[f"{item.field}：当前已解析的方法章节范围内未发现直接报告" for item in fields if item.status == "unknown"],
         parse_version_id=parse_version_id, extractor_version=EXTRACTOR_VERSION, prompt_version=prompt_version,

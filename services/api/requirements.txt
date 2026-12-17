@@ -6,6 +6,8 @@ alembic==1.16.5
 redis==6.2.0
 python-multipart==0.0.20
 pydantic-settings==2.10.1
+# Respect PYTHON_DOTENV_DISABLED when the vector client starts.
+python-dotenv>=1.2.0,<2
 httpx==0.28.1
 pytest==8.3.5
 pypdf==5.4.0
@@ -50,3 +52,4 @@ langgraph-prebuilt==1.0.8
 # Neo4j stores only the rebuildable four-layer provenance projection of
 # researcher-approved memory cards. PostgreSQL remains the review source of truth.
 neo4j==5.28.1
+defusedxml==0.7.1

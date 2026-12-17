@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from app.knowledge_privacy import safe_chunk
 import os
-from typing import Any, Callable
+from typing import Callable
 
 from app.rag_embedding import DIMENSION, embed
 
@@ -29,6 +31,27 @@ def milvus_id(chunk_id: str) -> int:
     return int.from_bytes(hashlib.sha256(chunk_id.encode("utf-8")).digest()[:8], byteorder="big") & ((1 << 63) - 1)
 
 
+def verify_indexed_chunks(client, collection: str, chunks: list[dict[str, object]]) -> None:
+    """Verify actual identities after upsert, including reuse of a shared collection."""
+    for start in range(0, len(chunks), 512):
+        batch = chunks[start:start + 512]
+        fields = ("chunk_id", "project_id", "resource_id", "chunk_level")
+        expected = {(str(c["id"]), str(c["project_id"]), str(c["resource_id"]), int(c.get("chunk_level", 3)))
+                    for c in batch}
+        rows = client.query(
+            collection_name=collection,
+            filter=f"id in {json.dumps([milvus_id(str(c['id'])) for c in batch])}",
+            output_fields=list(fields), consistency_level="Strong", limit=len(batch))
+        actual = {tuple(row[key] for key in fields) for row in rows}
+        if expected != actual or len(expected) != len(batch):
+            raise RuntimeError("Milvus identity check failed")
+
+
+def _varchar(value, size):
+    # Milvus VARCHAR limits count UTF-8 bytes. Full labels live in the relational store.
+    return str(value or "").encode("utf-8")[:size].decode("utf-8", errors="ignore")
+
+
 def index_chunks(
     chunks: list[dict[str, object]],
     *,
@@ -37,8 +60,8 @@ def index_chunks(
 ) -> None:
     if not chunks:
         return
-    from pymilvus import DataType, Function, FunctionType
     client = _client()
+    from pymilvus import DataType, Function, FunctionType
     collection = collection_name or COLLECTION
     if not client.has_collection(collection):
         if progress is not None:
@@ -65,11 +88,13 @@ def index_chunks(
     batch_size = 24
     total = len(chunks)
     for start in range(0, total, batch_size):
-        batch = chunks[start:start + batch_size]
+        batch = [safe_chunk(row) for row in chunks[start:start + batch_size]]
         if progress is not None:
             progress(10 + round(start / total * 72), f"正在为第 {start + 1}–{min(start + len(batch), total)} / {total} 个叶块生成 BGE-M3 向量")
         vectors, _ = embed([str(item["text"]) for item in batch])
-        data = [{"id": milvus_id(str(item["id"])), "chunk_id": str(item["id"]), "dense_embedding": vector, "project_id": str(item["project_id"]), "resource_id": str(item["resource_id"]), "section": str(item.get("section", "unclassified")), "page_number": int(item.get("page_number") or 0), "text": str(item["text"]), "parent_chunk_id": str(item.get("parent_chunk_id", "")), "root_chunk_id": str(item.get("root_chunk_id", "")), "chunk_level": int(item.get("chunk_level", 3)), "chunk_idx": int(item.get("chunk_idx", 0)), "filename": str(item.get("filename", "")), "file_type": str(item.get("file_type", ""))} for item, vector in zip(batch, vectors)]
+        if len(vectors) != len(batch):
+            raise ValueError("embedding count mismatch")
+        data = [{"id": milvus_id(str(item["id"])), "chunk_id": str(item["id"]), "dense_embedding": vector, "project_id": str(item["project_id"]), "resource_id": str(item["resource_id"]), "section": _varchar(item.get("section", "unclassified"), 160), "page_number": int(item.get("page_number") or 0), "text": str(item["text"]), "parent_chunk_id": str(item.get("parent_chunk_id", "")), "root_chunk_id": str(item.get("root_chunk_id", "")), "chunk_level": int(item.get("chunk_level", 3)), "chunk_idx": int(item.get("chunk_idx", 0)), "filename": _varchar(item.get("filename", ""), 255), "file_type": str(item.get("file_type", ""))} for item, vector in zip(batch, vectors)]
         client.upsert(collection_name=collection, data=data)
         if progress is not None:
             progress(10 + round(min(start + len(batch), total) / total * 72), f"已写入 {min(start + len(batch), total)} / {total} 个叶块的 Dense + BM25 索引")
@@ -77,6 +102,7 @@ def index_chunks(
         progress(90, "正在刷新 Milvus 倒排索引与向量索引")
     client.flush(collection_name=collection)
     client.load_collection(collection_name=collection)
+    verify_indexed_chunks(client, collection, chunks)
     if progress is not None:
         progress(100, "Milvus Hybrid 索引已就绪")
 
@@ -116,12 +142,19 @@ def collection_entity_count(collection_name: str) -> int:
 
 def native_hybrid_search(
     project_id: str, query: str, dense_embedding: list[float], limit: int = 30, *, collection_name: str | None = None,
+    resource_ids: list[str] | None = None, leaf_ids: list[str] | None = None,
 ) -> list[dict[str, object]]:
     """Native Milvus sparse BM25 + dense HNSW fusion with RRF, leaf-only."""
-    from pymilvus import AnnSearchRequest, RRFRanker
     client = _client()
+    from pymilvus import AnnSearchRequest, RRFRanker
     collection = collection_name or COLLECTION
-    expr = f'project_id == "{project_id}" and chunk_level == 3'
+    if resource_ids == [] or leaf_ids == []:
+        return []
+    expr = f"project_id == {json.dumps(project_id)} and chunk_level == 3"
+    if resource_ids:
+        expr += f" and resource_id in {json.dumps(resource_ids)}"
+    if leaf_ids:
+        expr += f" and chunk_id in {json.dumps(leaf_ids)}"
     fields = ["chunk_id", "resource_id", "section", "page_number", "text", "parent_chunk_id", "root_chunk_id", "chunk_level", "chunk_idx", "filename", "file_type"]
     dense = AnnSearchRequest(data=[dense_embedding], anns_field="dense_embedding", param={"metric_type": "IP", "params": {"ef": 64}}, limit=limit, expr=expr)
     sparse = AnnSearchRequest(data=[query], anns_field="sparse_embedding", param={"metric_type": "BM25", "params": {"drop_ratio_search": 0.2}}, limit=limit, expr=expr)

@@ -25,13 +25,13 @@ const chunks = computed(() => props.resource.chunk_counts?.l3 || 0)
       <span class="document-details"
         ><strong>{{ resource.name }}</strong
         ><small
-          >{{ type }} · {{ resource.page_count ? resource.page_count + ' 页 · ' : ''
+          >{{ type }} · {{ resource.page_count ? resource.page_count + (['XML', 'NXML'].includes(type) ? ' 节 · ' : ' 页 · ') : ''
           }}{{ chunks.toLocaleString() }} 个片段</small
         ></span
       >
       <span class="document-status" :class="{ success: indexed, error: failed }"
         ><AppIcon :name="indexed ? 'success' : failed ? 'failure' : 'pending'" :size="15" />{{
-          indexed ? '可检索' : failed ? '解析失败' : '待索引'
+          indexed ? '可检索' : failed ? '解析失败' : resource.index_status === 'retrying' ? '索引重试中' : '待索引'
         }}</span
       >
     </button>

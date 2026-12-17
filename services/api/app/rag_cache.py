@@ -12,7 +12,8 @@ from typing import Any
 def cache_key(*, project_id: str, query: str, index_collection: str | None, chunk_signature: str = "") -> str:
     normalized = re.sub(r"\s+", " ", query.strip().lower())
     config = {
-        "project_id": project_id, "query": normalized, "index_collection": index_collection or "legacy",
+        "project_id": project_id, "query": normalized,
+        "index_collection": index_collection or os.getenv("MILVUS_COLLECTION", "medstatforge_chunks_v2"),
         # A changing active parse lineage must invalidate candidate references
         # even before a user starts a blue/green index rebuild.
         "chunk_signature": chunk_signature,

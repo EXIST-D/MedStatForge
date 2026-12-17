@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import asyncio
 import queue
 import threading
 import time
@@ -24,7 +23,8 @@ from app.contracts.adapters import (
     dataset_profile_from_legacy,
     method_profile_from_legacy,
 )
-from app.rag_orchestrator import run_rag
+from app.rag_orchestrator import run_rag, _grade
+from app.knowledge_privacy import redact
 from app.request_router import route_request
 from app.specialist_agents import SpecialistContext, run_specialist
 from app.model_router import ModelCallContext, chat_models, invoke_text, model_route, record_chat_result
@@ -116,6 +116,7 @@ def _tool_search(
     on_step: Any | None = None,
     image_searcher: Any | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    message = redact(message)
     result = run_rag(project_id, message, chunks, top_k=top_k, on_step=on_step)
     trace = result["trace"]
     docs = result["results"]
@@ -131,12 +132,26 @@ def _tool_search(
         "score": item.get("score", 0), "chunk_level": 3, "citation": item.get("citation"),
         "evidence_type": (item.get("citation") or {}).get("evidence_type"),
     } for item in visual_hits if isinstance(item, dict)]
-    docs = [*docs, *visual_docs]
+    if visual_docs:
+        from app.knowledge_privacy import safe_chunk
+        visual_docs = [safe_chunk(row) for row in visual_docs]
+        grade, grading = _grade(message, docs + visual_docs, project_id=project_id)
+        route = grade["route"] if grade["route"] != "rewrite" else "clarify"
+        trace.update(grading, retrieval_status=route, evidence_reason=grade.get("reason"),
+                     evidence_confidence=grade.get("confidence"), evidence_relevance=grade.get("relevance"),
+                     evidence_ambiguity=grade.get("ambiguity"), hitl_options=grade.get("hitl_options", []),
+                     evidence_answerability=grade.get("answerability"), hitl_prompt=grade.get("hitl_prompt"))
+    docs = [*docs, *visual_docs] if trace.get("retrieval_status") == "answer" else []
     trace["multimodal_evidence"] = {
         "enabled": image_searcher is not None, "retrieved_count": len(visual_docs),
         "citation_types": sorted({str(item.get("evidence_type")) for item in visual_docs if item.get("evidence_type")}),
     }
     return trace, docs
+
+
+def _source_position(doc: dict[str, Any]) -> str:
+    unit = "节" if str(doc.get("file_type", "")).upper() in {"XML", "NXML"} else "页"
+    return f"第{doc['page_number']}{unit}" if doc.get("page_number") else "位置未知"
 
 
 def _fast_evidence_synthesis(project_id: str, question: str, docs: list[dict[str, Any]]) -> tuple[str | None, dict[str, Any]]:
@@ -154,14 +169,18 @@ def _fast_evidence_synthesis(project_id: str, question: str, docs: list[dict[str
         meta["synthesis_error"] = "not_configured_or_no_evidence"
         return None, meta
     evidence = "\n\n".join(
-        f"[{index}] 文件：{doc.get('filename', '知识资源')}；章节：{doc.get('section', '未分类')}；页码：{doc.get('page_number') or '未知'}\n{str(doc.get('text', ''))[:1500]}"
+        f"[{index}] 文件：{doc.get('filename', '知识资源')}；章节：{doc.get('section', '未分类')}；位置：{_source_position(doc)}\n{str(doc.get('text', ''))[:1500]}"
         for index, doc in enumerate(docs, start=1)
     )
     content, result = invoke_text(
-        "evidence_synthesis", system=spec.body, user=f"问题：{question}\n\n可引用证据：\n{evidence}",
+        "evidence_synthesis", system=spec.body, user=f"问题：{redact(question)}\n\n可引用证据：\n{evidence}",
         prompt_key=spec.key, prompt_version=spec.version, context=ModelCallContext(project_id=project_id),
     )
     if content:
+        citations = [int(m) for m in re.findall(r"\[(\d+)\]", content)]
+        if not citations or any(i < 1 or i > len(docs) for i in citations):
+            meta["synthesis_error"] = "invalid_citations"
+            return None, meta
         meta.update({"synthesis_applied": True, "synthesis_elapsed_ms": result.get("elapsed_ms")})
         return content, meta
     meta["synthesis_error"] = result.get("error")
@@ -199,7 +218,7 @@ def _offline_reply(
     if _needs_knowledge(message) or pending_hitl:
         evidence_top_k = 18 if _direct_evidence_question(message) else None
         trace, docs = _tool_search(project_id, message, chunks, top_k=evidence_top_k, image_searcher=image_searcher)
-        if trace.get("retrieval_status") in {"clarify", "scope_select"}:
+        if trace.get("retrieval_status") != "answer":
             hitl = {
                 "original_question": message,
                 "route": trace.get("retrieval_status"),
@@ -208,9 +227,9 @@ def _offline_reply(
             }
             return AgentReply(message=str(hitl["prompt"]), tool_calls=["search_knowledge_base"], trace=trace, pending_hitl=hitl)
         trace["tool_used"] = "search_knowledge_base"
-        synthesized, synthesis_meta = _fast_evidence_synthesis(project_id, message, docs) if _direct_evidence_question(message) else (None, {"synthesis_applied": False, "synthesis_error": "delegated_to_main_agent"})
+        synthesized, synthesis_meta = _fast_evidence_synthesis(project_id, message, docs) if _direct_evidence_question(message) and trace.get("evidence_reason") != "excerpt_only" else (None, {"synthesis_applied": False, "synthesis_error": "delegated_to_main_agent"})
         trace.update(synthesis_meta)
-        citations = [f"{doc.get('filename', '资源')} · {doc.get('section', '未分类章节')} · 第{doc.get('page_number') or '—'}页" for doc in docs[:3]]
+        citations = [f"{doc.get('filename', '资源')} · {doc.get('section', '未分类章节')} · {_source_position(doc)}" for doc in docs[:3]]
         if not docs:
             return AgentReply(message="当前私有知识库未找到足够的直接证据。请补充目标文献或限定需要检索的方法章节。", tool_calls=["search_knowledge_base"], trace=trace, sources=[])
         if synthesized:
@@ -296,6 +315,8 @@ def _model_agent_reply(
         emit("retrieval_started", tool="search_knowledge_base")
         trace, docs = _tool_search(project_id, query, chunks, on_step=on_event, image_searcher=image_searcher)
         traces.append(trace)
+        if trace.get("retrieval_status") != "answer":
+            return _tool_observation("证据不足，请补充原文或限定范围，不可推断答案。", status="warning", documents=[], trace=trace)
         sources.extend(docs[:8])
         emit("tool_call", name="search_knowledge_base", status="completed")
         return _tool_observation("已完成项目私有知识库检索。", next_actions=["必要时询问研究范围", "基于章节引用形成建议"], documents=docs[:8], trace=trace)
@@ -507,12 +528,14 @@ def _model_agent_reply(
         )
 
     context = "\n".join(f"{item['role']}: {item['content']}" for item in history[-HISTORY_LIMIT:])
-    memory_context = str(context_data.get("memory_context") or "")
+    context = redact(context)
+    note = redact(note)
+    memory_context = redact(str(context_data.get("memory_context") or ""))
     request = {"messages": [SystemMessage(content=(
         f"Persistent research note:\n{note}\n\n"
         f"Approved project memory (experience only, not literature evidence or a current result):\n{memory_context or 'None'}\n\n"
         f"Recent history:\n{context}"
-    )), HumanMessage(content=message)]}
+    )), HumanMessage(content=redact(message))]}
     config = {"recursion_limit": MAX_TOOL_CALLS * 2 + 2}
     spec = prompt("orchestrator")
     call_context = model_context or ModelCallContext(project_id=project_id)
@@ -645,7 +668,7 @@ def stream_reply(
     def worker() -> None:
         try:
             emit(_events("rag_step", step={"icon": "🧭", "label": "正在理解研究需求…", "detail": "主 Agent 选择工具", "elapsed_ms": 0}))
-            if _model_available() and not pending_hitl and not _safe_execution_request(message):
+            if _model_available() and not pending_hitl and not _safe_execution_request(message) and not _direct_evidence_question(message):
                 holder["reply"] = _model_agent_reply(
                     project_id, message, history, note, chunks,
                     project_context=project_context, draft_creator=draft_creator, on_event=emit,

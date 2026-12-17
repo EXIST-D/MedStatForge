@@ -1,0 +1,102 @@
+{
+  "papers": [
+    {
+      "pmcid": "PMC12776923",
+      "doi": "10.1136/bmj-2025-084917",
+      "pmid": "41500678",
+      "journal": "BMJ",
+      "title": "Intake of food additive preservatives and incidence of cancer: results from the NutriNet-Santé prospective cohort",
+      "year": [
+        2026,
+        1,
+        7
+      ],
+      "xml": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC12776923/fullTextXML",
+        "sha256": "4fea60f9f80fc048905290778cd65b3de41d5514432c62cdb9deaace70ea714f",
+        "file": "papers/PMC12776923.xml"
+      },
+      "pubmed": "https://pubmed.ncbi.nlm.nih.gov/41500678/"
+    },
+    {
+      "pmcid": "PMC12811813",
+      "doi": "10.1001/jamanetworkopen.2025.54152",
+      "pmid": "41543854",
+      "journal": "JAMA Network Open",
+      "title": "Berberine and Adiposity in Diabetes-Free Individuals With Obesity and MASLD",
+      "year": [
+        2026,
+        1,
+        16
+      ],
+      "xml": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC12811813/fullTextXML",
+        "sha256": "d7be7ef36b6de67d96c72dbd5d14d62dfa148b1017f2c4a15a6091c6c99280e6",
+        "file": "papers/PMC12811813.xml"
+      },
+      "pubmed": "https://pubmed.ncbi.nlm.nih.gov/41543854/"
+    },
+    {
+      "pmcid": "PMC12915068",
+      "doi": "10.1136/bmj-2025-085998",
+      "pmid": "41708152",
+      "journal": "BMJ",
+      "title": "Menopausal hormone therapy and long term mortality: nationwide, register based cohort study",
+      "year": [
+        2026,
+        2,
+        18
+      ],
+      "xml": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC12915068/fullTextXML",
+        "sha256": "dc4ae13feb24ebf1105ce6e3f381c1b347e4d0883a3e19905da9514c34453e04",
+        "file": "papers/PMC12915068.xml"
+      },
+      "pubmed": "https://pubmed.ncbi.nlm.nih.gov/41708152/"
+    },
+    {
+      "pmcid": "PMC12958796",
+      "doi": "10.1136/bmj-2025-086886",
+      "pmid": "41781010",
+      "journal": "BMJ",
+      "title": "Glucagon-like peptide-1 receptor agonists and risk of substance use disorders among US veterans with type 2 diabetes: cohort study",
+      "year": [
+        2026,
+        3,
+        4
+      ],
+      "xml": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC12958796/fullTextXML",
+        "sha256": "27d4818f199bfbe2ee888cbb07e4a1ba0088ee79ab4d6527336ea7cd1c530072",
+        "file": "papers/PMC12958796.xml"
+      },
+      "pubmed": "https://pubmed.ncbi.nlm.nih.gov/41781010/"
+    },
+    {
+      "pmcid": "PMC13096985",
+      "doi": "10.1001/jamanetworkopen.2026.8007",
+      "pmid": "42008264",
+      "journal": "JAMA Network Open",
+      "title": "Adaptive Mobile Health Intervention to Reduce Excess Gestational Weight Gain",
+      "year": [
+        2026,
+        4,
+        20
+      ],
+      "xml": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC13096985/fullTextXML",
+        "sha256": "c213a0ba7d8d903edb74910ba44094828f14a9af0882e4feedc6abf9929a379b",
+        "file": "papers/PMC13096985.xml"
+      },
+      "pubmed": "https://pubmed.ncbi.nlm.nih.gov/42008264/"
+    }
+  ],
+  "reranker": {
+    "config.json": "13dcd6c31d9fec9d1d8e158702072f62d7fa7d312a64b9fe057bec9a08cfe41a",
+    "model.safetensors": "d9e3e081faff1eefb84019509b2f5558fd74c1a05a2c7db22f74174fcedb5286",
+    "sentencepiece.bpe.model": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
+    "special_tokens_map.json": "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835",
+    "tokenizer.json": "69564b696052886ed0ac63fa393e928384e0f8caada38c1f4864a9bfbf379c15",
+    "tokenizer_config.json": "7e4c1cc848840aeccdd763458c18dd525eb0f795c992e00ebe9c28554e7db2d4"
+  }
+}

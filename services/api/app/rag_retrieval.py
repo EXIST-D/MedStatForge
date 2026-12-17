@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from app.rag_embedding import embed
+from app.knowledge_privacy import redact, safe_chunk
 from app.rag_cache import cache_key, get as cache_get, set as cache_set
 
 TOP_K = int(os.getenv("RETRIEVAL_TOP_K", "8"))
@@ -35,12 +36,12 @@ def _rerank(query: str, docs: list[dict[str, Any]], top_k: int) -> tuple[list[di
         return docs[:top_k], meta
     url = endpoint if endpoint.endswith("/v1/rerank") else f"{endpoint}/v1/rerank"
     try:
-        response = httpx.post(url, headers={"Authorization": f"Bearer {os.getenv('RERANK_API_KEY', '')}"}, json={"model": model, "query": query, "documents": [doc["text"] for doc in docs], "top_n": top_k}, timeout=float(os.getenv("RERANK_TIMEOUT_SECONDS", "5")))
+        response = httpx.post(url, headers=({"Authorization": f"Bearer {os.environ['RERANK_API_KEY']}"} if os.getenv('RERANK_API_KEY') else {}), json={"model": model, "query": query, "documents": [doc["text"] for doc in docs], "top_n": top_k}, timeout=float(os.getenv("RERANK_TIMEOUT_SECONDS", "5")))
         response.raise_for_status(); payload = response.json(); ranked: list[dict[str, Any]] = []
         for item in payload.get("results", []):
             score = float(item.get("relevance_score", item.get("score", 0))); index = int(item["index"])
             if score >= meta["rerank_min_score"] and 0 <= index < len(docs): ranked.append({**docs[index], "rerank_score": score})
-        meta["rerank_applied"] = True
+        meta["rerank_applied"] = bool(ranked)
         return ranked[:top_k] or docs[:top_k], meta
     except Exception as exc:
         meta["rerank_error"] = type(exc).__name__
@@ -79,42 +80,66 @@ def _auto_merge(docs: list[dict[str, Any]], all_chunks: list[dict[str, Any]]) ->
 def retrieve(
     project_id: str, query: str, all_chunks: list[dict[str, Any]], *, top_k: int = TOP_K, index_collection: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    started = time.perf_counter(); leaves = [item for item in all_chunks if int(item.get("chunk_level", 3)) == 3]
-    by_id = {str(item["id"]): item for item in all_chunks}
-    lineage = "|".join(sorted(str(item.get("id") or "") for item in leaves))
+    started = time.perf_counter()
+    query = redact(query)
+    all_chunks = [safe_chunk(row) for row in all_chunks if row.get("project_id", project_id) == project_id]
+    leaves = {str(item["id"]): item for item in all_chunks if int(item.get("chunk_level", 3)) == 3}
+    resources = sorted({str(row["resource_id"]) for row in leaves.values() if row.get("resource_id")})
+    lineage = "|".join(sorted(leaves))
     chunk_signature = hashlib.sha256(lineage.encode("utf-8")).hexdigest()
     key = cache_key(project_id=project_id, query=query, index_collection=index_collection, chunk_signature=chunk_signature)
     cached = cache_get(key)
+    meta: dict[str, Any] = {
+        "embedding_mode": "cache_not_required" if cached else "unavailable",
+        "embedding_model": os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"),
+        "retrieval_pipeline": "milvus_native_hybrid_merge_rerank", "candidate_k": max(CANDIDATE_K, top_k),
+        "retrieval_top_k": top_k, "leaf_retrieve_level": 3, "index_collection": index_collection,
+        "cache_hit": bool(cached),
+    }
+    meta.update(scope_resource_count=len(resources), scope_leaf_count=len(leaves))
+    if not leaves:
+        return [], {**meta, "retrieval_mode": "empty_scope", "recall_count": 0, "retrieval_empty": True,
+                    "elapsed_ms": 0, "post_rerank_count": 0}
     if cached:
-        # The cache contains only chunk IDs/scores. Hydration happens from the
-        # authoritative project-scoped chunk list, so no source text is put in
-        # Redis and no embedding request is needed on this path.
-        meta: dict[str, Any] = {
-            "embedding_mode": "cache_not_required", "embedding_model": os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"),
-            "retrieval_pipeline": "milvus_native_hybrid_merge_rerank", "candidate_k": max(CANDIDATE_K, top_k),
-            "retrieval_top_k": top_k, "leaf_retrieve_level": 3, "retrieval_mode": "cache", "recall_count": 0,
-        }
-        docs = [{**by_id.get(str(item["id"]), {}), "score": float(item.get("score", 0))} for item in cached if str(item["id"]) in by_id]
-        meta.update({"retrieval_mode": "cache", "cache_hit": True, "index_collection": index_collection})
+        hits = cached
+        meta["retrieval_mode"] = "cache"
     else:
-        vectors, embedding_meta = embed([query])
-        meta = {**embedding_meta, "retrieval_pipeline": "milvus_native_hybrid_merge_rerank", "candidate_k": max(CANDIDATE_K, top_k), "retrieval_top_k": top_k, "leaf_retrieve_level": 3, "retrieval_mode": "failed", "recall_count": 0}
         try:
             from app.milvus_store import native_hybrid_search
-            docs = native_hybrid_search(project_id, query, vectors[0], limit=max(CANDIDATE_K, top_k), collection_name=index_collection)
+
+            vectors, embedding_meta = embed([query])
+            meta.update(embedding_meta)
+            # Bound expression length without dropping selected resources or active versions.
+            hits = []
+            ids = sorted(leaves)
+            for start in range(0, len(ids), 1024):
+                batch = ids[start:start+1024]
+                scope = sorted({str(leaves[i]["resource_id"]) for i in batch if leaves[i].get("resource_id")})
+                hits.extend(native_hybrid_search(project_id, query, vectors[0], limit=max(CANDIDATE_K, top_k),
+                            collection_name=index_collection, resource_ids=scope or None, leaf_ids=batch))
+            hits = sorted(hits, key=lambda h: -float(h["score"]))[:max(CANDIDATE_K, top_k)]
             meta["retrieval_mode"] = "native_hybrid"
-            meta["index_collection"] = index_collection
         except Exception as exc:
-            # Exact lexical fallback is project-local and preserves the isolation filter.
-            terms = _lexical_terms(query)
-            docs = [{**item, "score": sum(term in str(item["text"]).lower() for term in terms)} for item in leaves]
-            docs = [item for item in docs if item["score"] > 0]
-            docs.sort(key=lambda item: item["score"], reverse=True)
-            meta["retrieval_mode"] = "lexical_fallback"; meta["retrieval_error"] = type(exc).__name__
+            hits = []
+            meta["retrieval_error"] = type(exc).__name__
+    if not any(str(h.get("id")) in leaves for h in hits):
+        terms = _lexical_terms(query)
+        hits = [{"id": i, "score": sum(term in row["text"].lower() for term in terms)} for i, row in leaves.items()]
+        hits = sorted((h for h in hits if h["score"]), key=lambda h: -h["score"])[:max(CANDIDATE_K, top_k)]
+        meta.update(retrieval_mode="lexical_fallback", fallback_reason=meta.get("retrieval_error", "no_valid_hit"))
+    # Cached and indexed candidates supply scores only. Revoked or superseded
+    # leaves must never reach auto-merge, external reranking or citations.
+    docs = [
+        {**leaves[chunk_id], "score": float(hit.get("score", 0))}
+        for hit in hits if (chunk_id := str(hit.get("id"))) in leaves
+    ]
+    if meta["retrieval_mode"] == "native_hybrid":
         cache_set(key, docs)
-        meta["cache_hit"] = False
-    # Milvus only returns indexed fields. PostgreSQL is authoritative for the
-    # complete page/lineage metadata used by citations and auto-merging.
-    docs = [{**by_id.get(str(item.get("id")), {}), **item} for item in docs]
-    meta["recall_count"] = len(docs); merged, merge_meta = _auto_merge(docs, all_chunks); ranked, rerank_meta = _rerank(query, merged, top_k); meta.update(merge_meta); meta.update(rerank_meta); meta["post_rerank_count"] = len(ranked); meta["retrieval_empty"] = not ranked; meta["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
+    meta["recall_count"] = len(docs)
+    merged, merge_meta = _auto_merge(docs, all_chunks)
+    ranked, rerank_meta = _rerank(query, merged, top_k)
+    meta.update(merge_meta)
+    meta.update(rerank_meta)
+    meta.update(post_rerank_count=len(ranked), retrieval_empty=not ranked,
+                elapsed_ms=round((time.perf_counter() - started) * 1000))
     return ranked, meta

@@ -35,6 +35,8 @@ def _id() -> str:
 
 
 def _statement(field: str, value: Any | None, status: str) -> tuple[str, str]:
+    if status == "conflicted":
+        return "inferred", f"{field} 有多个候选值，需按分析范围核对"
     if status == "reported":
         return "reported", f"论文在当前已解析范围内报告了 {field}：{value}"
     return "negative", f"当前已解析且覆盖的方法章节范围内未发现 {field} 的直接报告"
@@ -50,7 +52,7 @@ def _link(chunk: ChunkRecord, *, stance: str, verifier: str) -> AssertionEvidenc
 def build_assertions(profile: MethodProfile, chunks: Iterable[ChunkRecord]) -> list[EvidenceAssertion]:
     """Derive field assertions and run one bounded counter-search for negatives."""
     by_id = {item.id: item for item in chunks}
-    all_chunks = list(by_id.values())
+    all_chunks = [c for c in by_id.values() if c.chunk_level == 3] or list(by_id.values())
     assertions: list[EvidenceAssertion] = []
     for field in profile.fields:
         assertion_type, statement = _statement(field.field, field.value, field.status)
@@ -62,9 +64,13 @@ def build_assertions(profile: MethodProfile, chunks: Iterable[ChunkRecord]) -> l
         if assertion_type == "negative":
             pattern = FIELD_PATTERNS.get(field.field, re.escape(field.field.replace(".", " ")))
             counter = [item for item in all_chunks if re.search(pattern, item.text or "", re.IGNORECASE)]
+            if field.status in {"conflicted", "inferred"}:
+                counter = [by_id[ref] for ref in field.evidence_refs if ref in by_id]
             if counter:
                 links = [_link(item, stance="contradicts", verifier="counter_search") for item in counter[:12]]
-                status, confidence = "contradicted", 0.9
+                status, confidence = "contradicted", 0.0
+                if field.status in {"conflicted", "inferred"}:
+                    statement = f"尚不能认定论文未报告 {field.field}，方法区外存在待审阅候选值"
             else:
                 status, confidence = "insufficient", 0.25
         assertions.append(EvidenceAssertion(

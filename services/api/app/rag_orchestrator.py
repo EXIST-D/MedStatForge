@@ -7,11 +7,15 @@ execution gate for the medical statistics worker.
 from __future__ import annotations
 
 import os
+import re
+from app.knowledge_privacy import redact, safe_chunk
 import time
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from typing import Any, NotRequired, TypedDict
 
+from app.database import SessionLocal
+from app.knowledge_index import active_index_collection
 from app.rag_retrieval import retrieve
 from app.model_router import ModelCallContext, invoke_json
 from app.prompts import prompt
@@ -42,25 +46,46 @@ def _plan_complexity(query: str, *, project_id: str) -> tuple[dict[str, Any], di
 
 
 def _grade(query: str, docs: list[dict[str, Any]], *, project_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    # A short, single-evidence question already has a bounded retrieval trace.
-    # Do not add a remote GRADE_MODEL round merely to confirm that it can be
-    # answered from the returned source snippets.
-    if docs and len(query) <= 160:
+    def insufficient(reason):
         return {
-            "relevance": "strong", "answerability": "partial", "ambiguity": "none", "confidence": 0.72,
-            "route": "answer", "hitl_prompt": "", "hitl_options": [], "reason": "heuristic_fast_path",
-        }, {"grade_model": None, "grade_applied": False, "grade_error": "heuristic_fast_path"}
+            "relevance": "weak" if docs else "none", "answerability": "none",
+            "ambiguity": "missing_slot", "confidence": None, "route": "clarify",
+            "hitl_prompt": "当前证据不足以确认该问题。请补充原文、附录或限定研究范围。",
+            "hitl_options": ["上传相关资源", "限定方法章节"], "reason": reason,
+        }, {"grade_model": None, "grade_applied": False, "grade_error": reason}
+
+    if not docs:
+        return insufficient("no_retrieved_documents")
+    combined = "\n".join(str(doc.get("text", "")) for doc in docs).lower()
+    q = query.lower()
+    # A method name alone cannot answer a request for a numerical parameter.
+    for subject, evidence in (
+        (r"插补|imput", r"\b(?:m\s*=\s*\d+|\d+\s+(?:multiply )?imput(?:ations|ed data ?sets))\b|插补.{0,10}\d+\s*次|\d+\s*次插补"),
+        (r"bootstrap|自助法", r"(?:bootstrap|nboots|自助法)[^。.;\n]{0,40}\d+|\d[\d,]*\s*(?:次)?\s*bootstrap"),
+    ):
+        if re.search(subject, q) and re.search(r"多少次|次数|几次|how many|number of", q) and not re.search(evidence, combined):
+            return insufficient("missing_parameter")
     context = "\n\n---\n".join(f"[{index}] {doc.get('filename', '')} / {doc.get('section', '')}: {doc.get('text', '')[:1200]}" for index, doc in enumerate(docs, start=1))
     system = "Return JSON only with relevance(none|weak|strong), answerability(none|partial|sufficient), ambiguity(none|missing_slot|multiple_candidates), confidence(0..1), route(answer|rewrite|clarify|scope_select|no_knowledge), hitl_prompt, hitl_options, reason. Judge strictly from supplied evidence."
     result, meta = _chat("grade", system, f"Question:\n{query}\n\nEvidence:\n{context}", project_id=project_id)
-    if result: return result, meta
-    if not docs:
-        return {
-            "relevance": "none", "answerability": "none", "ambiguity": "missing_slot", "confidence": 0.0,
-            "route": "clarify", "hitl_prompt": "当前私有知识库没有足够证据。请上传相关文献/方案，或补充研究对象、结局与希望检索的方法范围。",
-            "hitl_options": ["上传相关资源", "补充研究问题", "限定检索章节或资源"], "reason": "no_retrieved_documents",
-        }, meta
-    return {"relevance": "strong", "answerability": "partial", "ambiguity": "none", "confidence": None, "route": "answer", "hitl_prompt": "", "hitl_options": [], "reason": "model_unavailable"}, meta
+    if result and result.get("route") in {"answer", "rewrite", "clarify", "scope_select", "no_knowledge"}:
+        if result["route"] != "answer" or (
+            result.get("relevance") == "strong" and result.get("answerability") in {"partial", "sufficient"}
+        ):
+            return result, meta
+        return insufficient("unsupported_model_answer")[0], meta
+    # In offline mode allow only matching excerpts. Never invent a probability.
+    terms = {w for w in re.findall(r"[a-z0-9_]{3,}", q)
+             if w not in {"the","how","and","for","was","did","which","with","what","were","study","this","paper"}}
+    terms.update(re.findall(r"(?=([\u4e00-\u9fff]{2}))", q))
+    aliases = {"回归":"regression","插补":"imputation","缺失":"missing","结局":"outcome",
+               "生存":"survival","队列":"cohort","统计":"statistical","调整":"adjusted",
+               "置信":"confidence interval","随机":"random","网络":"network","软件":"software"}
+    matched = [t for t in terms if t in combined or (t in aliases and aliases[t] in combined)]
+    if not matched or (len(terms) > 4 and len(matched) < 2 and not any(t in aliases for t in matched)):
+        return insufficient("no_matching_evidence")[0], meta
+    return {"relevance": "weak", "answerability": "partial", "ambiguity": "none", "confidence": None,
+            "route": "answer", "reason": "excerpt_only", "hitl_options": []}, meta
 
 
 def _rewrite(query: str, *, project_id: str) -> tuple[str, dict[str, Any]]:
@@ -101,11 +126,22 @@ def _parallel_retrieve(state: RagGraphState) -> dict[str, Any]:
             )),
             questions,
         ))
-    docs_by_id: dict[str, dict[str, Any]] = {}
-    for _, docs, _ in initial:
-        for doc in docs:
-            docs_by_id.setdefault(str(doc["id"]), doc)
-    return {"initial": initial, "docs": list(docs_by_id.values())[:state["top_k"]]}
+    # Give every non-empty question a turn, then fill remaining slots by cross-query RRF.
+    by_id, scores, owners = {}, {}, {}
+    selected = {}
+    for idx, (_, docs, _) in enumerate(initial):
+        for rank, doc in enumerate(docs, 1):
+            key = str(doc["id"])
+            by_id.setdefault(key, doc)
+            scores[key] = scores.get(key, 0.0) + 1 / (60 + rank)
+            owners.setdefault(key, []).append(idx)
+        new = next((doc for doc in docs if str(doc["id"]) not in selected), None)
+        if new:
+            selected[str(new["id"])] = new
+    for key in sorted(by_id, key=lambda key: -scores[key]):
+        selected.setdefault(key, by_id[key])
+    docs = [{**doc, "question_indices": owners[key]} for key, doc in list(selected.items())[:state["top_k"]]]
+    return {"initial": initial, "docs": docs}
 
 
 def _assemble_result(state: RagGraphState) -> dict[str, Any]:
@@ -116,7 +152,7 @@ def _assemble_result(state: RagGraphState) -> dict[str, Any]:
     rewrite_meta = state.get("rewrite_meta", {"rewrite_applied": False, "rewrite_method": None})
     trace = {
         "query": state["query"], "complexity": plan["complexity"], "complexity_reason": plan["reason"],
-        "sub_questions": plan["sub_questions"], "sub_agent_count": max(0, len(state["questions"]) - 1),
+        "sub_questions": plan["sub_questions"], "coverage_by_question": [sum(i in d.get("question_indices", []) for d in state["docs"]) for i in range(len(state["questions"]))], "sub_agent_count": max(0, len(state["questions"]) - 1),
         "retrieval_stage": "rewritten" if rewrite_meta["rewrite_applied"] else "initial",
         "retrievals": retrieval_metas,
         "retrieval_mode": retrieval_metas[-1].get("retrieval_mode") if retrieval_metas else "failed",
@@ -187,7 +223,11 @@ def build_rag_orchestration_graph(on_step: Callable[[dict[str, Any]], None] | No
             state["project_id"], rewritten, state["chunks"], top_k=state["top_k"],
             index_collection=state.get("index_collection"),
         )
+        # Keep the original evidence and coverage when a rewrite loses relevant passages.
+        docs = list({str(d["id"]): d for d in [*docs[:1], *state["docs"], *docs]}.values())[:state["top_k"]]
         grade, retry_grade_meta = _grade(state["query"], docs, project_id=state["project_id"])
+        if grade.get("route") == "rewrite":
+            grade = {**grade, "route": "clarify", "hitl_prompt": "一次改写后仍缺少证据，请补充文献范围。"}
         return {
             "docs": docs,
             "initial": [*state["initial"], (rewritten, docs, retry_meta)],
@@ -224,6 +264,12 @@ def run_rag(
     on_step: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Run the bounded, traceable LangGraph retrieval pipeline for one project."""
+    # Resolve once for all graph branches, including Agent and workflow calls.
+    if index_collection is None and os.getenv("MILVUS_ENABLED", "false").lower() == "true":
+        with SessionLocal() as session:
+            index_collection = active_index_collection(session, project_id)
+    query = redact(query)
+    chunks = [safe_chunk(row) for row in chunks]
     graph = build_rag_orchestration_graph(on_step=on_step)
     state = graph.invoke({
         "project_id": project_id, "query": query, "chunks": chunks,

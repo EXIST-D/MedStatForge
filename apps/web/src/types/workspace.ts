@@ -50,8 +50,8 @@ export type Run = { id: string; plan_id?: string; status: string; message: strin
 export type Resource = {
   id: string; project_id?: string; name: string; resource_type: string; mime_type?: string; created_at: string; active_parse_version_id?: string | null
   page_count?: number; chunk_counts?: { l1: number; l2: number; l3: number }
-  index_status?: 'pending' | 'indexed'; method_profile_status?: 'not_generated' | 'completed'
-  parse_status?: string; parse_quality?: { mean_quality_score?: number; ocr_status?: string; ocr_required_pages?: number[] }
+  index_status?: 'pending' | 'indexed' | 'retrying'; method_profile_status?: 'not_generated' | 'completed' | 'partial' | 'failed'
+  parse_status?: string; parse_quality?: { section_link_count?: number; mean_quality_score?: number; ocr_status?: string; ocr_required_pages?: number[] }
 }
 export type TrashOperation = { operation: 'deindex' | 'reindex' | 'purge'; status: 'queued' | 'retrying' | 'deferred' | 'completed' | 'failed'; attempts: number; error_message?: string | null }
 export type TrashEntry = {
