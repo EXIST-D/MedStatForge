@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from app.knowledge_privacy import redact
+from app.research_documents import pdf_layout, jats_sections
 from pathlib import Path
 from typing import Any, Callable
 
@@ -30,7 +32,7 @@ except ImportError:  # pragma: no cover - exercised by the isolated fallback pat
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _INVISIBLE = re.compile(r"[\u200b-\u200d\ufeff\u200f\u202a-\u202e]")
 _PRIVATE_USE = re.compile(r"[\ue000-\uf8ff]")
-_SECTION = re.compile(r"^(?:#{1,6}\s+)?(abstract|introduction|methods?|materials and methods|statistical analysis|results?|discussion|conclusion|references|参考文献|摘要|引言|方法|统计学方法|结果|讨论|结论)\s*$", re.I)
+_SECTION = re.compile(r"^(?:#{1,6}\s+)?(?:\d+(?:\.\d+)*[.)、]?\s*)?(abstract|introduction|methods?|materials and methods|statistical analys(?:is|es)|data analysis|statistical methods|study design|participants|outcomes|sensitivity analyses|统计分析|数据分析|研究方法|results?|discussion|conclusion|references|参考文献|摘要|引言|方法|统计学方法|结果|讨论|结论)[:：]?\s*$", re.I)
 
 LEVELS = {
     1: (2400, 400),
@@ -79,9 +81,12 @@ def _html_documents(path: Path) -> list[Document]:
     return [Document(page_content=value.strip(), metadata={"page": index, "section_title": value.split("\n", 1)[0].removeprefix("## ")}) for index, value in enumerate(sections, start=1) if value.strip()]
 
 
-def load_documents(path: Path) -> list[Document]:
+def load_documents(path: Path, *, links=None) -> list[Document]:
     """Load supported resources using LangChain loaders where applicable."""
     suffix = path.suffix.lower()
+    if suffix in {".xml", ".nxml"}:
+        return [Document(page_content=body, metadata={"page": i, "heading": label or "unclassified"})
+                for i, (label, body) in enumerate(jats_sections(path, links=links), 1)]
     if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
         # A standalone image has no untrusted text payload at this boundary.
         # Its usable content is produced later by the privacy-gated visual
@@ -94,6 +99,11 @@ def load_documents(path: Path) -> list[Document]:
         return _html_documents(path)
     try:
         if suffix == ".pdf":
+            try:
+                return [Document(page_content=body, metadata={"page": i, "extra": extra, "layout": layout})
+                        for i, (body, extra, layout) in enumerate(pdf_layout(path), 1)]
+            except Exception:
+                pass
             from langchain_community.document_loaders import PyPDFLoader
             return PyPDFLoader(str(path)).load()
         if suffix in {".docx", ".doc"}:
@@ -177,6 +187,7 @@ def section_chunks(
     file_type: str = "",
     page_number: int | None = None,
     source_scope: str | None = None,
+    inherited: str = "unclassified",
 ) -> list[dict[str, Any]]:
     """Create L1/L2/L3 chunks, preserving parent/root lineage and overlap.
 
@@ -184,11 +195,11 @@ def section_chunks(
     uses the documented 2400/1200/800 hierarchy with 400/200/100 overlap.
     """
     del size
-    clean = sanitize_text(text).strip()
+    clean = redact(sanitize_text(text)).strip()
     if not clean:
         return []
     sections: list[tuple[str, str]] = []
-    active = "unclassified"; lines: list[str] = []
+    active = inherited; lines: list[str] = []
     for line in clean.splitlines():
         candidate = line.strip()
         if _SECTION.match(candidate):
@@ -229,9 +240,11 @@ def document_chunks(
     filename: str | None = None,
     file_type: str | None = None,
     progress: Callable[[int, str], None] | None = None,
+    pdf_pages: set[int] | None = None,
+    links: list[dict] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Parse all pages then build hierarchical chunks without crossing pages."""
-    docs = load_documents(path)
+    docs = load_documents(path, links=links) if path.suffix.lower() in {".xml", ".nxml"} else load_documents(path)
     if progress is not None:
         progress(12, f"已读取 {len(docs)} 个页面或工作表，正在清洗文本")
     resolved_name = filename or path.name
@@ -239,24 +252,34 @@ def document_chunks(
     extracted: list[str] = []
     chunks: list[dict[str, Any]] = []
     total = max(1, len(docs))
+    previous = "unclassified"
     for index, document in enumerate(docs, start=1):
-        page = document.metadata.get("page", index)
-        try:
-            page = int(page) + (1 if path.suffix.lower() == ".pdf" and int(page) == 0 else 0)
-        except (TypeError, ValueError):
+        # Both PDF loaders emit one document per physical page, but their
+        # metadata uses different numbering conventions. Count blank scans too.
+        if path.suffix.lower() == ".pdf":
             page = index
-        page_text = sanitize_text(document.page_content)
+            if pdf_pages is not None:
+                pdf_pages.add(page)
+        else:
+            try:
+                page = int(document.metadata.get("page", index))
+            except (TypeError, ValueError):
+                page = index
+        page_text = redact(sanitize_text(document.page_content))
         if page_text.strip():
             extracted.append(page_text)
-            chunks.extend(
-                section_chunks(
-                    page_text,
-                    filename=resolved_name,
-                    file_type=resolved_type,
-                    page_number=page,
-                    source_scope=f"document-entry-{index}",
-                )
+            group = section_chunks(
+                page_text, filename=resolved_name, file_type=resolved_type, page_number=page,
+                inherited=document.metadata.get("heading") or previous,
+                source_scope=f"document-entry-{index}",
             )
+            chunks.extend(group)
+            if path.suffix.lower() == ".pdf" and group:
+                previous = group[-1]["section"]
+        for n, (label, extra) in enumerate(document.metadata.get("extra", [])):
+            extracted.append(redact(extra))
+            chunks.extend(section_chunks(extra, filename=resolved_name, file_type=resolved_type,
+                page_number=page, source_scope=f"document-{index}-extra-{n}", inherited=label))
         if progress is not None:
             percent = 15 + round(index / total * 75)
             progress(percent, f"正在解析第 {index}/{total} 个页面或工作表，构建三级分块")

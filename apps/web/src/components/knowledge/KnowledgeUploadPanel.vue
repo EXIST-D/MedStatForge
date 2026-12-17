@@ -35,7 +35,7 @@ function size(value?: number) {
       ref="input"
       hidden
       type="file"
-      accept=".pdf,.docx,.pptx,.xls,.xlsx,.html,.htm,.txt,.md,.csv,.py,.r,.png,.jpg,.jpeg,.webp"
+      accept=".xml,.nxml,.pdf,.docx,.pptx,.xls,.xlsx,.html,.htm,.txt,.md,.csv,.py,.r,.png,.jpg,.jpeg,.webp"
       @change="select(($event.target as HTMLInputElement).files?.[0])"
     /><button
       type="button"
@@ -46,7 +46,7 @@ function size(value?: number) {
       @drop.prevent="drop"
     >
       <span class="dropzone-icon"><AppIcon name="upload" :size="23" /></span><strong>拖放文件到这里</strong
-      ><span>或点击选择 PDF、Word、Excel 等文件</span>
+      ><span>或点击选择 PDF、JATS XML、Word、Excel 等文件</span>
     </button>
     <div v-if="knowledge.selectedFile" class="selected-file">
       <span class="selected-file-icon"><AppIcon name="document" :size="18" /></span

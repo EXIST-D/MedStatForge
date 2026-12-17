@@ -6,7 +6,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from threading import Thread
+from threading import Thread, Event
+from contextlib import asynccontextmanager
 from typing import Literal
 from uuid import uuid4
 
@@ -43,6 +44,7 @@ from app.contracts import (
 )
 from app.contracts.adapters import dataset_profile_from_legacy, method_profile_from_legacy
 from app.document_parser import section_chunks
+from app.knowledge_privacy import redact
 from app.document_quality import PARSER_VERSION, document_quality, method_region_candidates
 from app.document_processing import parse_document_with_quality
 from app.dataset_ingestion import (
@@ -63,9 +65,9 @@ from app.analysis_module_catalog import (
 from app.profiles import csv_profile, method_profile
 from app.queueing import enqueue, enqueue_composite
 from app.skill_adapter import confirm as confirm_skill
-from app.milvus_store import collection_entity_count, delete_resource_chunks, index_chunks
-from app.rag_orchestrator import run_rag
-from app.agent_runtime import SPECIALIST_TOOLS, respond as agent_respond, session_title, stream_reply, update_persistent_note
+from app.knowledge_index import active_index_collection, chunk_dict, chunks_for_resource
+from app.milvus_store import collection_entity_count, index_chunks
+from app.agent_runtime import _tool_search, SPECIALIST_TOOLS, respond as agent_respond, session_title, stream_reply, update_persistent_note
 from app.specialist_agents import SpecialistContext, list_specialists, run_specialist
 from app.specialist_agents.methodology import run_many as run_methodology_many, synthesize as synthesize_methodology_profiles
 from app.method_reproduction import build_bundle_reproduction_plan, build_reproduction_plan
@@ -135,10 +137,30 @@ from app.trash_service import (
 
 
 storage_root = Path(os.getenv("STORAGE_ROOT", "/tmp/medstatforge"))
-allowed_resource_suffixes = {".txt", ".md", ".csv", ".py", ".r", ".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".html", ".htm", ".png", ".jpg", ".jpeg", ".webp"}
+allowed_resource_suffixes = {".xml", ".nxml", ".txt", ".md", ".csv", ".py", ".r", ".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".html", ".htm", ".png", ".jpg", ".jpeg", ".webp"}
 allowed_dataset_suffixes = SUPPORTED_DATASET_SUFFIXES
 cors_origins = [item.strip() for item in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if item.strip()]
-app = FastAPI(title="MedStatForge API", version="0.2.0")
+@asynccontextmanager
+async def knowledge_lifespan(application):
+    stop = Event()
+    def recover():
+        import logging
+        while not stop.is_set():
+            try:
+                recover_knowledge_jobs()
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Knowledge recovery deferred (%s)", type(exc).__name__)
+            stop.wait(60)
+    thread = Thread(target=recover, daemon=True, name="knowledge-recovery")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+
+
+app = FastAPI(title="MedStatForge API", version="0.2.0", lifespan=knowledge_lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 init_database()
 with SessionLocal.begin() as _startup_session:
@@ -227,6 +249,7 @@ class AssistantMessageInput(BaseModel):
 
 
 class RagQueryInput(BaseModel):
+    resource_ids: list[str] | None = Field(default=None, max_length=500)
     question: str = Field(min_length=2, max_length=10_000)
     top_k: int = Field(default=8, ge=1, le=20)
 
@@ -305,6 +328,7 @@ class MemorySearchInput(BaseModel):
 
 
 class WorkflowInput(BaseModel):
+    resource_scope: Literal["none", "selected", "all"] | None = None
     message: str = Field(min_length=2, max_length=10_000)
     dataset_id: str | None = None
     resource_ids: list[str] = Field(default_factory=list, max_length=12)
@@ -542,14 +566,15 @@ def _resource_dict(resource: ResourceRecord) -> dict[str, object]:
 def _resource_summary(session, resource: ResourceRecord) -> dict[str, object]:
     """Expose only durable ingestion metadata for the project library UI."""
     payload = _resource_dict(resource)
-    chunks = _chunks_for_resource(session, resource.id)
+    chunks = chunks_for_resource(session, resource.id)
     payload["chunk_counts"] = {
         "l1": sum(1 for item in chunks if item.chunk_level == 1),
         "l2": sum(1 for item in chunks if item.chunk_level == 2),
         "l3": sum(1 for item in chunks if item.chunk_level == 3),
     }
     payload["page_count"] = max((item.page_start or 1 for item in chunks), default=0)
-    payload["method_profile_status"] = "completed" if session.get(MethodProfileRecord, resource.id) else "not_generated"
+    profile = session.get(MethodProfileRecord, resource.id)
+    payload["method_profile_status"] = profile.status if profile and profile.parse_version_id == resource.active_parse_version_id else "not_generated"
     payload["index_status"] = "indexed" if payload["chunk_counts"]["l3"] else "pending"
     image_rows = session.scalars(select(ImageAssetRecord).where(ImageAssetRecord.resource_id == resource.id)).all()
     payload["image_summary"] = {
@@ -561,10 +586,12 @@ def _resource_summary(session, resource: ResourceRecord) -> dict[str, object]:
         parse_version = session.get(ResourceParseVersionRecord, resource.active_parse_version_id)
         if parse_version is not None:
             quality = json.loads(parse_version.quality_json or "{}")
+            payload["index_status"] = quality.get("index_status", payload["index_status"])
             payload["parse_status"] = parse_version.status
             payload["parse_quality"] = {
                 "mean_quality_score": quality.get("mean_quality_score", 0),
                 "ocr_status": quality.get("ocr_status", "unknown"),
+                "section_link_count": len(quality.get("section_links", [])),
                 "ocr_required_pages": quality.get("ocr_required_pages", []),
                 "multimodal": quality.get("multimodal", {}),
             }
@@ -987,10 +1014,6 @@ def _set_ingestion_step(job: KnowledgeIngestionJobRecord, key: str, *, status_va
     job.message = message
 
 
-def _chunk_dict(chunk: ChunkRecord) -> dict[str, object]:
-    return {"id": chunk.id, "resource_id": chunk.resource_id, "project_id": chunk.project_id, "ordinal": chunk.ordinal, "section": chunk.section, "text": chunk.text, "page_start": chunk.page_start, "page_number": chunk.page_start, "filename": chunk.filename, "file_type": chunk.file_type, "chunk_level": chunk.chunk_level, "chunk_idx": chunk.chunk_idx, "parent_chunk_id": chunk.parent_chunk_id, "root_chunk_id": chunk.root_chunk_id}
-
-
 def _session_or_404(session, project_id: str, session_id: str) -> ResearchSessionRecord:
     record = session.get(ResearchSessionRecord, session_id)
     if record is None or record.project_id != project_id:
@@ -1043,7 +1066,7 @@ def _session_history(session, session_id: str) -> list[dict[str, str]]:
     return [{"role": row.role, "content": row.content} for row in rows]
 
 
-def _project_chunks(session, project_id: str) -> list[dict[str, object]]:
+def _project_chunks(session, project_id: str, resource_ids: list[str] | None = None) -> list[dict[str, object]]:
     """Return only the active parser lineage for each private resource.
 
     Historical parse versions remain queryable through their audit endpoint but
@@ -1054,13 +1077,15 @@ def _project_chunks(session, project_id: str) -> list[dict[str, object]]:
         .join(ResourceRecord, ResourceRecord.id == ChunkRecord.resource_id)
         .where(
             ChunkRecord.project_id == project_id,
+            ResourceRecord.project_id == project_id,
+            ChunkRecord.resource_id.in_(resource_ids) if resource_ids is not None else True,
             ResourceRecord.lifecycle_state == "active",
             (ResourceRecord.active_parse_version_id.is_(None))
             | (ChunkRecord.parse_version_id == ResourceRecord.active_parse_version_id),
         )
         .order_by(ChunkRecord.resource_id, ChunkRecord.ordinal)
     ).all()
-    return [_chunk_dict(item) for item in rows]
+    return [chunk_dict(item) for item in rows]
 
 
 def _plan_dict(plan: PlanRecord) -> dict[str, object]:
@@ -1451,21 +1476,41 @@ def _session_intent(*, tool_calls: list[str], has_rag: bool, has_plan: bool = Fa
     return "direct_chat"
 
 
+def _conversation_scope(session, project_id, record):
+    """Retain explicit workflow selections for subsequent chat and streaming tools."""
+    ids = json.loads(record.selected_resource_ids_json or "[]")
+    scoped = bool(record.active_workflow_id or record.selected_dataset_id or ids)
+    context = _agent_project_context(session, project_id)
+    if not scoped:
+        return context, _project_chunks(session, project_id), False
+    target = record.selected_dataset_id
+    context["datasets"] = [item for item in context["datasets"] if item["id"] == target]
+    context["method_profiles"] = [item for item in context["method_profiles"] if item["resource_id"] in ids]
+    context["method_syntheses"] = [item for item in context["method_syntheses"] if item.get("resource_ids") and set(item["resource_ids"]).issubset(ids)]
+    context["reproduction_plans"] = []
+    context["validated_result_bundles"] = [v for v in context["validated_result_bundles"] if v.get("dataset_id") == target]
+    context["approved_analysis_plans"] = {k:v for k,v in context["approved_analysis_plans"].items() if v.get("dataset_id")==target}
+    context["runs"] = [r for r in context["runs"] if r.get("plan_id") in context["approved_analysis_plans"]]
+    return context, _project_chunks(session, project_id, ids) if ids else [], True
+
+
 def _persist_agent_turn(session, *, project_id: str, record: ResearchSessionRecord, message: str) -> dict[str, object]:
     """Store one natural-language turn and the safe Agent response atomically."""
     history = _session_history(session, record.id)
     pending = json.loads(record.pending_hitl_json or "{}") or None
     session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=message, metadata_json="{}"))
-    recalled_memories, memory_trace = retrieve_memories(session, project_id=project_id, query=message, session_id=record.id, limit=6)
-    project_context = _agent_project_context(session, project_id)
+    recalled_memories, memory_trace = retrieve_memories(session, project_id=project_id, query=redact(message), session_id=record.id, limit=6)
+    project_context, chunks, scoped = _conversation_scope(session, project_id, record)
     project_context["memory_context"] = memory_agent_context(recalled_memories)
     reply = agent_respond(
-        project_id, message, history, record.persistent_note, _project_chunks(session, project_id), pending_hitl=pending,
+        project_id, message, history, record.persistent_note, chunks, pending_hitl=pending,
         project_context=project_context, session_id=record.id,
-        image_searcher=lambda query, limit: search_image_evidence(session, project_id=project_id, query=query, limit=limit),
-        draft_creator=lambda question, dataset_id: _create_agent_plan_draft(session, project_id, question, dataset_id),
-        method_synthesis_creator=lambda resource_ids, question: _create_agent_method_synthesis(session, project_id, resource_ids, question),
-        reproduction_plan_creator=lambda synthesis_id, dataset_id, question: _create_agent_reproduction_plan(session, project_id, synthesis_id, dataset_id, question),
+        image_searcher=lambda query, limit: search_image_evidence(
+            session, project_id=project_id, query=query, limit=limit,
+            resource_ids=json.loads(record.selected_resource_ids_json or "[]") if scoped else None),
+        draft_creator=lambda question, dataset_id: _create_agent_plan_draft(session, project_id, question, record.selected_dataset_id if scoped else dataset_id),
+        method_synthesis_creator=None if scoped else lambda resource_ids, question: _create_agent_method_synthesis(session, project_id, resource_ids, question),
+        reproduction_plan_creator=None if scoped else lambda synthesis_id, dataset_id, question: _create_agent_reproduction_plan(session, project_id, synthesis_id, dataset_id, question),
         memory_proposal_creator=lambda run_id, title, summary, statements, entities, event_at: _create_agent_memory_proposal(
             session, project_id, run_id, title, summary, statements, entities, event_at,
         ),
@@ -1535,7 +1580,7 @@ def _create_parse_version(
 
 def _persist_method_regions(session, resource: ResourceRecord, parse_version_id: str) -> None:
     """Store only page/section/chunk references for method extraction routing."""
-    chunks = [_chunk_dict(item) for item in _chunks_for_resource(session, resource.id, parse_version_id=parse_version_id)]
+    chunks = [chunk_dict(item) for item in chunks_for_resource(session, resource.id, parse_version_id=parse_version_id)]
     for candidate in method_region_candidates(chunks):
         session.add(MethodRegionRecord(
             id=_id(), project_id=resource.project_id, resource_id=resource.id, parse_version_id=parse_version_id,
@@ -1565,7 +1610,7 @@ def _extract_active_method_profile(session, resource: ResourceRecord) -> MethodP
     if not resource.active_parse_version_id:
         raise HTTPException(status_code=409, detail="资源尚未完成可审阅的解析版本")
     regions = _active_method_regions(session, resource)
-    chunks = [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource.id)]
+    chunks = [chunk_dict(chunk) for chunk in chunks_for_resource(session, resource.id)]
     profile = extract_method_profile(
         resource_id=resource.id, parse_version_id=resource.active_parse_version_id,
         chunks=chunks, method_regions=regions,
@@ -1578,11 +1623,11 @@ def _extract_active_method_profile(session, resource: ResourceRecord) -> MethodP
             EvidenceAssertionRecord.parse_version_id == cached.parse_version_id,
         ))
         if not has_assertions:
-            persist_assertions(session, project_id=resource.project_id, profile=cached, chunks=_chunks_for_resource(session, resource.id))
+            persist_assertions(session, project_id=resource.project_id, profile=cached, chunks=chunks_for_resource(session, resource.id))
             _record_assertion_artifacts(session, resource.project_id, resource.id, cached.parse_version_id, reason="assertions_verified")
         return cached
     persisted = _persist_typed_method_profile(session, resource, profile, reason="method_profile_section_extracted")
-    persist_assertions(session, project_id=resource.project_id, profile=persisted, chunks=_chunks_for_resource(session, resource.id))
+    persist_assertions(session, project_id=resource.project_id, profile=persisted, chunks=chunks_for_resource(session, resource.id))
     _record_assertion_artifacts(session, resource.project_id, resource.id, persisted.parse_version_id, reason="assertions_verified")
     return persisted
 
@@ -1676,7 +1721,6 @@ def _add_hierarchical_chunks(
     """Persist every level, replacing parser-local lineage IDs with DB IDs."""
     identities = identities or {str(item["source_chunk_id"]): _id() for item in chunks}
     ordinals = ordinals or {}
-    total = max(1, len(chunks))
     for ordinal, item in enumerate(chunks, start=1):
         source_id = str(item["source_chunk_id"])
         session.add(ChunkRecord(
@@ -1696,6 +1740,7 @@ def _create_resource(session, *, project_id: str, name: str, resource_type: str,
     ).limit(1))
     if duplicate is not None:
         raise HTTPException(status_code=409, detail={"message": "相同文件已存在，已保留原有解析与索引制品", "resource_id": duplicate.id})
+    name, content = redact(name), redact(content)
     resource = ResourceRecord(id=_id(), project_id=project_id, name=name, resource_type=resource_type, mime_type=mime_type,
                               storage_path=storage_path, content_sha256=_digest(raw), extracted_text=content)
     session.add(resource)
@@ -1714,39 +1759,78 @@ def _create_resource(session, *, project_id: str, name: str, resource_type: str,
     return resource
 
 
-def _chunks_for_resource(session, resource_id: str, *, parse_version_id: str | None = None) -> list[ChunkRecord]:
-    resource = session.get(ResourceRecord, resource_id)
-    if resource is None or not is_active(resource):
-        return []
-    active = parse_version_id if parse_version_id is not None else (resource.active_parse_version_id if resource is not None else None)
-    statement = select(ChunkRecord).where(ChunkRecord.resource_id == resource_id)
-    if active:
-        statement = statement.where(ChunkRecord.parse_version_id == active)
-    return list(session.scalars(statement.order_by(ChunkRecord.ordinal)))
-
-
-def _active_index_collection(session, project_id: str) -> str | None:
-    row = session.scalar(
-        select(ProjectIndexVersionRecord)
-        .where(ProjectIndexVersionRecord.project_id == project_id, ProjectIndexVersionRecord.status == "active")
-        .order_by(ProjectIndexVersionRecord.activated_at.desc())
-        .limit(1)
-    )
-    return row.collection_name if row is not None else None
+def _record_index_state(session, version_id, error=None):
+    row = session.get(ResourceParseVersionRecord, version_id) if version_id else None
+    if not row:
+        return
+    quality = json.loads(row.quality_json)
+    quality["index_status"] = "retrying" if error else "indexed"
+    quality["index_error"] = type(error).__name__ if error else None
+    quality["index_attempts"] = int(quality.get("index_attempts", 0)) + 1 if error else 0
+    quality["index_retry_after"] = utc_now().timestamp() + min(3600, 30 * 2 ** min(7, quality["index_attempts"])) if error else 0
+    row.quality_json = json.dumps(quality, ensure_ascii=False)
 
 
 def _index_resource_chunks(session, resource_id: str, *, progress=None) -> None:
     session.flush()
     resource = session.get(ResourceRecord, resource_id)
-    chunks = [chunk for chunk in _chunks_for_resource(session, resource_id) if chunk.chunk_level == 3]
+    chunks = [chunk for chunk in chunks_for_resource(session, resource_id) if chunk.chunk_level == 3]
+    if not resource or not chunks:
+        return
     try:
-        index_chunks(
-            [_chunk_dict(item) for item in chunks], progress=progress,
-            collection_name=_active_index_collection(session, resource.project_id) if resource is not None else None,
-        )
-    except Exception:
-        # Search is still safely available through PostgreSQL lexical fallback.
-        pass
+        index_chunks([chunk_dict(item) for item in chunks], progress=progress,
+                     collection_name=active_index_collection(session, resource.project_id))
+    except Exception as exc:
+        if os.getenv("MILVUS_ENABLED", "false").lower() == "true":
+            _record_index_state(session, resource.active_parse_version_id, exc)
+    else:
+        _record_index_state(session, resource.active_parse_version_id)
+
+
+def recover_knowledge_jobs():
+    """Replay interrupted text work. A file lock serialises local API processes."""
+    with SessionLocal() as session:
+        jobs = session.scalars(select(KnowledgeIngestionJobRecord).where(
+            KnowledgeIngestionJobRecord.status.in_(["queued", "running"]))).all()
+        pending = []
+        for job in jobs:
+            steps = json.loads(job.steps_json)
+            # Migrated jobs without a visual step predate the current recovery protocol.
+            # Their old file/ownership mapping must not be assumed on a different host.
+            visual = next((s for s in steps if s.get("key") == "multimodal"), None)
+            if visual is None or (visual["status"] == "running" and visual["percent"] >= 20):
+                continue
+            pending.append(job.id)
+    for job_id in pending:
+        _run_knowledge_ingestion_job(job_id)
+    if os.getenv("MILVUS_ENABLED", "false").lower() != "true":
+        return
+    with SessionLocal() as session:
+        versions = session.execute(select(ResourceParseVersionRecord.id, ResourceParseVersionRecord.quality_json)
+            .join(ResourceRecord, ResourceRecord.active_parse_version_id == ResourceParseVersionRecord.id)
+            .where(ResourceRecord.lifecycle_state == "active",
+                   ResourceParseVersionRecord.quality_json.contains('"index_status": "retrying"'))).all()
+    for version_id, info in versions:
+        if json.loads(info).get("index_retry_after", 0) > utc_now().timestamp():
+            continue
+        with SessionLocal.begin() as session:
+            resource = session.scalar(select(ResourceRecord).where(
+                ResourceRecord.lifecycle_state == "active", ResourceRecord.active_parse_version_id == version_id)
+                .with_for_update(skip_locked=True))
+            if resource:
+                _index_resource_chunks(session, resource.id)
+
+
+def _extract_parse_images(
+    session, resource: ResourceRecord, parse_version_id: str, quality: dict[str, object],
+    *, job_id: str | None = None,
+) -> list[ImageAssetRecord]:
+    assets = extract_document_image_occurrences(
+        session, resource=resource, parse_version_id=parse_version_id, ingestion_job_id=job_id,
+        render_pdf_pages=bool(quality.get("ocr_required_pages")),
+    )
+    record_multimodal_parse_quality(session, parse_version_id=parse_version_id, assets=assets)
+    return assets
 
 
 def _reprocess_resource(session, resource: ResourceRecord) -> int:
@@ -1766,12 +1850,9 @@ def _reprocess_resource(session, resource: ResourceRecord) -> int:
     )
     session.flush()
     _persist_method_regions(session, resource, parse_version.id)
+    _extract_active_method_profile(session, resource)
     _record_parse_version_artifact(session, resource, parse_version)
-    image_assets = extract_document_image_occurrences(
-        session, resource=resource, parse_version_id=parse_version.id,
-        render_pdf_pages=bool(quality.get("ocr_required_pages")),
-    )
-    record_multimodal_parse_quality(session, parse_version_id=parse_version.id, assets=image_assets)
+    _extract_parse_images(session, resource, parse_version.id, quality)
     # Historical chunks are retained in PostgreSQL for audit and the live RAG
     # query reconciles returned candidates against this active version.  The
     # deterministic chunk identity means vector upserts replace same-version
@@ -1785,22 +1866,40 @@ def _trace_status(trace: dict[str, object]) -> str:
     return "awaiting_hitl" if route in {"clarify", "scope_select"} else "completed"
 
 
-def _rag_response(session, *, project_id: str, question: str, top_k: int = 8, trace_id: str | None = None) -> dict[str, object]:
-    chunks = _project_chunks(session, project_id)
-    payload = run_rag(project_id, question, chunks, top_k=top_k, index_collection=_active_index_collection(session, project_id))
-    results = [{"resource_id": item["resource_id"], "resource_name": item.get("filename") or "私有资源", "resource_type": item.get("file_type") or "unknown", "chunk_id": item["id"], "score": item.get("rerank_score", item.get("score", 0)), "excerpt": str(item["text"])[:500], "citation": {"section": item.get("section", "unclassified"), "page": item.get("page_number"), "evidence_type": "document_text"}, "chunk_level": item.get("chunk_level"), "merged_from_children": bool(item.get("merged_from_children"))} for item in payload["results"]]
-    image_results = search_image_evidence(session, project_id=project_id, query=question, limit=min(top_k, 8))
-    for item in image_results:
+def _rag_response(session, *, project_id: str, question: str, top_k: int = 8,
+                  trace_id: str | None = None, resource_ids: list[str] | None = None) -> dict[str, object]:
+    question = redact(question)
+    if resource_ids is not None:
+        resource_ids = list(dict.fromkeys(resource_ids))
+        live = set(session.scalars(select(ResourceRecord.id).where(
+            ResourceRecord.project_id == project_id, ResourceRecord.lifecycle_state == "active",
+            ResourceRecord.id.in_(resource_ids))))
+        if live != set(resource_ids):
+            raise HTTPException(status_code=404, detail="所选文献已不可用，请重新选择")
+    chunks = _project_chunks(session, project_id, resource_ids)
+    trace, docs = _tool_search(
+        project_id, question, chunks, top_k=top_k,
+        image_searcher=lambda query, limit: search_image_evidence(
+            session, project_id=project_id, query=query, limit=min(limit, 8), resource_ids=resource_ids))
+    trace.update(resource_ids=resource_ids, top_k=top_k)
+    results = []
+    image_ids = []
+    for item in docs:
+        if item.get("file_type") == "IMAGE_EVIDENCE":
+            image_ids.append(str(item["id"]).removeprefix("image-evidence:"))
+        is_xml = str(item.get("file_type", "")).upper() in {"XML", "NXML"}
         results.append({
-            "resource_id": item["resource_id"], "resource_name": "图片证据", "resource_type": "IMAGE_EVIDENCE",
-            "chunk_id": f"image-evidence:{item['id']}", "score": item["score"], "excerpt": item["text"],
-            "citation": item["citation"], "chunk_level": 3, "merged_from_children": False,
+            "resource_id": item["resource_id"], "resource_name": item.get("filename") or "私有资源",
+            "resource_type": item.get("file_type") or "unknown", "chunk_id": item["id"],
+            "score": item.get("rerank_score", item.get("score", 0)), "excerpt": str(item["text"])[:500],
+            "citation": item.get("citation") or {
+                "section": item.get("section", "unclassified"), "evidence_type": "document_text",
+                "page": None if is_xml else item.get("page_number"),
+                "section_number": item.get("page_number") if is_xml else None,
+                "parse_version_id": item.get("parse_version_id"),
+            },
+            "chunk_level": item.get("chunk_level"), "merged_from_children": bool(item.get("merged_from_children")),
         })
-    trace = payload["trace"]
-    trace["multimodal_evidence"] = {
-        "retrieved_count": len(image_results), "privacy_policy": "only eligible project-private image evidence",
-        "citation_types": sorted({str(item["citation"].get("evidence_type")) for item in image_results}),
-    }
     if trace_id:
         row = session.get(RagTraceRecord, trace_id)
         if row is None or row.project_id != project_id:
@@ -1811,7 +1910,7 @@ def _rag_response(session, *, project_id: str, question: str, top_k: int = 8, tr
     record_artifact_version(
         session, project_id=project_id, artifact_type="rag_trace", artifact_id=trace_id,
         payload={"trace_id": trace_id, "status": _trace_status(trace), "trace": trace,
-                 "result_chunk_ids": [item["chunk_id"] for item in results], "image_evidence_ids": [item["id"] for item in image_results]},
+                 "result_chunk_ids": [item["chunk_id"] for item in results], "image_evidence_ids": image_ids},
         metadata={"retrieval_mode": trace.get("retrieval_mode")}, reason="rag_query",
     )
     persist_project_state(session, project_id, reason="rag_query")
@@ -2216,6 +2315,15 @@ def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str
             dataset = session.get(DatasetRecord, payload.dataset_id)
             if dataset is None or dataset.project_id != project_id or not is_active(dataset):
                 raise HTTPException(status_code=422, detail="数据集不属于当前项目")
+        scope = payload.resource_scope or ("selected" if payload.resource_ids else "none")
+        if (scope == "selected") != bool(payload.resource_ids) or len(set(payload.resource_ids)) != len(payload.resource_ids):
+            raise HTTPException(status_code=422, detail="文献范围与勾选项不一致，请重新选择。")
+        if scope == "all":
+            ids = list(session.scalars(select(ResourceRecord.id).where(
+                ResourceRecord.project_id == project_id, active_filter(ResourceRecord)).order_by(ResourceRecord.id)))
+            if len(ids) > 12:
+                raise HTTPException(status_code=422, detail="本项目超过 12 份文献，请明确选择本次参考的资料。")
+            payload.resource_ids = ids
         if payload.resource_ids:
             resources = session.scalars(select(ResourceRecord).where(ResourceRecord.id.in_(payload.resource_ids))).all()
             if len(resources) != len(set(payload.resource_ids)) or any(item.project_id != project_id or not is_active(item) for item in resources):
@@ -2228,13 +2336,18 @@ def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str
         session.flush([workflow])
         if payload.session_id:
             session_record = _session_or_404(session, project_id, payload.session_id)
+            session_record.selected_dataset_id = payload.dataset_id
+            session_record.selected_plan_id = None
             update_session_state(
                 session, session_record, active_workflow_id=workflow.id,
                 selected_resource_ids=payload.resource_ids or [], selected_dataset_id=payload.dataset_id,
                 current_intent="full_research_workflow",
             )
-        chunks = _project_chunks(session, project_id)
-        project_context = _agent_project_context(session, project_id)
+        chunks = _project_chunks(session, project_id, payload.resource_ids) if payload.resource_ids else []
+        project_context = {"datasets": []}
+        if payload.dataset_id:
+            scoped_profile = dataset_profile_from_legacy(json.loads(dataset.profile_json), dataset_id=dataset.id, sha256=dataset.content_sha256)
+            project_context["datasets"].append({"id":dataset.id, "dataset_profile":scoped_profile.model_dump(mode="json")})
         workflow_id = workflow.id
 
     state = run_research_workflow(
@@ -2260,7 +2373,10 @@ def start_research_workflow(project_id: str, payload: WorkflowInput) -> dict[str
             profile = MethodProfile.model_validate(contract)
             resource = resources.get(profile.document_id)
             if resource is not None:
-                _persist_typed_method_profile(session, resource, profile, reason="workflow_method_profile")
+                if profile.parse_version_id != resource.active_parse_version_id:
+                    raise HTTPException(status_code=409, detail="文献解析版本已变化，请重新启动研究流程")
+                # Keep model suggestions in the workflow. Materialise the canonical resource profile separately.
+                _extract_active_method_profile(session, resource)
         synthesis_contract = state.get("method_synthesis")
         if isinstance(synthesis_contract, dict):
             synthesis = MethodSynthesis.model_validate(synthesis_contract)
@@ -2553,14 +2669,15 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
         record = _session_or_404(session, project_id, session_id)
         history = _session_history(session, record.id)
         pending = json.loads(record.pending_hitl_json or "{}") or None
-        chunks = _project_chunks(session, project_id)
+        project_context, chunks, scoped = _conversation_scope(session, project_id, record)
         # Persist before returning the generator, so disconnects retain the user
         # request. The generated response is persisted after the synchronous
         # stream planner finishes below.
         note = record.persistent_note
-        project_context = _agent_project_context(session, project_id)
+        selected_data = record.selected_dataset_id
+        selected_papers = json.loads(record.selected_resource_ids_json or "[]") if scoped else None
         recalled_memories, memory_trace = retrieve_memories(
-            session, project_id=project_id, query=message, session_id=session_id, limit=6,
+            session, project_id=project_id, query=redact(message), session_id=session_id, limit=6,
         )
         project_context["memory_context"] = memory_agent_context(recalled_memories)
         session.add(ResearchMessageRecord(id=_id(), session_id=record.id, role="user", content=message, metadata_json="{}"))
@@ -2570,7 +2687,7 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
         events: list[dict[str, object]] = []
         with SessionLocal.begin() as session:
             def draft_creator(question: str, dataset_id: str | None) -> dict[str, object]:
-                return _create_agent_plan_draft(session, project_id, question, dataset_id)
+                return _create_agent_plan_draft(session, project_id, question, selected_data if scoped else dataset_id)
 
             def method_synthesis_creator(resource_ids: list[str], question: str) -> dict[str, object]:
                 return _create_agent_method_synthesis(session, project_id, resource_ids, question)
@@ -2586,10 +2703,11 @@ def stream_research_message(project_id: str, session_id: str, payload: SessionMe
 
             for event in stream_reply(
                 project_id, message, history, note, chunks, pending_hitl=pending, project_context=project_context,
-                draft_creator=draft_creator, method_synthesis_creator=method_synthesis_creator,
-                reproduction_plan_creator=reproduction_plan_creator, memory_proposal_creator=memory_proposal_creator,
+                draft_creator=draft_creator, method_synthesis_creator=None if scoped else method_synthesis_creator,
+                reproduction_plan_creator=None if scoped else reproduction_plan_creator, memory_proposal_creator=memory_proposal_creator,
                 memory_trace=memory_trace, session_id=session_id,
-                image_searcher=lambda query, limit: search_image_evidence(session, project_id=project_id, query=query, limit=limit),
+                image_searcher=lambda query, limit: search_image_evidence(
+                    session, project_id=project_id, query=query, limit=limit, resource_ids=selected_papers),
             ):
                 envelope = normalize_event(event, project_id=project_id, session_id=session_id, task_id=stream_task_id)
                 events.append(envelope)
@@ -2833,7 +2951,7 @@ def add_text_resource(project_id: str, payload: TextResourceInput) -> dict[str, 
 
 @app.post("/api/projects/{project_id}/resources/upload", status_code=status.HTTP_201_CREATED)
 async def upload_resource(project_id: str, resource_type: str, file: UploadFile = File(...)) -> dict[str, object]:
-    filename = Path(file.filename or "resource.txt").name
+    filename = redact(Path(file.filename or "resource.txt").name)
     if Path(filename).suffix.lower() not in allowed_resource_suffixes:
         raise HTTPException(status_code=415, detail="不支持的知识资源类型")
     raw = await file.read()
@@ -2854,7 +2972,7 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
         )
     except Exception as exc:
         target.unlink(missing_ok=True)
-        raise HTTPException(status_code=422, detail=f"解析资源失败：{exc}") from exc
+        raise HTTPException(status_code=422, detail=f"解析资源失败：{type(exc).__name__}") from exc
     if not content.strip():
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail="资源未提取到可检索文本")
@@ -2871,6 +2989,7 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
         )
         session.flush()
         _persist_method_regions(session, resource, parse_version.id)
+        _extract_parse_images(session, resource, parse_version.id, quality)
         _record_parse_version_artifact(session, resource, parse_version)
         _index_resource_chunks(session, resource.id)
         session.flush()
@@ -2882,14 +3001,26 @@ async def upload_resource(project_id: str, resource_type: str, file: UploadFile 
     return result
 
 
-def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
-    """Run one private ingestion job outside the request lifecycle.
+def _run_knowledge_ingestion_job(job_id: str, raw: bytes | None = None) -> None:
+    import fcntl
+    lock_dir = storage_root / "knowledge-locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with (lock_dir / (job_id + ".lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        with SessionLocal() as session:
+            job = session.get(KnowledgeIngestionJobRecord, job_id)
+            if job is None or job.status not in {"queued", "running"}:
+                return
+            if any(s["key"] == "multimodal" and s["status"] == "running" and s["percent"] >= 20
+                   for s in json.loads(job.steps_json)):
+                return
+        _ingest_file(job_id)
 
-    The durable job row is deliberately updated at each real parser/indexer
-    boundary.  This gives the browser observable progress now and is kept
-    independent from the statistics Redis Worker so a slow PDF cannot block
-    the request that accepted it.
-    """
+
+def _ingest_file(job_id: str) -> None:
     def update_stage(key: str, status_value: str, percent: int, message: str) -> None:
         # A separate transaction per observable boundary is intentional: the
         # UI polls this row while parsing/embedding is still running.
@@ -2906,73 +3037,67 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
             project_id, filename, resource_type = job.project_id, job.filename, job.resource_type
             mime_type, target = job.mime_type, Path(job.storage_path)
 
-        update_stage("cleanup", "running", 40, "正在检查同名旧版本")
-        # Files remain immutable audit resources.  We report the explicit
-        # policy rather than silently deleting a researcher's evidence.
-        update_stage("cleanup", "completed", 100, "保留既有版本，未删除研究证据")
-        update_stage("parse", "running", 5, "正在加载文档解析器")
-        content, parsed_chunks, quality = parse_document_with_quality(
-            target,
-            filename=filename,
-            file_type=Path(filename).suffix.lower().lstrip(".").upper(),
-            progress=lambda percent, message: update_stage("parse", "running", percent, message),
-        )
-        if not content.strip():
-            raise ValueError("资源未提取到可检索文本")
-        update_stage("parse", "completed", 100, f"已生成 {len(parsed_chunks)} 个 L1/L2/L3 分层块")
-
-        resource_id = _id()
-        update_stage("parent_store", "running", 5, "正在创建项目私有资源记录")
-        identities = {str(item["source_chunk_id"]): _id() for item in parsed_chunks}
-        if len(identities) != len(parsed_chunks):
-            # A malformed loader must never let distinct blocks share a DB ID.
-            raise ValueError("文档分块标识不唯一，已安全中止入库")
-        ordinals = {str(item["source_chunk_id"]): ordinal for ordinal, item in enumerate(parsed_chunks, start=1)}
-        # The parse-version record is committed before chunks.  This gives the
-        # browser an immutable parser lineage even when a later batch fails.
-        with SessionLocal.begin() as session:
-            resource = ResourceRecord(
-                id=resource_id, project_id=project_id, name=filename, resource_type=resource_type,
-                mime_type=mime_type, storage_path=str(target), content_sha256=_digest(raw), extracted_text=content,
-            )
-            session.add(resource)
-            session.flush([resource])
-            parse_version = _create_parse_version(session, resource, parsed_chunks, quality=quality)
-            parse_version_id = parse_version.id
-        chunk_batches = [parsed_chunks[index:index + 32] for index in range(0, len(parsed_chunks), 32)] or [[]]
-        # Commit every real batch before publishing the next progress update.
-        # That avoids a competing progress transaction waiting on the same
-        # SQLite/PostgreSQL write lock and makes the browser view truthful.
-        for batch_index, batch in enumerate(chunk_batches, start=1):
+            resource_id = job.resource_id
+            if resource_id:
+                existing = _resource_or_404(session, resource_id)
+                if existing.project_id != project_id or existing.storage_path != str(target):
+                    raise ValueError("资源已变更")
+                parse_version_id = existing.active_parse_version_id
+                quality = json.loads(session.get(ResourceParseVersionRecord, parse_version_id).quality_json)
+        if not resource_id:
+            update_stage("cleanup", "completed", 100, "保留已有版本")
+            update_stage("parse", "running", 5, "正在加载文档解析器")
+            content, parsed_chunks, quality = parse_document_with_quality(
+                target, filename=filename, file_type=target.suffix.lstrip(".").upper(),
+                progress=lambda percent, message: update_stage("parse", "running", percent, message))
+            if not content.strip():
+                raise ValueError("资源未提取到可检索文本")
+            update_stage("parse", "completed", 100, f"已生成 {len(parsed_chunks)} 个层级块")
+            update_stage("parent_store", "running", 5, "正在原子保存版本、分块和方法证据")
+            if len({c["source_chunk_id"] for c in parsed_chunks}) != len(parsed_chunks):
+                raise ValueError("分块标识不唯一")
+            digest = _digest(target.read_bytes())
+            # One commit includes the resource checkpoint. A crash before commit leaves no partial paper.
             with SessionLocal.begin() as session:
-                resource = session.get(ResourceRecord, resource_id)
-                if resource is None:
-                    raise RuntimeError("知识资源批次写入丢失")
-                _add_hierarchical_chunks(
-                    session, resource=resource, project_id=project_id, chunks=batch,
-                    identities=identities, ordinals=ordinals, parse_version_id=parse_version_id,
-                )
-            done = min(batch_index * 32, len(parsed_chunks))
-            update_stage("parent_store", "running", round(10 + done / max(1, len(parsed_chunks)) * 78), f"已保存 {done} / {len(parsed_chunks)} 个分层块及其父子关系")
-        update_stage("parent_store", "running", 94, "正在生成统计方法 MethodProfile")
-        with SessionLocal.begin() as session:
-            resource = _resource_or_404(session, resource_id)
-            _persist_method_regions(session, resource, parse_version_id)
-            profile = _extract_active_method_profile(session, resource)
-            parse_version = session.get(ResourceParseVersionRecord, parse_version_id)
-            if parse_version is not None:
-                _record_parse_version_artifact(session, resource, parse_version)
-            _record_resource_artifact(session, resource)
-            _record_resource_similarity(session, resource)
-            persist_project_state(session, project_id, reason="knowledge_ingestion_completed")
+                job = session.get(KnowledgeIngestionJobRecord, job_id)
+                owner = session.scalar(select(ResourceRecord).where(
+                    ResourceRecord.project_id == project_id, ResourceRecord.storage_path == str(target)))
+                if owner:
+                    if owner.lifecycle_state != "active" or owner.content_sha256 != digest:
+                        raise ValueError("中断任务的源文件已变动，无法自动恢复")
+                    # Recover legacy partial commits into a fresh lineage, leaving old chunks auditable.
+                    resource, resource_id = owner, owner.id
+                    resource.extracted_text = content
+                else:
+                    resource_id = _id()
+                    resource = ResourceRecord(id=resource_id, project_id=project_id, name=redact(filename),
+                        resource_type=resource_type, mime_type=mime_type, storage_path=str(target),
+                        content_sha256=digest, extracted_text=content)
+                    session.add(resource)
+                    session.flush([resource])
+                quality["index_status"] = "pending"
+                version = _create_parse_version(session, resource, parsed_chunks, quality=quality)
+                parse_version_id = version.id
+                _add_hierarchical_chunks(session, resource=resource, project_id=project_id, chunks=parsed_chunks,
+                                         parse_version_id=version.id)
+                session.flush()
+                _persist_method_regions(session, resource, version.id)
+                _extract_active_method_profile(session, resource)
+                _record_parse_version_artifact(session, resource, version)
+                _record_resource_artifact(session, resource)
+                _record_resource_similarity(session, resource)
+                job.resource_id = resource_id
+                persist_project_state(session, project_id, reason="knowledge_ingestion_completed")
         update_stage("parent_store", "completed", 100, "L1/L2/L3 块与章节血缘已入库")
 
         update_stage("hybrid_index", "running", 3, "正在准备 BGE-M3 向量化与 BM25 索引")
         with SessionLocal() as session:
-            leaf_chunks = [_chunk_dict(chunk) for chunk in _chunks_for_resource(session, resource_id) if chunk.chunk_level == 3]
+            collection = active_index_collection(session, project_id)
+            leaf_chunks = [chunk_dict(chunk) for chunk in chunks_for_resource(session, resource_id) if chunk.chunk_level == 3]
+        index_error = None
         try:
             index_chunks(
-                leaf_chunks,
+                leaf_chunks, collection_name=collection,
                 progress=lambda percent, message: update_stage("hybrid_index", "running", percent, message),
             )
             index_message = "L3 叶块已写入 Dense + BM25 Hybrid 索引"
@@ -2980,21 +3105,20 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
             # Parsing and project-private PostgreSQL storage remain valid even
             # when an optional vector service is unavailable. Query handling
             # will use the existing lexical fallback until reindexing succeeds.
+            if os.getenv("MILVUS_ENABLED", "false").lower() == "true":
+                index_error = exc
             index_message = f"混合索引暂不可用，已保留可检索分层块并降级为词法检索：{type(exc).__name__}"
         with SessionLocal.begin() as session:
             job = session.get(KnowledgeIngestionJobRecord, job_id)
             if job is not None:
+                _record_index_state(session, parse_version_id, index_error)
                 _set_ingestion_step(job, "hybrid_index", status_value="completed", percent=100, message=index_message)
                 job.status, job.resource_id, job.message = "running", resource_id, "文本知识库已入库，正在提取图片证据"
 
         update_stage("multimodal", "running", 5, "正在提取文档内图片并执行本地隐私检查")
         with SessionLocal.begin() as session:
             resource = _resource_or_404(session, resource_id)
-            assets = extract_document_image_occurrences(
-                session, resource=resource, parse_version_id=parse_version_id, ingestion_job_id=job_id,
-                render_pdf_pages=bool((quality or {}).get("ocr_required_pages")),
-            )
-            record_multimodal_parse_quality(session, parse_version_id=parse_version_id, assets=assets)
+            assets = _extract_parse_images(session, resource, parse_version_id, quality, job_id=job_id)
             job = session.get(KnowledgeIngestionJobRecord, job_id)
             if job is not None and not assets:
                 _set_ingestion_step(job, "multimodal", status_value="completed", percent=100, message="未发现符合质量阈值的可处理图片")
@@ -3002,14 +3126,20 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
             elif job is not None:
                 _set_ingestion_step(job, "multimodal", status_value="running", percent=20, message=f"已提取 {len(assets)} 个图片证据候选，等待本地视觉 Worker")
     except Exception as exc:
-        target = locals().get("target")
-        if isinstance(target, Path):
-            target.unlink(missing_ok=True)
         with SessionLocal.begin() as session:
             job = session.get(KnowledgeIngestionJobRecord, job_id)
             if job is None:
                 return
-            job.status, job.error_message, job.message = "failed", f"{type(exc).__name__}: {exc}", "知识库入库失败"
+            # A later indexing or visual failure must not unlink a file owned
+            # by a resource committed during an earlier ingestion stage.
+            owner_id = session.scalar(select(ResourceRecord.id).where(
+                ResourceRecord.project_id == job.project_id, ResourceRecord.storage_path == job.storage_path,
+            ))
+            if owner_id:
+                job.resource_id = owner_id
+            elif not job.resource_id:
+                Path(job.storage_path).unlink(missing_ok=True)
+            job.status, job.error_message, job.message = "failed", type(exc).__name__, "知识库入库失败"
             steps = json.loads(job.steps_json)
             for step in steps:
                 if step["status"] == "running":
@@ -3020,7 +3150,7 @@ def _run_knowledge_ingestion_job(job_id: str, raw: bytes) -> None:
 @app.post("/api/projects/{project_id}/knowledge/upload-jobs", status_code=status.HTTP_202_ACCEPTED)
 async def create_knowledge_upload_job(project_id: str, resource_type: str, file: UploadFile = File(...)) -> dict[str, object]:
     """Accept an upload quickly, then expose real parser/indexer progress."""
-    filename = Path(file.filename or "resource.txt").name
+    filename = redact(Path(file.filename or "resource.txt").name)
     if Path(filename).suffix.lower() not in allowed_resource_suffixes:
         raise HTTPException(status_code=415, detail="不支持的知识资源类型")
     raw = await file.read()
@@ -3045,7 +3175,7 @@ async def create_knowledge_upload_job(project_id: str, resource_type: str, file:
         _set_ingestion_step(job, "upload", status_value="completed", percent=100, message="文件已保存，等待解析任务")
         session.flush()
         payload = _job_dict(job)
-    Thread(target=_run_knowledge_ingestion_job, args=(job_id, raw), daemon=True, name=f"knowledge-ingestion-{job_id[:8]}").start()
+    Thread(target=_run_knowledge_ingestion_job, args=(job_id,), daemon=True, name=f"knowledge-ingestion-{job_id[:8]}").start()
     return payload
 
 
@@ -3110,7 +3240,7 @@ def reprocess_resource(project_id: str, resource_id: str) -> dict[str, object]:
 def list_chunks(resource_id: str) -> dict[str, list[dict[str, object]]]:
     with SessionLocal() as session:
         _resource_or_404(session, resource_id)
-        return {"chunks": [_chunk_dict(item) for item in _chunks_for_resource(session, resource_id)]}
+        return {"chunks": [chunk_dict(item) for item in chunks_for_resource(session, resource_id)]}
 
 
 @app.get("/api/projects/{project_id}/resources/{resource_id}/images")
@@ -3289,13 +3419,13 @@ def reindex_project_knowledge(project_id: str) -> dict[str, object]:
     try:
         index_chunks(leaves, collection_name=collection_name)
         actual_count = collection_entity_count(collection_name)
-        if actual_count < len(leaves):
+        if actual_count != len(leaves):
             raise RuntimeError(f"索引向量计数不足：{actual_count}/{len(leaves)}")
     except Exception as exc:
         with SessionLocal.begin() as session:
             row = session.get(ProjectIndexVersionRecord, version_id)
             if row is not None:
-                row.status, row.error_message = "failed", f"{type(exc).__name__}: {exc}"[:4000]
+                row.status, row.error_message = "failed", type(exc).__name__
                 row.validation_json = json.dumps({"passed": False, "error": type(exc).__name__}, ensure_ascii=False)
                 record_artifact_version(
                     session, project_id=project_id, artifact_type="project_index_version", artifact_id=row.id,
@@ -3316,6 +3446,15 @@ def reindex_project_knowledge(project_id: str) -> dict[str, object]:
         row = session.get(ProjectIndexVersionRecord, version_id)
         if row is None:
             raise HTTPException(status_code=409, detail="候选索引版本丢失")
+        session.scalar(select(ProjectRecord).where(ProjectRecord.id == project_id).with_for_update())
+        current = {item["id"] for item in _project_chunks(session, project_id)
+                   if int(item.get("chunk_level") or 3) == 3}
+        if current != {item["id"] for item in leaves}:
+            row.status, row.error_message = "failed", "构建期间文献范围或解析版本已变更，请重新构建"
+            row.validation_json = json.dumps({"passed": False, "error": "active_lineage_changed"})
+            persist_project_state(session, project_id, reason="index_build_failed")
+            return {"project_id": project_id, "index_version_id": row.id, "status": row.status,
+                    "error": "active_lineage_changed", "leaf_chunks_indexed": len(leaves), "indexed_vectors": 0}
         active_rows = session.scalars(select(ProjectIndexVersionRecord).where(
             ProjectIndexVersionRecord.project_id == project_id, ProjectIndexVersionRecord.status == "active"
         )).all()
@@ -3357,7 +3496,9 @@ def reprocess_project_knowledge(project_id: str) -> dict[str, object]:
     """Migrate existing private resources to the current hierarchical RAG schema."""
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
-        resources = session.scalars(select(ResourceRecord).where(ResourceRecord.project_id == project_id)).all()
+        resources = session.scalars(select(ResourceRecord).where(
+            ResourceRecord.project_id == project_id, active_filter(ResourceRecord),
+        )).all()
         completed = 0; chunks = 0; failures: list[str] = []
         for resource in resources:
             try:
@@ -3381,7 +3522,7 @@ def search_knowledge(project_id: str, q: str = "") -> dict[str, object]:
 def query_rag(project_id: str, payload: RagQueryInput) -> dict[str, object]:
     with SessionLocal.begin() as session:
         _project_or_404(session, project_id)
-        return _rag_response(session, project_id=project_id, question=payload.question, top_k=payload.top_k)
+        return _rag_response(session, project_id=project_id, question=payload.question, top_k=payload.top_k, resource_ids=payload.resource_ids)
 
 
 @app.post("/api/projects/{project_id}/rag/traces/{trace_id}/resume")
@@ -3393,7 +3534,9 @@ def resume_rag(project_id: str, trace_id: str, payload: RagResumeInput) -> dict[
             raise HTTPException(status_code=404, detail="RAG 追踪记录不存在")
         if previous.status != "awaiting_hitl":
             raise HTTPException(status_code=409, detail="当前 RAG 追踪不等待补充信息")
-        return _rag_response(session, project_id=project_id, question=f"{previous.question}\n\n用户补充：{payload.answer}", trace_id=trace_id)
+        scope = json.loads(previous.trace_json)
+        return _rag_response(session, project_id=project_id, question=f"{previous.question}\n\n用户补充：{payload.answer}",
+                             trace_id=trace_id, top_k=scope.get("top_k", 8), resource_ids=scope.get("resource_ids"))
 
 
 @app.post("/api/projects/{project_id}/assistant/messages")
@@ -3448,7 +3591,7 @@ def list_evidence_assertions(project_id: str, resource_id: str | None = None) ->
             resource = _resource_or_404(session, resource_id)
             if resource.project_id != project_id:
                 raise HTTPException(status_code=404, detail="知识资源不存在")
-            statement = statement.where(EvidenceAssertionRecord.resource_id == resource_id)
+            statement = statement.where(EvidenceAssertionRecord.resource_id == resource_id, EvidenceAssertionRecord.parse_version_id == resource.active_parse_version_id)
         rows = session.scalars(statement.order_by(EvidenceAssertionRecord.updated_at.desc())).all()
         return {"assertions": [assertion_dict(session, row) for row in rows]}
 
@@ -3467,7 +3610,7 @@ def get_evidence_assertion(project_id: str, assertion_id: str) -> dict[str, obje
             chunk = session.get(ChunkRecord, link["chunk_id"])
             if chunk is None or chunk.project_id != project_id:
                 continue
-            evidence.append({**link, "excerpt": chunk.text[:1200]})
+            evidence.append({**link, "excerpt": redact(chunk.text)[:1200]})
         return {"assertion": payload, "evidence": evidence}
 
 
@@ -3483,7 +3626,7 @@ def verify_resource_assertions(project_id: str, resource_id: str) -> dict[str, o
         # Force a deliberate re-verification even if the profile cache itself
         # remains valid; counter-search results are still parse-version scoped.
         assertions = persist_assertions(
-            session, project_id=project_id, profile=profile, chunks=_chunks_for_resource(session, resource.id),
+            session, project_id=project_id, profile=profile, chunks=chunks_for_resource(session, resource.id),
         )
         _record_assertion_artifacts(session, project_id, resource.id, profile.parse_version_id, reason="assertions_reverified")
         persist_project_state(session, project_id, reason="evidence_assertions_reverified")

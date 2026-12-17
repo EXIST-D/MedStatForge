@@ -22,7 +22,7 @@ def test_method_profile_is_parse_version_bound_evidence_linked_and_partial_when_
     assert response.status_code == 200
     profile = response.json()["method_profile"]
     assert profile["parse_version_id"] == resource["active_parse_version_id"]
-    assert profile["extractor_version"] == "method-extractor/v2"
+    assert profile["extractor_version"] == "method-extractor/v3"
     network = next(item for item in profile["statistical_methods"] if item["method"] == "network")
     assert network["evidence_refs"]
     fields = {item["field"]: item for item in profile["fields"]}

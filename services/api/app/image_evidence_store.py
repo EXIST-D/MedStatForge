@@ -9,25 +9,15 @@ structural tags.
 
 from __future__ import annotations
 
-import hashlib
 import os
+import json
 from typing import Any
 
+from app.milvus_store import _client, milvus_id
 from app.rag_embedding import DIMENSION, embed
 
 
 COLLECTION = os.getenv("MILVUS_IMAGE_EVIDENCE_COLLECTION", "medstatforge_image_evidence_v1")
-
-
-def _client():
-    if os.getenv("MILVUS_ENABLED", "false").lower() != "true":
-        raise RuntimeError("Milvus is disabled for this process")
-    from pymilvus import MilvusClient
-    return MilvusClient(uri=os.getenv("MILVUS_URI", "http://milvus:19530"))
-
-
-def milvus_id(evidence_id: str) -> int:
-    return int.from_bytes(hashlib.sha256(evidence_id.encode("utf-8")).digest()[:8], byteorder="big") & ((1 << 63) - 1)
 
 
 def _ensure_collection(client) -> None:
@@ -76,14 +66,18 @@ def delete_evidence(evidence_id: str) -> None:
         return
 
 
-def hybrid_search(project_id: str, query: str, *, limit: int = 12) -> list[dict[str, Any]]:
+def hybrid_search(project_id: str, query: str, *, limit: int = 12, resource_ids: list[str] | None = None) -> list[dict[str, Any]]:
     from pymilvus import AnnSearchRequest, RRFRanker
     client = _client()
     if not client.has_collection(COLLECTION):
         return []
     vectors, _ = embed([query])
-    fields = ["evidence_id", "image_asset_id", "resource_id", "evidence_kind", "page_number", "text"]
-    expr = f'project_id == "{project_id}"'
+    fields = ["evidence_id"]
+    expr = f"project_id == {json.dumps(project_id)}"
+    if resource_ids is not None:
+        if not resource_ids:
+            return []
+        expr += f" and resource_id in {json.dumps(resource_ids)}"
     dense = AnnSearchRequest(data=[vectors[0]], anns_field="dense_embedding", param={"metric_type": "IP", "params": {"ef": 64}}, limit=limit, expr=expr)
     sparse = AnnSearchRequest(data=[query], anns_field="sparse_embedding", param={"metric_type": "BM25", "params": {}}, limit=limit, expr=expr)
     hits = client.hybrid_search(collection_name=COLLECTION, reqs=[dense, sparse], ranker=RRFRanker(k=60), limit=limit, output_fields=fields)[0]

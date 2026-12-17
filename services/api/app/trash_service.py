@@ -1,7 +1,7 @@
 """Recoverable, project-private object lifecycle for MedStatForge.
 
 PostgreSQL lifecycle state is authoritative.  Files only move inside the
-project Docker volume, and asynchronous projection work contains object IDs
+project storage directory, and asynchronous projection work contains object IDs
 only—never document text, image pixels, patient rows or result content.
 """
 
@@ -17,9 +17,11 @@ from uuid import uuid4
 
 from sqlalchemy import delete, func, select
 
+from app.knowledge_index import (
+    active_index_collection, chunk_dict, chunks_for_resource, eligible_image_evidence, image_index_entry,
+)
 from app.artifact_versions import record_artifact_version
 from app.database import (
-    BundleValidationReportRecord,
     ChunkRecord,
     CompositeAnalysisPlanRecord,
     CompositePlanItemRecord,
@@ -101,13 +103,6 @@ def is_active(record: Any | None) -> bool:
 def active_filter(model):
     """Reusable SQLAlchemy predicate for list/query boundaries."""
     return model.lifecycle_state == "active"
-
-
-def _object_type_for(record: TrashableRecord) -> str:
-    for name, model in TRASHABLE_TYPES.items():
-        if isinstance(record, model):
-            return name
-    raise TrashDomainError("该对象类型暂不支持回收站")
 
 
 def _object_name(record: TrashableRecord) -> str:
@@ -467,16 +462,6 @@ def _resource_deindex(session, entry: TrashEntryRecord) -> None:
             delete_evidence(evidence_id)
 
 
-def _chunk_payload(row: ChunkRecord) -> dict[str, object]:
-    return {
-        "id": row.id, "project_id": row.project_id, "resource_id": row.resource_id,
-        "section": row.section, "text": row.text, "page_number": row.page_start,
-        "parent_chunk_id": row.parent_chunk_id, "root_chunk_id": row.root_chunk_id,
-        "chunk_level": row.chunk_level, "chunk_idx": row.chunk_idx,
-        "filename": row.filename, "file_type": row.file_type,
-    }
-
-
 def _resource_reindex(session, entry: TrashEntryRecord) -> str:
     if os.getenv("MILVUS_ENABLED", "false").lower() != "true":
         return "deferred"
@@ -486,21 +471,13 @@ def _resource_reindex(session, entry: TrashEntryRecord) -> str:
     from app.image_evidence_store import index_evidence
     from app.milvus_store import index_chunks
 
-    index_chunks([_chunk_payload(row) for row in _resource_chunks(session, resource.id) if row.chunk_level == 3])
-    assets = list(session.scalars(select(ImageAssetRecord).where(ImageAssetRecord.resource_id == resource.id)))
-    for asset in assets:
-        if asset.privacy_status not in {"low_risk", "approved_local"} or asset.processing_status != "completed":
-            continue
-        for evidence in session.scalars(select(ImageEvidenceRecord).where(
-            ImageEvidenceRecord.image_asset_id == asset.id,
-            ImageEvidenceRecord.status == "completed",
-            ImageEvidenceRecord.review_status == "eligible",
-        )):
-            index_evidence({
-                "id": evidence.id, "project_id": evidence.project_id, "image_asset_id": evidence.image_asset_id,
-                "resource_id": resource.id, "evidence_kind": evidence.evidence_kind,
-                "page_number": asset.page_number, "text": evidence.text,
-            })
+    index_chunks(
+        [chunk_dict(row) for row in chunks_for_resource(session, resource.id) if row.chunk_level == 3],
+        collection_name=active_index_collection(session, resource.project_id),
+    )
+    statement = eligible_image_evidence(resource.project_id).where(ImageAssetRecord.resource_id == resource.id)
+    for evidence, asset in session.execute(statement):
+        index_evidence(image_index_entry(evidence, asset))
     return "completed"
 
 

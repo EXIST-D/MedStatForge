@@ -31,9 +31,12 @@ def _normalize(vector: list[float]) -> list[float]:
 
 
 def _service_embed(texts: list[str]) -> tuple[list[list[float]], dict[str, object]] | None:
-    """Use the private Compose embedding service when it has been enabled."""
+    """Use the private embedding service and honor mandatory service mode."""
     endpoint = os.getenv("EMBEDDING_SERVICE_URL", "").strip().rstrip("/")
+    required = os.getenv("EMBEDDING_SERVICE_REQUIRED", "false").lower() == "true"
     if not endpoint:
+        if required:
+            raise RuntimeError("required embedding service URL is missing")
         return None
     try:
         response = httpx.post(f"{endpoint}/embed", json={"texts": texts}, timeout=float(os.getenv("EMBEDDING_TIMEOUT_SECONDS", "30")))
@@ -44,7 +47,9 @@ def _service_embed(texts: list[str]) -> tuple[list[list[float]], dict[str, objec
             raise ValueError("invalid_embedding_shape")
         return [_normalize(vector) for vector in vectors], {"embedding_mode": "bge_m3_service", "embedding_model": payload.get("model", MODEL), "embedding_dimension": DIMENSION, "embedding_service": endpoint}
     except Exception as exc:
-        return None if os.getenv("EMBEDDING_SERVICE_REQUIRED", "false").lower() != "true" else ([_hash_embedding(text) for text in texts], {"embedding_mode": "hash_fallback", "embedding_model": MODEL, "embedding_error": f"service_{type(exc).__name__}"})
+        if required:
+            raise RuntimeError("required embedding service failed") from exc
+        return None
 
 
 @lru_cache(maxsize=1)
@@ -59,6 +64,8 @@ def embed(texts: list[str]) -> tuple[list[list[float]], dict[str, object]]:
     if not texts:
         return [], {"embedding_mode": "none", "embedding_model": MODEL}
     if os.getenv("EMBEDDING_ENABLED", "true").lower() != "true":
+        if os.getenv("EMBEDDING_SERVICE_REQUIRED", "false").lower() == "true":
+            raise RuntimeError("required embedding service is disabled")
         return [_hash_embedding(text) for text in texts], {"embedding_mode": "hash_fallback", "embedding_model": MODEL, "embedding_error": "disabled"}
     service_result = _service_embed(texts)
     if service_result is not None:

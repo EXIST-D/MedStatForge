@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import Any
 
 
-PARSER_VERSION = "document-parser/v2"
+# v4 distinguishes physical PDF pages from logical JATS sections.
+PARSER_VERSION = "document-parser/v4"
 _METHOD_HEADING = re.compile(
-    r"\b(methods?|materials?\s+and\s+methods|statistical\s+analysis|data\s+analysis)\b|"
+    r"\b(methods?|materials?\s+and\s+methods|statistical\s+analysis|data\s+analysis|study design|participants|outcomes|statistical methods|statistical analyses)\b|"
     r"(?:方法|统计学方法|数据分析)", re.IGNORECASE,
 )
 
 
-def document_quality(chunks: list[dict[str, Any]]) -> dict[str, Any]:
+def document_quality(chunks: list[dict[str, Any]], *, page_numbers: Iterable[int] = ()) -> dict[str, Any]:
     """Summarise quality from derived chunks; source text is never returned."""
     by_page: dict[int, list[str]] = defaultdict(list)
     # L1 blocks avoid counting repeated descendant text three times.
@@ -25,6 +27,8 @@ def document_quality(chunks: list[dict[str, Any]]) -> dict[str, Any]:
         by_page[page].append(str(chunk.get("text") or ""))
     if not by_page and chunks:
         by_page[1] = [str(item.get("text") or "") for item in chunks if int(item.get("chunk_level", 3)) == 3]
+    for page in page_numbers:
+        by_page.setdefault(page, [])
     pages: list[dict[str, Any]] = []
     ocr_required: list[int] = []
     for page in sorted(by_page):

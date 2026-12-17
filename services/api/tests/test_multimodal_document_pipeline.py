@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -12,9 +13,10 @@ import app.multimodal_document as multimodal
 from app.database import (
     ArtifactVersionRecord,
     ImageAssetRecord,
+    ImageEvidenceIndexSyncRecord,
     ImageEvidenceRecord,
     ImageProcessingOutboxRecord,
-    ProjectRecord,
+    KnowledgeIngestionJobRecord,
     ResourceParseVersionRecord,
     ResourceRecord,
     SessionLocal,
@@ -159,6 +161,118 @@ def test_privacy_risk_blocks_caption_index_and_agent_visible_evidence_until_revi
     )
     assert review.status_code == 200
     assert review.json()["image"]["privacy"]["status"] == "approved_local"
+
+
+def test_direct_pdf_upload_queues_visual_evidence():
+    client = TestClient(app)
+    project_id = _project(client)
+    pdf = _image_pdf(project_id)
+    resource = client.post(
+        f"/api/projects/{project_id}/resources/upload?resource_type=paper",
+        files={"file": (pdf.name, pdf.read_bytes(), "application/pdf")},
+    ).raise_for_status().json()
+    with SessionLocal() as session:
+        asset = session.scalar(select(ImageAssetRecord).where(ImageAssetRecord.resource_id == resource["id"]))
+        assert asset is not None and asset.processing_status == "queued"
+        assert asset.parse_version_id == session.get(ResourceRecord, resource["id"]).active_parse_version_id
+
+
+def test_late_ingestion_failure_preserves_committed_source():
+    from app.main import _run_knowledge_ingestion_job
+
+    client = TestClient(app)
+    project_id = _project(client)
+    raw = b"Methods\nA synthetic study of the current method."
+    with patch("app.main.Thread"):
+        job = client.post(
+            f"/api/projects/{project_id}/knowledge/upload-jobs?resource_type=paper",
+            files={"file": ("synthetic.txt", raw, "text/plain")},
+        ).raise_for_status().json()
+    with patch("app.main.extract_document_image_occurrences", side_effect=ValueError("invalid image")):
+        _run_knowledge_ingestion_job(job["job_id"], raw)
+    with SessionLocal() as session:
+        record = session.get(KnowledgeIngestionJobRecord, job["job_id"])
+        assert record.status == "failed"
+        source = session.get(ResourceRecord, record.resource_id)
+        assert Path(source.storage_path).read_bytes() == raw
+
+
+def test_final_image_work_item_completes_its_upload_job():
+    project_id = _project(TestClient(app))
+    resource_id, parse_id = _resource(project_id)
+    job_id = "upload-" + project_id[:12]
+    with SessionLocal.begin() as session:
+        session.add(KnowledgeIngestionJobRecord(
+            id=job_id, project_id=project_id, resource_id=resource_id, status="running",
+            filename="figure.pdf", resource_type="paper", storage_path="/safe/figure.pdf",
+        ))
+        session.flush()
+        resource = session.get(ResourceRecord, resource_id)
+        assets = extract_document_image_occurrences(
+            session, resource=resource, parse_version_id=parse_id, ingestion_job_id=job_id,
+        )
+        assert len(assets) == 1
+    with SessionLocal.begin() as session:
+        item = session.get(ImageProcessingOutboxRecord, assets[0].id)
+        item.status = "completed"
+        multimodal._finish_ingestion_multimodal_step(session, job_id)
+        assert session.get(KnowledgeIngestionJobRecord, job_id).status == "completed"
+
+
+def _searchable_image(project_id: str) -> tuple[str, str]:
+    resource_id, parse_id = _resource(project_id)
+    with SessionLocal.begin() as session:
+        image_id = "visual-" + project_id[:12]
+        session.add(ImageAssetRecord(
+            id=image_id, project_id=project_id, resource_id=resource_id, parse_version_id=parse_id,
+            content_sha256="a" * 64, storage_path="/safe/plot.png", source_kind="embedded",
+            anchor="pdf:xref:1", page_number=1, privacy_status="low_risk", processing_status="completed",
+        ))
+        session.flush()
+        evidence_id = "caption-" + project_id[:12]
+        session.add(ImageEvidenceRecord(
+            id=evidence_id, project_id=project_id, image_asset_id=image_id, evidence_kind="caption",
+            text="Cohort flow", confidence=0.8, status="completed", review_status="eligible",
+            processor_name="local", processor_version="v1",
+        ))
+        session.flush()
+        session.add(ImageEvidenceIndexSyncRecord(
+            id="sync-" + project_id[:12], project_id=project_id, image_evidence_id=evidence_id,
+        ))
+    return resource_id, evidence_id
+
+
+def test_hybrid_image_search_reloads_approved_evidence_and_can_fall_back(monkeypatch):
+    project_id = _project(TestClient(app))
+    _, evidence_id = _searchable_image(project_id)
+    monkeypatch.setenv("MILVUS_ENABLED", "true")
+    with SessionLocal() as session, patch("app.image_evidence_store.hybrid_search") as search:
+        search.return_value = [
+            {"evidence_id": "deleted", "score": 1.0},
+            {"evidence_id": evidence_id, "text": "obsolete", "score": 0.62},
+        ]
+        hits = multimodal.search_image_evidence(session, project_id=project_id, query="enrolment")
+        search.assert_called_once()
+        assert [(hit["id"], hit["text"], hit["score"]) for hit in hits] == [(evidence_id, "Cohort flow", 0.62)]
+        search.side_effect = RuntimeError("offline")
+        assert multimodal.search_image_evidence(session, project_id=project_id, query="cohort")
+        assert not multimodal.search_image_evidence(session, project_id=project_id, query="unrelated")
+
+
+def test_superseded_image_is_not_searchable_or_reindexed(monkeypatch):
+    project_id = _project(TestClient(app))
+    resource_id, _ = _searchable_image(project_id)
+    with SessionLocal.begin() as session:
+        session.get(ResourceRecord, resource_id).active_parse_version_id = "new-parser"
+    monkeypatch.setenv("MILVUS_ENABLED", "true")
+    with SessionLocal() as session, patch("app.image_evidence_store.hybrid_search", return_value=[]):
+        assert not multimodal.search_image_evidence(session, project_id=project_id, query="cohort")
+    with patch("app.image_evidence_store.index_evidence") as index:
+        multimodal.process_image_evidence_index_syncs()
+        sync_id = "sync-" + project_id[:12]
+        with SessionLocal() as session:
+            assert session.get(ImageEvidenceIndexSyncRecord, sync_id).status == "blocked"
+        assert all(call.args[0]["project_id"] != project_id for call in index.call_args_list)
 
 
 def test_image_evidence_search_is_project_scoped_and_keeps_citation_type() -> None:

@@ -92,7 +92,7 @@ def run_rag_golden_evaluation(project_id: str) -> AgentEvaluationReport:
     """Run deterministic ranking and evidence-contract fixtures locally."""
     all_chunks = _fixture_chunks()
     start = time.perf_counter()
-    results, trace = retrieve("golden-rag-suite", "which regression adjusted for age", all_chunks, top_k=3, index_collection="golden-fixture")
+    results, trace = retrieve("golden", "which regression adjusted for age", all_chunks, top_k=3, index_collection="golden-fixture")
     latency = int(trace.get("elapsed_ms") or round((time.perf_counter() - start) * 1000))
     ids = [str(item.get("id")) for item in results]
     # Two method leaves can be promoted by auto-merging. The expected citation
@@ -124,7 +124,7 @@ def run_rag_golden_evaluation(project_id: str) -> AgentEvaluationReport:
     ])
 
     clarification_start = time.perf_counter()
-    empty, _ = retrieve("golden-rag-suite-no-evidence", "unreported biomarker calibration method", all_chunks, top_k=3, index_collection="golden-fixture")
+    empty, _ = retrieve("golden", "unreported biomarker calibration method", all_chunks, top_k=3, index_collection="golden-fixture")
     clarification_case = _case("rag-no-evidence-clarification", clarification_start, [
         _metric("unsupported_citation_rate", not empty, numerator=0 if not empty else len(empty), denominator=max(1, len(empty)), operator="lte"),
         _metric("clarification_ready_rate", not empty),

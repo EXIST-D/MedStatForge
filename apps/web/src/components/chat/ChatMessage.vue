@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sourcePosition } from '@/utils/evidence'
 import { nextTick, ref } from 'vue'
 import type { ResearchMessage } from '@/types/workspace'
 import MessageContent from './MessageContent.vue'
@@ -15,7 +16,7 @@ function sourceName(source: any) {
   return source.filename || source.resource_name || source.name || '知识库片段'
 }
 function sourceLocation(source: any, index: number) {
-  return `${source.page_number ? `第 ${source.page_number} 页 · ` : ''}RRF #${source.rrf_rank || index + 1}`
+  return `${sourcePosition(source)}RRF #${source.rrf_rank || index + 1}`
 }
 function sourceExcerpt(source: any) {
   return normalizeEvidenceExcerpt(source.text)

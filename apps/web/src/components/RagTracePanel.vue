@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sourcePosition } from '@/utils/evidence'
 import { computed } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import AppIcon from '@/components/AppIcon.vue'
@@ -91,7 +92,7 @@ function open(source: any) {
           ><span class="context-source-copy"
             ><strong>{{ source.filename || '知识库片段' }}</strong
             ><small
-              >{{ source.page_number ? `第 ${source.page_number} 页 · ` : '' }}RRF #{{
+              >{{ sourcePosition(source) }}RRF #{{
                 source.rrf_rank || index + 1
               }}</small
             ></span
